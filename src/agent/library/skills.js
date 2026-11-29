@@ -1,4 +1,5 @@
 import { protectedAreaAt, getProtectedAreas } from './protected_areas.js';
+import { craftConfirmed, canConfirmClicks, resyncInventory } from './crafting.js';
 import * as mc from "../../utils/mcdata.js";
 import * as world from "./world.js";
 import pf from 'mineflayer-pathfinder';
@@ -50,8 +51,11 @@ export async function craftRecipe(bot, itemName, num=1) {
         return false;
     }
 
-    // Start from a true inventory with no window left open (see resetInventoryView).
-    await resetInventoryView(bot, `before crafting ${itemName}`);
+    // Start from the server's own inventory with no window left open (see crafting.js).
+    if (!await resyncInventory(bot, `before crafting ${itemName}`) && canConfirmClicks(bot)) {
+        log(bot, `Crafting ${itemName} failed: the server didn't confirm my inventory, so I didn't try. You have ${world.getInventoryCounts(bot)[itemName] || 0} ${itemName}.`);
+        return false;
+    }
 
     // get recipes that don't require a crafting table
     let recipes = bot.recipesFor(mc.getItemId(itemName), null, 1, null); 
@@ -104,60 +108,40 @@ export async function craftRecipe(bot, itemName, num=1) {
     const requiredIngredients = mc.ingredientsFromPrismarineRecipe(recipe); //Items required to use the recipe once.
     const craftLimit = mc.calculateLimitingResource(inventory, requiredIngredients);
     
-    // Two problems seen on Paper 1.21.11 (Yosi's logs, 29 Nov 2026):
-    // 1. bot.craft can return without the item ever arriving ("Successfully crafted stone_pickaxe,
-    //    you now have undefined stone_pickaxe"), or with it arriving a moment later.
-    // 2. Once the bot's view of its windows goes wrong, every craft waits 20 s and throws "Event
-    //    updateSlot:0 did not fire within timeout of 20000ms", and ingredients get stuck in the
-    //    crafting grid (the inventory still lists them, but recipes no longer see them).
-    // So after each try, close every window, reload the inventory from the server and only report
-    // success when the item is really there. Craft a second time only if the first try returned
-    // normally without the item and the ingredients are still here; after a timeout, stop.
+    // Mineflayer's bot.craft lost crafts and put wrong items in the grid on Paper 1.21.11 (Yosi's logs,
+    // 29 Nov 2026), so craft with every click confirmed by the server (crafting.js). The counts below
+    // come from the inventory the server sent and confirmed after crafting.
     const before = world.getInventoryCounts(bot)[itemName] || 0;
-    let times = Math.min(craftLimit.num, num);
-    let crafted = false;
-    let attempts = 0;
-    let craftError = null;
-    while (attempts < 2 && !crafted && !craftError && !bot.interrupt_code) {
-        if (attempts === 1) {
-            const retry = bot.recipesFor(mc.getItemId(itemName), null, 1, craftingTable);
-            if (!retry || retry.length === 0) break; // the ingredients are gone, so don't craft again
-            recipe = retry[0];
-            const limit = mc.calculateLimitingResource(world.getInventoryCounts(bot), mc.ingredientsFromPrismarineRecipe(recipe));
-            times = Math.min(limit.num, num);
-            if (times < 1) break;
-            console.log(`crafting ${itemName} again: the first try didn't deliver it`);
-        }
-        attempts++;
+    const times = Math.min(craftLimit.num, num);
+    let crafted = 0;
+    let reason = null;
+    if (canConfirmClicks(bot)) {
+        const result = await craftConfirmed(bot, recipe, times, craftingTable);
+        crafted = result.crafted;
+        reason = result.reason;
+    } else {
+        // servers older than 1.17.1 have no state ids; keep mineflayer's own crafting there
         try {
             await bot.craft(recipe, times, craftingTable);
+            crafted = times;
         } catch (err) {
-            craftError = err;
-            console.log(`crafting ${itemName} threw: ${err.message}`);
+            reason = err.message;
         }
-        await resetInventoryView(bot, `after crafting ${itemName}`);
-        crafted = (world.getInventoryCounts(bot)[itemName] || 0) > before;
-        if (!crafted && !craftError)
-            crafted = await waitForInventoryCount(bot, itemName, before + 1, 2000);
+        await resyncInventory(bot, `after crafting ${itemName}`);
     }
     const have = world.getInventoryCounts(bot)[itemName] || 0;
-    const full = typeof bot.inventory.emptySlotCount === 'function' && bot.inventory.emptySlotCount() === 0;
-    const fullNote = full ? ' My inventory is full, so a crafted item may have dropped on the ground.' : '';
-    const wanted = times * (recipe.result?.count || 1);
-    if (crafted && have - before < wanted && craftLimit.num >= num)
-        log(bot, `Crafted only ${have - before} of the ${wanted} ${itemName} expected. You now have ${have} ${itemName}.${fullNote}`);
-    else if (crafted && craftLimit.num < num)
-        log(bot, `Not enough ${craftLimit.limitingResource} to craft ${num}, crafted ${craftLimit.num}. You now have ${have} ${itemName}.`);
-    else if (crafted)
+    if (crafted === times && times < num)
+        log(bot, `Not enough ${craftLimit.limitingResource} to craft ${num}, crafted ${times}. You now have ${have} ${itemName}.`);
+    else if (crafted === times)
         log(bot, `Successfully crafted ${itemName}, you now have ${have} ${itemName}.`);
-    else if (craftError)
-        log(bot, `Crafting ${itemName} failed: ${craftError.message}. I closed the crafting window and reloaded my inventory from the server. You have ${have} ${itemName}.${fullNote}`);
-    else if (bot.interrupt_code)
-        log(bot, `Crafting ${itemName} was interrupted. You have ${have} ${itemName}.`);
-    else if (attempts >= 2)
-        log(bot, `Crafting ${itemName} failed: the server never gave me the item, even after a second try. You have ${have} ${itemName}.${fullNote}`);
+    else if (reason === 'interrupted')
+        log(bot, `Crafting ${itemName} was interrupted after ${crafted} of ${times} crafts. You now have ${have} ${itemName}.`);
+    else if (crafted > 0)
+        log(bot, `Crafted ${itemName} ${crafted} of ${times} times, then stopped because ${reason}. You now have ${have} ${itemName}.`);
     else
-        log(bot, `Crafting ${itemName} failed: the item never arrived, and the ingredients for another try are gone. You have ${have} ${itemName}.${fullNote}`);
+        log(bot, `Crafting ${itemName} failed because ${reason}. You have ${have} ${itemName}.`);
+    if (crafted > 0 && have <= before)
+        console.log(`crafting ${itemName}: ${crafted} crafts reported but the count went ${before}->${have}`);
     if (placedTable) {
         await collectBlock(bot, 'crafting_table', 1);
     }
@@ -166,57 +150,7 @@ export async function craftRecipe(bot, itemName, num=1) {
     //There is probablly a more efficient method than checking the entire inventory but this is all mineflayer-armor-manager provides. :P
     bot.armorManager.equipAll(); 
 
-    return crafted;
-}
-
-async function waitForInventoryCount(bot, itemName, count, timeout_ms) {
-    // true once the bot has at least `count` of itemName; false after timeout_ms or an interrupt
-    const start = Date.now();
-    while (true) {
-        if ((world.getInventoryCounts(bot)[itemName] || 0) >= count) return true;
-        if (bot.interrupt_code || Date.now() - start >= timeout_ms) return false;
-        await new Promise(resolve => setTimeout(resolve, 100));
-    }
-}
-
-async function resetInventoryView(bot, when) {
-    /**
-     * Close every window and reload the inventory from the server. Mineflayer sends all inventory
-     * clicks to bot.currentWindow when one is open, so a window left open (or one the server still
-     * has open) makes crafting, equipping and eating click into the wrong slots.
-     * @returns {Promise<boolean>} true if the server sent the fresh inventory in time.
-     **/
-    const counts = world.getInventoryCounts(bot);
-    try {
-        if (bot.currentWindow) {
-            console.log(`closing a leftover ${bot.currentWindow.type} window ${when}`);
-            bot.closeWindow(bot.currentWindow);
-        }
-        // A normal client sends this when the player closes their inventory screen. The server then
-        // closes whatever it still has open and gives back items left in a crafting grid or on the cursor.
-        bot._client.write('close_window', { windowId: 0 });
-    } catch (err) {
-        console.log(`couldn't close windows ${when}: ${err.message}`);
-    }
-    const synced = await syncInventory(bot);
-    if (!synced) console.log(`the server didn't resend the inventory ${when}`);
-    const now = world.getInventoryCounts(bot);
-    const changed = [...new Set([...Object.keys(counts), ...Object.keys(now)])]
-        .filter(name => (counts[name] || 0) !== (now[name] || 0))
-        .map(name => `${name} ${counts[name] || 0}->${now[name] || 0}`);
-    if (changed.length > 0) console.log(`inventory corrected ${when}: ${changed.join(', ')}`);
-    return synced;
-}
-
-async function syncInventory(bot, timeout_ms = 3000) {
-    // Ask the server for the whole inventory (mineflayer's own resync); false if it didn't answer in time.
-    if (typeof bot._syncWindow !== 'function') return false;
-    const synced = Promise.resolve().then(() => bot._syncWindow(bot.inventory)).then(() => true, () => false);
-    let timer;
-    const timedOut = new Promise(resolve => { timer = setTimeout(() => resolve(false), timeout_ms); });
-    const ok = await Promise.race([synced, timedOut]);
-    clearTimeout(timer);
-    return ok;
+    return crafted > 0;
 }
 
 export async function wait(bot, milliseconds) {
