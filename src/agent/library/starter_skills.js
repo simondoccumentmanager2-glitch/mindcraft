@@ -117,7 +117,7 @@ return { placed, already, blocked, failed };
     },
     {
         name: 'pillarUp',
-        description: 'Jump and place blocks under yourself to rise straight up by height blocks, to reach high spots like a roof. Stand where the pillar should go first. Break the pillar afterwards if you do not want it.',
+        description: 'Jump and place a block under your feet, repeated to rise straight up by height blocks (use height=1 for one block), to reach high spots like a roof. Stand where the pillar should go first. Break the pillar afterwards if you do not want it.',
         params: [
             { name: 'block', type: 'string', description: 'block to stand on, e.g. cobblestone', default: 'cobblestone' },
             { name: 'height', type: 'number', description: 'how many blocks to rise, 1 to 10' },

@@ -386,7 +386,8 @@ export class Learning {
         const names = this.skillNames().map(k => this.skills[k]).filter(s => this.isReliable(s));
         let out = '';
         if (names.length)
-            out += `Your saved skills (run with !runSkill, no code needed): ${names.map(s => this.skillSignature(s)).join(', ')}.\n`;
+            out += 'Your saved skills (run with !runSkill, no code needed; check these before saying you can\'t do something):\n'
+                + names.map(s => `- ${this.skillSignature(s)}: ${s.description.split('. ')[0].slice(0, 150)}`).join('\n') + '\n';
         if (this.protected.length)
             out += `Protected areas (your builds; !collectBlocks won't mine there): ${this.protectedText()}.\n`;
         const ls = this.relevantLessons(recent, 4);
