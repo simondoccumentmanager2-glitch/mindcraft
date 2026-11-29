@@ -21,6 +21,7 @@ export class Coder {
         // run results, so a lesson can only be saved after a retry.
         this.last_success = null;
         this.recent_runs = [];
+        this.last_action = null; // what a player's praise refers to
 
         readFile(path.join(__dirname, '../../bots/execTemplate.js'), 'utf8', (err, data) => {
             if (err) throw err;
@@ -110,6 +111,7 @@ export class Coder {
 
                 const code_output = this.agent.actions.getBotOutputSummary();
                 this.last_success = { code: this._sanitizeCode(code), task, time: Date.now() };
+                this.last_action = { type: 'code', time: Date.now() };
                 this.noteRun(!looksFailed(code_output));
                 let summary = "Agent wrote this code: \n```" + this._sanitizeCode(code) + "```\nCode Output:\n" + code_output;
                 summary += '\nIf the output shows this did the job and you could need it again, save it with !saveSkill.';

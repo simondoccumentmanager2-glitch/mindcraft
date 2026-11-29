@@ -544,6 +544,7 @@ export const actionsList = [
             try {
                 await learning.callable()[skill_name](agent.bot, args);
                 agent.coder.noteRun(!looksFailed(agent.bot.output));
+                agent.coder.last_action = { type: 'skill', name: skill_name, time: Date.now() };
             } catch (e) {
                 agent.coder.noteRun(false);
                 throw e;
@@ -586,8 +587,9 @@ Param types are number, string or boolean. Use at most 10 params.`;
                     error = 'the reply was not valid JSON';
                     continue;
                 }
-                error = await agent.learning.addSkill({ name: skill_name, description, params: parsed.params || [], code: parsed.code }, last.task);
+                error = await agent.learning.addSkill({ name: skill_name, description, params: parsed.params || [], code: parsed.code }, last.task, last.praised ? 1 : 0);
                 if (!error) {
+                    last.saved = true;
                     const s = agent.learning.skills[skill_name];
                     return `Saved skill ${agent.learning.skillSignature(s)}. Next time use !runSkill("${skill_name}", "...") or call learned.${skill_name}(bot, {...}) in code.`;
                 }

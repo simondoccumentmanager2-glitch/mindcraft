@@ -93,7 +93,7 @@ export class Learning {
 
     // A skill is hidden from prompts once it has clearly failed more than it worked.
     isReliable(s) {
-        return !(s.fails >= 3 && s.fails > 2 * s.uses);
+        return !(s.fails >= 3 && s.fails > 2 * (s.uses + 2 * (s.praised || 0)));
     }
 
     skillSignature(s) {
@@ -103,7 +103,8 @@ export class Learning {
 
     skillDoc(s) {
         const params = (s.params || []).map(p => `  ${p.name} (${p.type}): ${p.description}`).join('\n');
-        const record = s.uses || s.fails ? ` [worked ${s.uses}x, failed ${s.fails}x]` : ' [not used yet]';
+        const record = (s.uses || s.fails ? ` [worked ${s.uses}x, failed ${s.fails}x` : ' [not used yet')
+            + (s.praised ? `, praised ${s.praised}x]` : ']');
         return `learned.${s.name}(bot, {${(s.params || []).map(p => p.name).join(', ')}})\n${s.description}${record}\n${params}`;
     }
 
@@ -111,7 +112,8 @@ export class Learning {
         const list = this.skillNames().map(k => this.skills[k]).filter(s => this.isReliable(s));
         if (!text) return list.slice(0, n);
         return list
-            .map(s => ({ s, score: wordOverlapScore(text, `${s.name.replace(/([A-Z])/g, ' $1')} ${s.description}`) + (s.uses > 0 ? 0.01 : 0) }))
+            .map(s => ({ s, score: wordOverlapScore(text, `${s.name.replace(/([A-Z])/g, ' $1')} ${s.description}`)
+                + (s.uses > 0 ? 0.01 : 0) + 0.03 * Math.min(s.praised || 0, 5) }))
             .sort((a, b) => b.score - a.score)
             .slice(0, n)
             .map(x => x.s);
@@ -234,7 +236,7 @@ export class Learning {
         return null;
     }
 
-    async addSkill(s, task) {
+    async addSkill(s, task, praised = 0) {
         const err = await this.validateSkill(s);
         if (err) return err;
         const existing = this.skills[s.name];
@@ -252,6 +254,7 @@ export class Learning {
             task: (task || '').slice(0, 500),
             uses: 0,
             fails: 0,
+            praised,
             created: new Date().toISOString(),
             replaced: existing ? existing.created : undefined,
         };
@@ -270,6 +273,35 @@ export class Learning {
         delete this._compiled[name];
         this._saveSkills();
         return true;
+    }
+
+    // ---------- praise ----------
+
+    // Positive reinforcement. When a player praises what Yosi just did, the skill he ran gets a
+    // praise point (ranked higher and kept longer), or, for fresh code, he is told to save it.
+    // No API call: this is a word match on the player's message.
+    isPraise(message) {
+        const m = String(message || '').toLowerCase();
+        if (/\b(not|isn't|wasn't|don't|didn't|no)\b/.test(m)) return false;
+        return /\b(good job|nice job|nice work|great job|great work|good work|well done|perfect|nailed it|good boy|love it|awesome|amazing|looks (great|good|nice|amazing))\b/.test(m);
+    }
+
+    onPraise(from, coder) {
+        const last = coder?.last_action;
+        if (!last || Date.now() - last.time > 10 * 60 * 1000) return null;
+        if (last.type === 'skill' && this.skills[last.name]) {
+            const s = this.skills[last.name];
+            s.praised = (s.praised || 0) + 1;
+            this._saveSkills();
+            coder.last_action = null;
+            return `${from} praised that. Your skill ${s.name} has now been praised ${s.praised}x, so it is ranked higher. Keep using it for jobs like this.`;
+        }
+        if (last.type === 'code' && coder.last_success && !coder.last_success.saved) {
+            coder.last_success.praised = true;
+            coder.last_action = null;
+            return `${from} praised the code you just ran. Save it now with !saveSkill so you can reuse it.`;
+        }
+        return null;
     }
 
     // ---------- protected areas ----------

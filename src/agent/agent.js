@@ -333,6 +333,10 @@ export class Agent {
 
         // Handle other user messages
         await this.history.add(source, message);
+        if (!self_prompt && !from_other_bot && this.learning.isPraise(message)) {
+            const note = this.learning.onPraise(source, this.coder);
+            if (note) await this.history.add('system', note);
+        }
         this.history.save();
 
         if (!self_prompt && this.self_prompter.isActive()) // message is from user during self-prompting
