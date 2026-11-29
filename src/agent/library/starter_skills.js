@@ -224,20 +224,22 @@ return { ok, failed: ok ? [] : r.failed.concat(r.blocked) };
         code: `
 const [xa, xb] = [Math.min(args.x1, args.x2), Math.max(args.x1, args.x2)];
 const [za, zb] = [Math.min(args.z1, args.z2), Math.max(args.z1, args.z2)];
-if ((xb - xa + 1) * (zb - za + 1) > 64) { log(bot, 'farmArea: at most 64 blocks at a time.'); return { error: 'too big' }; }
+if ((xb - xa + 1) * (zb - za + 1) > 100) { log(bot, 'farmArea: at most 100 blocks (10x10) at a time.'); return { error: 'too big' }; }
 const hoe = bot.inventory.items().find(i => i.name.endsWith('_hoe'));
 if (!hoe) { log(bot, 'farmArea: I need a hoe first.'); return { error: 'no hoe' }; }
 const seeds = () => bot.inventory.items().filter(i => i.name === args.seed).reduce((s, i) => s + i.count, 0);
-const crop = args.seed.replace('_seeds', '').replace('_seed', '');
 const baseY = Math.floor(bot.entity.position.y);
-const planted = [], failed = [];
+const planted = [], tilledOnly = [], failed = [];
 for (let x = xa; x <= xb; x++) {
     for (let z = za; z <= zb; z++) {
         // the ground here: the top grass, dirt or farmland block near my height
         let y = null;
         if (args.y !== -999) {
-            const b = bot.blockAt(new Vec3(x, args.y, z));
-            if (b && ['grass_block', 'dirt', 'farmland'].includes(b.name)) y = args.y;
+            // y may be the ground itself or the level you stand on (one above it)
+            for (const yy of [args.y, args.y - 1]) {
+                const b = bot.blockAt(new Vec3(x, yy, z));
+                if (b && ['grass_block', 'dirt', 'farmland'].includes(b.name)) { y = yy; break; }
+            }
         } else for (let yy = baseY + 3; yy >= baseY - 6; yy--) {
             const b = bot.blockAt(new Vec3(x, yy, z));
             if (b && ['grass_block', 'dirt', 'farmland'].includes(b.name)) { y = yy; break; }
@@ -248,13 +250,15 @@ for (let x = xa; x <= xb; x++) {
         await skills.tillAndSow(bot, x, y, z, plant);
         const ground = bot.blockAt(new Vec3(x, y, z));
         const above = bot.blockAt(new Vec3(x, y + 1, z));
-        if (ground && ground.name === 'farmland' && above && above.name === crop) planted.push(x + ',' + z);
+        if (ground && ground.name === 'farmland' && above && above.name !== 'air') planted.push(x + ',' + z);
+        else if (ground && ground.name === 'farmland') tilledOnly.push(x + ',' + z);
         else failed.push(x + ',' + z + '(' + (ground ? ground.name : '?') + '/' + (above ? above.name : '?') + ')');
     }
 }
 const short = (a) => a.length > 8 ? a.slice(0, 8).join(' ') + ' +' + (a.length - 8) + ' more' : a.join(' ');
-log(bot, 'farmArea: planted ' + planted.length + ', not planted ' + failed.length + (failed.length ? ' [' + short(failed) + ']' : '') + ', ' + seeds() + ' ' + args.seed + ' left');
-return { planted, failed };
+log(bot, 'farmArea: planted ' + planted.length + ', tilled but no seed ' + tilledOnly.length + ', failed ' + failed.length + (failed.length ? ' [' + short(failed) + ']' : '') + ', ' + seeds() + ' ' + args.seed + ' left');
+if (tilledOnly.length) log(bot, 'Out of ' + args.seed + ': get more (break grass for wheat seeds) and run farmArea again on the same area to plant the rest.');
+return { planted, tilledOnly, failed };
 `,
     },
 ];
