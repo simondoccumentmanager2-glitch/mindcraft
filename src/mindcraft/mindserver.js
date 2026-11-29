@@ -44,6 +44,11 @@ export function logoutAgent(agentName) {
     }
 }
 
+// When the agent last joined the game (milliseconds since 1970), or 0 if it never has.
+export function lastLoginTime(agentName) {
+    return agent_connections[agentName]?.last_login_time || 0;
+}
+
 // Initialize the server
 export function createMindServer(host_public = false, port = 8080) {
     const app = express();
@@ -177,6 +182,7 @@ export function createMindServer(host_public = false, port = 8080) {
             if (agent_connections[agentName]) {
                 agent_connections[agentName].socket = socket;
                 agent_connections[agentName].in_game = true;
+                agent_connections[agentName].last_login_time = Date.now();
                 curAgentName = agentName;
                 agentsStatusUpdate();
             }

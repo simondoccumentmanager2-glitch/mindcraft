@@ -1,8 +1,22 @@
 import { spawn } from 'child_process';
 import { fileURLToPath } from 'url';
-import { logoutAgent } from '../mindcraft/mindserver.js';
+import { logoutAgent, lastLoginTime } from '../mindcraft/mindserver.js';
 
 const init_agent_path = fileURLToPath(new URL('./init_agent.js', import.meta.url));
+
+// How long to wait before restarting an agent that stopped by itself. quick_failures is how many
+// runs in a row ended within a minute, this one included (0 when this run lasted longer, which
+// restarts it straight away). A run that never got into the game, for example while the Minecraft
+// server restarts, waits 15 s, then 30 s, 1 min, 2 min, 4 min and then every 5 min. A run that got
+// in (Mindcraft restarts the agent itself when it is stuck, for example) comes back after 3 s the
+// first two times in a row and only then waits longer, so an agent that keeps failing doesn't
+// spend the AI budget on restarts all night.
+export function restartDelay(quick_failures, got_in) {
+    if (quick_failures === 0) return 0;
+    const step = got_in ? quick_failures - 2 : quick_failures;
+    if (step <= 0) return 3000;
+    return Math.min(15000 * 2 ** (step - 1), 300000);
+}
 
 export class AgentProcess {
     constructor(name, port) {
@@ -46,12 +60,12 @@ export class AgentProcess {
             }
 
             if (code !== 0 && signal !== 'SIGINT') {
-                // Keep trying (for example while the Minecraft server restarts). A run shorter than a
-                // minute counts as a failed start, and each one in a row waits longer before the
-                // next try: 15 s, 30 s, 1 min, 2 min, 4 min, then every 5 min.
+                // Keep trying (for example while the Minecraft server restarts), waiting longer
+                // after each run in a row that ended within a minute (see restartDelay).
                 const ran_ms = Date.now() - last_restart;
+                const got_in = lastLoginTime(this.name) >= last_restart;
                 this.quick_failures = ran_ms < 60000 ? (this.quick_failures || 0) + 1 : 0;
-                const delay = this.quick_failures === 0 ? 0 : Math.min(15000 * 2 ** (this.quick_failures - 1), 300000);
+                const delay = restartDelay(this.quick_failures, got_in);
                 console.log(`Restarting agent${delay ? ` in ${delay / 1000} s` : ''}...`);
                 this.restart_timer = setTimeout(() => {
                     this.restart_timer = null;

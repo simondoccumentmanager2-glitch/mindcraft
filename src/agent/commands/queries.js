@@ -45,11 +45,14 @@ export const queryList = [
                 res += '\n- Time: Night';
             }
 
-            // get the bot's current action
+            // get the bot's current action, as the command that started it when there is one
             let action = agent.actions.currentActionLabel;
+            const command = agent.actions.currentCommand;
             if (agent.isIdle())
                 action = 'Idle';
-            res += `\- Current Action: ${action}`;
+            else if (command && command.label === action)
+                action = command.text;
+            res += `\n- Current Action: ${action}`;
 
 
             let players = world.getNearbyPlayerNames(bot);

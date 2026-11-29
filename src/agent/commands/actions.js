@@ -13,7 +13,26 @@ function runAsAction (actionFn, resume = false, timeout = -1) {
             actionLabel = actionObj.name.substring(1); // Remove the ! prefix
         }
 
+        // The command as the AI writes it, for example !collectBlocks("oak_log", 10).
+        const command = `!${actionLabel}(${args.map(arg => JSON.stringify(arg)).join(', ')})`;
+        const actions = agent.actions;
+        const running = actions.currentCommand;
+        if (actions.executing && running && running.label === actions.currentActionLabel
+            && running.label === `action:${actionLabel}` && running.text === command) {
+            // Starting the same command again would throw away its progress and start it over,
+            // which the AI tends to do whenever someone chats while it works. Leave it running.
+            // The AI is told once; a repeat within a minute just ends its turn, so it can't loop.
+            const now = Date.now();
+            if (actions.repeat_notice === command && now - actions.repeat_notice_time < 60000)
+                return;
+            actions.repeat_notice = command;
+            actions.repeat_notice_time = now;
+            return `${command} is already running, so it was left running instead of starting over. Reply without a command unless you want something different. To start it over, use !stop first.`;
+        }
+
         const actionFnWithAgent = async () => {
+            actions.currentCommand = { label: `action:${actionLabel}`, text: command };
+            actions.repeat_notice = null;
             await actionFn(agent, ...args);
         };
         const code_return = await agent.actions.runAction(`action:${actionLabel}`, actionFnWithAgent, { timeout, resume });
