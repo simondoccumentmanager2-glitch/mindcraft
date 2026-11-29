@@ -150,7 +150,13 @@ export class Coder {
         const knownSkills = new Set(allDocs.map(doc => doc.split('\n')[0]));
         const missingSkills = skills.filter(skill => !knownSkills.has(skill));
         // Seen in Yosi's logs: `const log = (m) => log(bot, m);` calls itself until the stack overflows.
-        if (/\b(?:const|let|var)\s+log\s*=|function\s+log\s*\(/.test(codeNoComments))
+        // Check only the generated code: the lint template around it defines log itself
+        // (`const log = skills.log;`), so checking the whole copy rejected every script.
+        const [tplHead = '', tplTail = ''] = (this.code_lint_template || '').split('/* CODE HERE */');
+        const generated = tplHead && code.startsWith(tplHead) && code.endsWith(tplTail)
+            ? code.slice(tplHead.length, code.length - tplTail.length) : code;
+        const generatedNoComments = generated.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
+        if (/\b(?:const|let|var)\s+log\s*=|function\s+log\s*\(/.test(generatedNoComments))
             return result + 'Do not redefine log. It is already defined: use log(bot, "message").';
         const learnedCalls = [...codeNoComments.matchAll(/learned\.(\w+)\(/g)].map(m => m[1]);
         for (const name of learnedCalls)
