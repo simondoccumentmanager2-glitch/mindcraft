@@ -617,6 +617,31 @@ Param types are number, string or boolean. Use at most 10 params.`;
         }
     },
     {
+        name: '!protectArea',
+        description: 'Protect a box around one of your builds so !collectBlocks never mines blocks there. Cover the whole build, foundation to roof, plus paths and docks.',
+        params: {
+            'name': { type: 'string', description: 'Short name, e.g. cottage.' },
+            'x1': { type: 'int', description: 'first corner x', domain: [-30000000, 30000000] },
+            'y1': { type: 'int', description: 'first corner y', domain: [-64, 320] },
+            'z1': { type: 'int', description: 'first corner z', domain: [-30000000, 30000000] },
+            'x2': { type: 'int', description: 'opposite corner x', domain: [-30000000, 30000000] },
+            'y2': { type: 'int', description: 'opposite corner y', domain: [-64, 320] },
+            'z2': { type: 'int', description: 'opposite corner z', domain: [-30000000, 30000000] }
+        },
+        perform: function (agent, name, x1, y1, z1, x2, y2, z2) {
+            const err = agent.learning.protectArea(name, x1, y1, z1, x2, y2, z2);
+            return err || `Protected ${name}. !collectBlocks will not mine there.`;
+        }
+    },
+    {
+        name: '!unprotectArea',
+        description: 'Remove a protected area, e.g. when a build is torn down on purpose.',
+        params: { 'name': { type: 'string', description: 'The protected area name.' } },
+        perform: function (agent, name) {
+            return agent.learning.unprotectArea(name) ? `${name} is no longer protected.` : `No protected area called ${name}.`;
+        }
+    },
+    {
         name: '!forgetLesson',
         description: 'Delete a lesson that turned out to be wrong. Use its number from your lessons list.',
         params: { 'number': { type: 'int', description: 'The lesson number.', domain: [1, 1000] } },

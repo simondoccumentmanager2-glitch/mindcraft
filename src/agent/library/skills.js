@@ -1,3 +1,4 @@
+import { protectedAreaAt, getProtectedAreas } from './protected_areas.js';
 import * as mc from "../../utils/mcdata.js";
 import * as world from "./world.js";
 import pf from 'mineflayer-pathfinder';
@@ -568,10 +569,16 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
 
     // Blocks to ignore safety for, usually next to lava/water
     const unsafeBlocks = ['obsidian'];
+    let skipped_protected = 0;
 
     for (let i=0; i<num; i++) {
         let blocks = world.getNearestBlocksWhere(bot, block => {
             if (!blocktypes.includes(block.name)) {
+                return false;
+            }
+            // Never strip blocks out of the bot's own builds (this mined the cottage foundation once).
+            if (block.position && protectedAreaAt(block.position)) {
+                skipped_protected++;
                 return false;
             }
             if (exclude) {
@@ -590,6 +597,8 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
         }, 64, 1);
 
         if (blocks.length === 0) {
+            if (skipped_protected > 0)
+                log(bot, `Left ${blockType} in protected areas alone (${getProtectedAreas().map(a => a.name).join(', ')}). To remove blocks there, use the breakArea skill with exact coordinates.`);
             if (collected === 0)
                 log(bot, `No ${blockType} nearby to collect.`);
             else

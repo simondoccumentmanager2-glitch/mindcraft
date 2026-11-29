@@ -6,6 +6,7 @@ import * as world from './library/world.js';
 import { makeCompartment, lockdown } from './library/lockdown.js';
 import { wordOverlapScore } from '../utils/text.js';
 import { starterSkills } from './library/starter_skills.js';
+import { setProtectedAreas } from './library/protected_areas.js';
 
 // Yosi's long-term learning: skills he saved from code that worked, and lessons he proved by
 // retrying. Both live in ./bots/<name>/learned/, which is on the Railway volume, so they
@@ -33,13 +34,22 @@ export class Learning {
         mkdirSync(this.dir, { recursive: true });
         this.skills = this._load(this.skills_fp, {});
         this.lessons = this._load(this.lessons_fp, []);
+        this.protected_fp = `${this.dir}/protected.json`;
+        this.protected = this._load(this.protected_fp, []);
+        setProtectedAreas(this.protected);
         this._compiled = {};
 
         // Starter skills are added once. If Yosi later changes or deletes one, his version wins.
+        // Starter skills Yosi hasn't replaced get the latest code from the repo, keeping their counts.
         let added = 0;
         for (const s of starterSkills) {
-            if (!this.skills[s.name] && !this._deletedStarter(s.name)) {
+            const have = this.skills[s.name];
+            if (!have && !this._deletedStarter(s.name)) {
                 this.skills[s.name] = { ...s, uses: 0, fails: 0, starter: true, created: new Date().toISOString() };
+                added++;
+            } else if (have && have.starter && (have.code !== s.code || have.description !== s.description
+                       || JSON.stringify(have.params) !== JSON.stringify(s.params))) {
+                Object.assign(have, { code: s.code, description: s.description, params: s.params });
                 added++;
             }
         }
@@ -262,6 +272,29 @@ export class Learning {
         return true;
     }
 
+    // ---------- protected areas ----------
+
+    protectArea(name, x1, y1, z1, x2, y2, z2) {
+        if (!/^[a-zA-Z0-9_-]{1,30}$/.test(name || '')) return 'Area name must be letters, digits, - or _.';
+        const a = { name, x1: Math.min(x1, x2), x2: Math.max(x1, x2), y1: Math.min(y1, y2), y2: Math.max(y1, y2), z1: Math.min(z1, z2), z2: Math.max(z1, z2) };
+        this.protected = this.protected.filter(p => p.name !== name).concat([a]);
+        this._write(this.protected_fp, this.protected);
+        setProtectedAreas(this.protected);
+        return null;
+    }
+
+    unprotectArea(name) {
+        const before = this.protected.length;
+        this.protected = this.protected.filter(p => p.name !== name);
+        this._write(this.protected_fp, this.protected);
+        setProtectedAreas(this.protected);
+        return this.protected.length < before;
+    }
+
+    protectedText() {
+        return this.protected.map(a => `${a.name} x${a.x1}..${a.x2} y${a.y1}..${a.y2} z${a.z1}..${a.z2}`).join('; ');
+    }
+
     // ---------- lessons ----------
 
     addLesson(text) {
@@ -322,6 +355,8 @@ export class Learning {
         let out = '';
         if (names.length)
             out += `Your saved skills (run with !runSkill, no code needed): ${names.map(s => this.skillSignature(s)).join(', ')}.\n`;
+        if (this.protected.length)
+            out += `Protected areas (your builds; !collectBlocks won't mine there): ${this.protectedText()}.\n`;
         const ls = this.relevantLessons(recent, 4);
         if (ls.length)
             out += 'Lessons you learned:\n' + ls.map(x => `${x.i + 1}. ${x.l.text}`).join('\n') + '\n';

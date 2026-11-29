@@ -20,8 +20,8 @@ const [xa, xb] = [Math.min(args.x1, args.x2), Math.max(args.x1, args.x2)];
 const [ya, yb] = [Math.min(args.y1, args.y2), Math.max(args.y1, args.y2)];
 const [za, zb] = [Math.min(args.z1, args.z2), Math.max(args.z1, args.z2)];
 const volume = (xb - xa + 1) * (yb - ya + 1) * (zb - za + 1);
-if (volume > 400) {
-    log(bot, 'Area is ' + volume + ' blocks; inspect at most 400 at a time.');
+if (volume > 600) {
+    log(bot, 'Area is ' + volume + ' blocks; inspect at most 600 at a time.');
     return { error: 'too big' };
 }
 await skills.wait(bot, 1); // lets the last chunk updates land before reading
@@ -147,6 +147,50 @@ bot.setControlState('jump', false);
 const risen = Math.floor(bot.entity.position.y + 0.01) - startY;
 log(bot, 'pillarUp: rose ' + risen + ' of ' + height + ', feet now at y' + Math.floor(bot.entity.position.y + 0.01));
 return { risen, ok: risen >= height };
+`,
+    },
+    {
+        name: 'breakArea',
+        description: 'Break exactly the blocks inside a box and nothing else, top layer first, then check each spot is clear. Use it whenever someone asks you to remove or break specific blocks (a path, a pillar, scaffolding). Set only to one block name to break just that type, or any.',
+        params: [
+            { name: 'x1', type: 'number', description: 'first corner x' },
+            { name: 'y1', type: 'number', description: 'first corner y' },
+            { name: 'z1', type: 'number', description: 'first corner z' },
+            { name: 'x2', type: 'number', description: 'opposite corner x' },
+            { name: 'y2', type: 'number', description: 'opposite corner y' },
+            { name: 'z2', type: 'number', description: 'opposite corner z' },
+            { name: 'only', type: 'string', description: 'block name to break, e.g. cobblestone, or any', default: 'any' },
+        ],
+        code: `
+const [xa, xb] = [Math.min(args.x1, args.x2), Math.max(args.x1, args.x2)];
+const [ya, yb] = [Math.min(args.y1, args.y2), Math.max(args.y1, args.y2)];
+const [za, zb] = [Math.min(args.z1, args.z2), Math.max(args.z1, args.z2)];
+const volume = (xb - xa + 1) * (yb - ya + 1) * (zb - za + 1);
+if (volume > 64) {
+    log(bot, 'breakArea: box is ' + volume + ' blocks; break at most 64 at a time so nothing else gets hit.');
+    return { error: 'too big' };
+}
+const skip = ['air', 'cave_air', 'void_air', 'water', 'lava', 'bedrock'];
+const broken = [], failed = [], left = [];
+for (let y = yb; y >= ya; y--) {
+    for (let x = xa; x <= xb; x++) {
+        for (let z = za; z <= zb; z++) {
+            const b = bot.blockAt(new Vec3(x, y, z));
+            if (!b || skip.includes(b.name)) continue;
+            if (args.only && args.only !== 'any' && b.name !== args.only) { left.push(x + ',' + y + ',' + z + '(' + b.name + ')'); continue; }
+            const name = b.name;
+            await skills.breakBlockAt(bot, x, y, z);
+            const after = bot.blockAt(new Vec3(x, y, z));
+            if (after && after.name === name) failed.push(x + ',' + y + ',' + z + '(' + name + ')');
+            else broken.push(x + ',' + y + ',' + z);
+        }
+    }
+}
+await skills.pickupNearbyItems(bot);
+const short = (a) => a.length > 8 ? a.slice(0, 8).join(' ') + ' +' + (a.length - 8) + ' more' : a.join(' ');
+log(bot, 'breakArea: broke ' + broken.length + ', failed ' + failed.length + (failed.length ? ' [' + short(failed) + ']' : '') +
+    (left.length ? ', left alone ' + left.length + ' other blocks' : ''));
+return { broken, failed };
 `,
     },
 ];
