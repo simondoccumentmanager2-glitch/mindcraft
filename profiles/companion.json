@@ -2,14 +2,14 @@
     "name": "Yosi",
     "model": {
         "api": "anthropic",
-        "model": "claude-sonnet-5-5",
+        "model": "claude-haiku-5-5",
         "params": {
             "max_tokens": 4096,
             "thinking": {
-                "type": "between_tools"
+                "type": "disabled"
             },
             "budget": {
-                "monthly_usd": 9
+                "monthly_usd": 20
             }
         }
     },
@@ -19,7 +19,7 @@
         "params": {
             "max_tokens": 16000,
             "budget": {
-                "monthly_usd": 9
+                "monthly_usd": 20
             }
         }
     },

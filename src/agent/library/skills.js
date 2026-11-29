@@ -49,6 +49,9 @@ export async function craftRecipe(bot, itemName, num=1) {
         return false;
     }
 
+    // Start from a true inventory with no window left open (see resetInventoryView).
+    await resetInventoryView(bot, `before crafting ${itemName}`);
+
     // get recipes that don't require a crafting table
     let recipes = bot.recipesFor(mc.getItemId(itemName), null, 1, null); 
     let craftingTable = null;
@@ -93,16 +96,67 @@ export async function craftRecipe(bot, itemName, num=1) {
         await goToNearestBlock(bot, 'crafting_table', 4, craftingTableRange);
     }
 
-    const recipe = recipes[0];
+    let recipe = recipes[0];
     console.log('crafting...');
     //Check that the agent has sufficient items to use the recipe `num` times.
     const inventory = world.getInventoryCounts(bot); //Items in the agents inventory
     const requiredIngredients = mc.ingredientsFromPrismarineRecipe(recipe); //Items required to use the recipe once.
     const craftLimit = mc.calculateLimitingResource(inventory, requiredIngredients);
     
-    await bot.craft(recipe, Math.min(craftLimit.num, num), craftingTable);
-    if(craftLimit.num<num) log(bot, `Not enough ${craftLimit.limitingResource} to craft ${num}, crafted ${craftLimit.num}. You now have ${world.getInventoryCounts(bot)[itemName]} ${itemName}.`);
-    else log(bot, `Successfully crafted ${itemName}, you now have ${world.getInventoryCounts(bot)[itemName]} ${itemName}.`);
+    // Two problems seen on Paper 1.21.11 (Yosi's logs, 29 Nov 2026):
+    // 1. bot.craft can return without the item ever arriving ("Successfully crafted stone_pickaxe,
+    //    you now have undefined stone_pickaxe"), or with it arriving a moment later.
+    // 2. Once the bot's view of its windows goes wrong, every craft waits 20 s and throws "Event
+    //    updateSlot:0 did not fire within timeout of 20000ms", and ingredients get stuck in the
+    //    crafting grid (the inventory still lists them, but recipes no longer see them).
+    // So after each try, close every window, reload the inventory from the server and only report
+    // success when the item is really there. Craft a second time only if the first try returned
+    // normally without the item and the ingredients are still here; after a timeout, stop.
+    const before = world.getInventoryCounts(bot)[itemName] || 0;
+    let times = Math.min(craftLimit.num, num);
+    let crafted = false;
+    let attempts = 0;
+    let craftError = null;
+    while (attempts < 2 && !crafted && !craftError && !bot.interrupt_code) {
+        if (attempts === 1) {
+            const retry = bot.recipesFor(mc.getItemId(itemName), null, 1, craftingTable);
+            if (!retry || retry.length === 0) break; // the ingredients are gone, so don't craft again
+            recipe = retry[0];
+            const limit = mc.calculateLimitingResource(world.getInventoryCounts(bot), mc.ingredientsFromPrismarineRecipe(recipe));
+            times = Math.min(limit.num, num);
+            if (times < 1) break;
+            console.log(`crafting ${itemName} again: the first try didn't deliver it`);
+        }
+        attempts++;
+        try {
+            await bot.craft(recipe, times, craftingTable);
+        } catch (err) {
+            craftError = err;
+            console.log(`crafting ${itemName} threw: ${err.message}`);
+        }
+        await resetInventoryView(bot, `after crafting ${itemName}`);
+        crafted = (world.getInventoryCounts(bot)[itemName] || 0) > before;
+        if (!crafted && !craftError)
+            crafted = await waitForInventoryCount(bot, itemName, before + 1, 2000);
+    }
+    const have = world.getInventoryCounts(bot)[itemName] || 0;
+    const full = typeof bot.inventory.emptySlotCount === 'function' && bot.inventory.emptySlotCount() === 0;
+    const fullNote = full ? ' My inventory is full, so a crafted item may have dropped on the ground.' : '';
+    const wanted = times * (recipe.result?.count || 1);
+    if (crafted && have - before < wanted && craftLimit.num >= num)
+        log(bot, `Crafted only ${have - before} of the ${wanted} ${itemName} expected. You now have ${have} ${itemName}.${fullNote}`);
+    else if (crafted && craftLimit.num < num)
+        log(bot, `Not enough ${craftLimit.limitingResource} to craft ${num}, crafted ${craftLimit.num}. You now have ${have} ${itemName}.`);
+    else if (crafted)
+        log(bot, `Successfully crafted ${itemName}, you now have ${have} ${itemName}.`);
+    else if (craftError)
+        log(bot, `Crafting ${itemName} failed: ${craftError.message}. I closed the crafting window and reloaded my inventory from the server. You have ${have} ${itemName}.${fullNote}`);
+    else if (bot.interrupt_code)
+        log(bot, `Crafting ${itemName} was interrupted. You have ${have} ${itemName}.`);
+    else if (attempts >= 2)
+        log(bot, `Crafting ${itemName} failed: the server never gave me the item, even after a second try. You have ${have} ${itemName}.${fullNote}`);
+    else
+        log(bot, `Crafting ${itemName} failed: the item never arrived, and the ingredients for another try are gone. You have ${have} ${itemName}.${fullNote}`);
     if (placedTable) {
         await collectBlock(bot, 'crafting_table', 1);
     }
@@ -111,7 +165,57 @@ export async function craftRecipe(bot, itemName, num=1) {
     //There is probablly a more efficient method than checking the entire inventory but this is all mineflayer-armor-manager provides. :P
     bot.armorManager.equipAll(); 
 
-    return true;
+    return crafted;
+}
+
+async function waitForInventoryCount(bot, itemName, count, timeout_ms) {
+    // true once the bot has at least `count` of itemName; false after timeout_ms or an interrupt
+    const start = Date.now();
+    while (true) {
+        if ((world.getInventoryCounts(bot)[itemName] || 0) >= count) return true;
+        if (bot.interrupt_code || Date.now() - start >= timeout_ms) return false;
+        await new Promise(resolve => setTimeout(resolve, 100));
+    }
+}
+
+async function resetInventoryView(bot, when) {
+    /**
+     * Close every window and reload the inventory from the server. Mineflayer sends all inventory
+     * clicks to bot.currentWindow when one is open, so a window left open (or one the server still
+     * has open) makes crafting, equipping and eating click into the wrong slots.
+     * @returns {Promise<boolean>} true if the server sent the fresh inventory in time.
+     **/
+    const counts = world.getInventoryCounts(bot);
+    try {
+        if (bot.currentWindow) {
+            console.log(`closing a leftover ${bot.currentWindow.type} window ${when}`);
+            bot.closeWindow(bot.currentWindow);
+        }
+        // A normal client sends this when the player closes their inventory screen. The server then
+        // closes whatever it still has open and gives back items left in a crafting grid or on the cursor.
+        bot._client.write('close_window', { windowId: 0 });
+    } catch (err) {
+        console.log(`couldn't close windows ${when}: ${err.message}`);
+    }
+    const synced = await syncInventory(bot);
+    if (!synced) console.log(`the server didn't resend the inventory ${when}`);
+    const now = world.getInventoryCounts(bot);
+    const changed = [...new Set([...Object.keys(counts), ...Object.keys(now)])]
+        .filter(name => (counts[name] || 0) !== (now[name] || 0))
+        .map(name => `${name} ${counts[name] || 0}->${now[name] || 0}`);
+    if (changed.length > 0) console.log(`inventory corrected ${when}: ${changed.join(', ')}`);
+    return synced;
+}
+
+async function syncInventory(bot, timeout_ms = 3000) {
+    // Ask the server for the whole inventory (mineflayer's own resync); false if it didn't answer in time.
+    if (typeof bot._syncWindow !== 'function') return false;
+    const synced = Promise.resolve().then(() => bot._syncWindow(bot.inventory)).then(() => true, () => false);
+    let timer;
+    const timedOut = new Promise(resolve => { timer = setTimeout(() => resolve(false), timeout_ms); });
+    const ok = await Promise.race([synced, timedOut]);
+    clearTimeout(timer);
+    return ok;
 }
 
 export async function wait(bot, milliseconds) {
@@ -182,12 +286,17 @@ export async function smeltItem(bot, itemName, num=1) {
 
     console.log('smelting...');
     const furnace = await bot.openFurnace(furnaceBlock);
+    // Close the furnace window on every way out: while it stays open, mineflayer sends all
+    // inventory clicks (crafting, equipping, eating) into the furnace's slots.
+    const closeFurnace = () => { if (bot.currentWindow === furnace) bot.closeWindow(furnace); };
+    try {
     // check if the furnace is already smelting something
     let input_item = furnace.inputItem();
     if (input_item && input_item.type !== mc.getItemId(itemName) && input_item.count > 0) {
         // TODO: check if furnace is currently burning fuel. furnace.fuel is always null, I think there is a bug.
         // This only checks if the furnace has an input item, but it may not be smelting it and should be cleared.
         log(bot, `The furnace is currently smelting ${mc.getItemName(input_item.type)}.`);
+        closeFurnace();
         if (placedFurnace)
             await collectBlock(bot, 'furnace', 1);
         return false;
@@ -196,6 +305,7 @@ export async function smeltItem(bot, itemName, num=1) {
     let inv_counts = world.getInventoryCounts(bot);
     if (!inv_counts[itemName] || inv_counts[itemName] < num) {
         log(bot, `You do not have enough ${itemName} to smelt.`);
+        closeFurnace();
         if (placedFurnace)
             await collectBlock(bot, 'furnace', 1);
         return false;
@@ -206,6 +316,7 @@ export async function smeltItem(bot, itemName, num=1) {
         let fuel = mc.getSmeltingFuel(bot);
         if (!fuel) {
             log(bot, `You have no fuel to smelt ${itemName}, you need coal, charcoal, or wood.`);
+            closeFurnace();
             if (placedFurnace)
                 await collectBlock(bot, 'furnace', 1);
             return false;
@@ -216,6 +327,7 @@ export async function smeltItem(bot, itemName, num=1) {
 
         if (fuel.count < put_fuel) {
             log(bot, `You don't have enough ${fuel.name} to smelt ${num} ${itemName}; you need ${put_fuel}.`);
+            closeFurnace();
             if (placedFurnace)
                 await collectBlock(bot, 'furnace', 1);
             return false;
@@ -256,6 +368,9 @@ export async function smeltItem(bot, itemName, num=1) {
     }
 
     await bot.closeWindow(furnace);
+    } finally {
+        closeFurnace();
+    }
 
     if (placedFurnace) {
         await collectBlock(bot, 'furnace', 1);
@@ -294,12 +409,17 @@ export async function clearNearestFurnace(bot) {
     console.log('opened furnace...')
     // take the items out of the furnace
     let smelted_item, intput_item, fuel_item;
-    if (furnace.outputItem())
-        smelted_item = await furnace.takeOutput();
-    if (furnace.inputItem())
-        intput_item = await furnace.takeInput();
-    if (furnace.fuelItem())
-        fuel_item = await furnace.takeFuel();
+    try {
+        if (furnace.outputItem())
+            smelted_item = await furnace.takeOutput();
+        if (furnace.inputItem())
+            intput_item = await furnace.takeInput();
+        if (furnace.fuelItem())
+            fuel_item = await furnace.takeFuel();
+    } finally {
+        // this used to leave the furnace window open, which sends later inventory clicks into it
+        if (bot.currentWindow === furnace) bot.closeWindow(furnace);
+    }
     console.log(smelted_item, intput_item, fuel_item)
     let smelted_name = smelted_item ? `${smelted_item.count} ${smelted_item.name}` : `0 smelted items`;
     let input_name = intput_item ? `${intput_item.count} ${intput_item.name}` : `0 input items`;
@@ -889,8 +1009,12 @@ export async function putInChest(bot, itemName, num=-1) {
     let to_put = num === -1 ? item.count : Math.min(num, item.count);
     await goToPosition(bot, chest.position.x, chest.position.y, chest.position.z, 2);
     const chestContainer = await bot.openContainer(chest);
-    await chestContainer.deposit(item.type, null, to_put);
-    await chestContainer.close();
+    try {
+        await chestContainer.deposit(item.type, null, to_put);
+    } finally {
+        // also close it when deposit throws (a full chest), or later clicks go into the chest
+        if (bot.currentWindow === chestContainer) chestContainer.close();
+    }
     log(bot, `Successfully put ${to_put} ${itemName} in the chest.`);
     return true;
 }
@@ -926,17 +1050,20 @@ export async function takeFromChest(bot, itemName, num=-1) {
     let totalTaken = 0;
     
     // Take items from each slot until we've taken enough or run out
-    for (const item of matchingItems) {
-        if (remaining <= 0) break;
-        
-        let toTakeFromSlot = Math.min(remaining, item.count);
-        await chestContainer.withdraw(item.type, null, toTakeFromSlot);
-        
-        totalTaken += toTakeFromSlot;
-        remaining -= toTakeFromSlot;
+    try {
+        for (const item of matchingItems) {
+            if (remaining <= 0) break;
+
+            let toTakeFromSlot = Math.min(remaining, item.count);
+            await chestContainer.withdraw(item.type, null, toTakeFromSlot);
+
+            totalTaken += toTakeFromSlot;
+            remaining -= toTakeFromSlot;
+        }
+    } finally {
+        // also close it when withdraw throws (a full inventory), or later clicks go into the chest
+        if (bot.currentWindow === chestContainer) chestContainer.close();
     }
-    
-    await chestContainer.close();
     log(bot, `Successfully took ${totalTaken} ${itemName} from the chest.`);
     return totalTaken > 0;
 }

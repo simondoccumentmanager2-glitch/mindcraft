@@ -103,6 +103,7 @@ export class ActionManager {
 
             // start the action
             await actionFn();
+            this._closeLeftoverWindow(actionLabel);
 
             // mark action as finished + cleanup
             this.executing = false;
@@ -124,6 +125,7 @@ export class ActionManager {
             // return action status report
             return { success: true, message: output, interrupted, timedout };
         } catch (err) {
+            this._closeLeftoverWindow(actionLabel);
             this.executing = false;
             this.currentActionLabel = '';
             this.currentActionFn = null;
@@ -146,6 +148,21 @@ export class ActionManager {
                 this.agent.bot.emit('idle');
             }
             return { success: false, message, interrupted, timedout: false };
+        }
+    }
+
+    _closeLeftoverWindow(actionLabel) {
+        // A window an action leaves open (a chest, a furnace, a crafting table, or one opened by
+        // placing a block against one) makes mineflayer send every later inventory click into it,
+        // so crafting, equipping and eating click into the wrong slots.
+        const bot = this.agent.bot;
+        try {
+            if (bot && bot.currentWindow) {
+                console.log(`closing a leftover ${bot.currentWindow.type} window after ${actionLabel}`);
+                bot.closeWindow(bot.currentWindow);
+            }
+        } catch (err) {
+            console.log(`couldn't close a leftover window after ${actionLabel}: ${err.message}`);
         }
     }
 

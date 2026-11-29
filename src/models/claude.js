@@ -138,6 +138,14 @@ export class Claude {
 
     async sendRequest(turns, systemMessage) {
         const messages = strictFormat(turns);
+        // Two turns can race (a player's message or a restart notice is added while another
+        // turn's reply is being stored), so the history can end on Yosi's own reply. Current
+        // Claude models treat a final assistant message as a prefill and reject the request with
+        // a 400 ("This model does not support assistant message prefill"), so end on a user turn.
+        if (messages.length > 0 && messages[messages.length - 1].role === 'assistant') {
+            console.log('[claude] history ended on an assistant turn; added a user turn so the request is valid');
+            messages.push({ role: 'user', content: 'SYSTEM: Continue.' });
+        }
         let res = null;
 
         if (this._overMonthlyBudget()) {
