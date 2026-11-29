@@ -219,7 +219,7 @@ return { ok, failed: ok ? [] : r.failed.concat(r.blocked) };
             { name: 'x2', type: 'number', description: 'opposite corner x' },
             { name: 'z2', type: 'number', description: 'opposite corner z' },
             { name: 'seed', type: 'string', description: 'seed item, e.g. wheat_seeds', default: 'wheat_seeds' },
-            { name: 'y', type: 'number', description: 'y of the ground blocks to till; leave out to find the ground near you', default: -999 },
+            { name: 'y', type: 'number', description: 'height of the soil or of where you stand on it, either works; leave out to find the ground near you', default: -999 },
         ],
         code: `
 const [xa, xb] = [Math.min(args.x1, args.x2), Math.max(args.x1, args.x2)];
@@ -229,6 +229,7 @@ const hoe = bot.inventory.items().find(i => i.name.endsWith('_hoe'));
 if (!hoe) { log(bot, 'farmArea: I need a hoe first.'); return { error: 'no hoe' }; }
 const seeds = () => bot.inventory.items().filter(i => i.name === args.seed).reduce((s, i) => s + i.count, 0);
 const baseY = Math.floor(bot.entity.position.y);
+if (seeds() === 0) log(bot, 'farmArea: I have no ' + args.seed + ', so I will only till. Get seeds (break grass) and run it again to plant.');
 const planted = [], tilledOnly = [], failed = [];
 for (let x = xa; x <= xb; x++) {
     for (let z = za; z <= zb; z++) {
