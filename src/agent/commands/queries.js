@@ -341,6 +341,25 @@ export const queryList = [
         }
     },
     {
+        name: '!skills',
+        description: 'List your saved skills with their settings and how often each worked.',
+        perform: function (agent) {
+            const l = agent.learning;
+            const names = l.skillNames();
+            if (!names.length) return 'You have no saved skills yet.';
+            return pad('SAVED SKILLS\n' + names.map(n => l.skillDoc(l.skills[n]) + (l.isReliable(l.skills[n]) ? '' : '\n(unreliable, hidden from prompts)')).join('\n\n'));
+        }
+    },
+    {
+        name: '!lessons',
+        description: 'List the lessons you have learned, with their numbers.',
+        perform: function (agent) {
+            const ls = agent.learning.lessons;
+            if (!ls.length) return 'You have no lessons yet.';
+            return pad('LESSONS\n' + ls.map((x, i) => `${i + 1}. ${x.text}` + (x.confirmed > 1 ? ` (confirmed ${x.confirmed}x)` : '')).join('\n'));
+        }
+    },
+    {
         name: '!help',
         description: 'Lists all available commands and their descriptions.',
         perform: async function (agent) {

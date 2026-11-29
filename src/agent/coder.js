@@ -2,6 +2,7 @@ import { writeFile, readFile, mkdirSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { makeCompartment, lockdown } from './library/lockdown.js';
+import { looksFailed } from './learning.js';
 import * as skills from './library/skills.js';
 import * as world from './library/world.js';
 import { Vec3 } from 'vec3';
@@ -16,6 +17,10 @@ export class Coder {
         this.fp = '/bots/'+agent.name+'/action-code/';
         this.code_template = '';
         this.code_lint_template = '';
+        // What the learning commands need: the last code that ran without an error, and recent
+        // run results, so a lesson can only be saved after a retry.
+        this.last_success = null;
+        this.recent_runs = [];
 
         readFile(path.join(__dirname, '../../bots/execTemplate.js'), 'utf8', (err, data) => {
             if (err) throw err;
@@ -28,11 +33,26 @@ export class Coder {
         mkdirSync('.' + this.fp, { recursive: true });
     }
 
+    noteRun(ok) {
+        this.recent_runs.push({ ok, time: Date.now() });
+        if (this.recent_runs.length > 20) this.recent_runs.shift();
+    }
+
+    // A lesson is allowed when, in the last 15 minutes, something failed and a later run worked,
+    // so it is backed by a retry and not a guess.
+    retryProven() {
+        const runs = this.recent_runs.filter(r => Date.now() - r.time < 15 * 60 * 1000);
+        const lastFail = runs.map(r => r.ok).lastIndexOf(false);
+        return lastFail !== -1 && runs.slice(lastFail + 1).some(r => r.ok);
+    }
+
     async generateCode(agent_history) {
         this.agent.bot.modes.pause('unstuck');
         lockdown();
         // this message history is transient and only maintained in this function
         let messages = agent_history.getHistory(); 
+        const task = messages.slice().reverse().find(m => m.role !== 'system' && m.content.includes('!newAction('))
+            ?.content?.match(/!newAction\((.*?)\)/s)?.[1] || '';
         messages.push({role: 'system', content: 'Code generation started. Write code in codeblock in your response:'});
 
         const MAX_ATTEMPTS = 5;
@@ -89,12 +109,16 @@ export class Coder {
                 await executionModule.main(this.agent.bot);
 
                 const code_output = this.agent.actions.getBotOutputSummary();
-                const summary = "Agent wrote this code: \n```" + this._sanitizeCode(code) + "```\nCode Output:\n" + code_output;
+                this.last_success = { code: this._sanitizeCode(code), task, time: Date.now() };
+                this.noteRun(!looksFailed(code_output));
+                let summary = "Agent wrote this code: \n```" + this._sanitizeCode(code) + "```\nCode Output:\n" + code_output;
+                summary += '\nIf the output shows this did the job and you could need it again, save it with !saveSkill.';
                 return summary;
             } catch (e) {
                 if (this.agent.bot.interrupt_code)
                     return null;
                 
+                this.noteRun(false);
                 console.warn('Generated code threw error: ' + e.toString());
                 console.warn('trying again...');
 
@@ -125,6 +149,12 @@ export class Coder {
         const allDocs = await this.agent.prompter.skill_libary.getAllSkillDocs();
         const knownSkills = new Set(allDocs.map(doc => doc.split('\n')[0]));
         const missingSkills = skills.filter(skill => !knownSkills.has(skill));
+        // Seen in Yosi's logs: `const log = (m) => log(bot, m);` calls itself until the stack overflows.
+        if (/\b(?:const|let|var)\s+log\s*=|function\s+log\s*\(/.test(codeNoComments))
+            return result + 'Do not redefine log. It is already defined: use log(bot, "message").';
+        const learnedCalls = [...codeNoComments.matchAll(/learned\.(\w+)\(/g)].map(m => m[1]);
+        for (const name of learnedCalls)
+            if (!this.agent.learning.skills[name]) missingSkills.push('learned.' + name);
         if (missingSkills.length > 0) {
             result += 'These functions do not exist:\n';
             result += missingSkills.join('\n');
@@ -191,6 +221,7 @@ export class Coder {
             log: skills.log,
             world,
             Vec3,
+            learned: this.agent.learning.callable(),
         });
         const mainFn = compartment.evaluate(src);
         

@@ -160,10 +160,15 @@ export class Prompter {
             prompt = prompt.replaceAll(
                 '$CODE_DOCS',
                 await this.skill_libary.getRelevantSkillDocs(code_task_content, settings.relevant_docs_count)
+                + (this.agent.learning ? this.agent.learning.codingPromptText(code_task_content) : '')
             );
         }
         if (prompt.includes('$EXAMPLES') && examples !== null)
             prompt = prompt.replaceAll('$EXAMPLES', await examples.createExampleMessage(messages));
+        if (prompt.includes('$LEARNED')) {
+            const recent = (messages || []).slice(-3).map(m => m.content).join(' ');
+            prompt = prompt.replaceAll('$LEARNED', this.agent.learning ? this.agent.learning.conversingPromptText(recent) : '');
+        }
         if (prompt.includes('$MEMORY'))
             prompt = prompt.replaceAll('$MEMORY', this.agent.history.memory);
         if (prompt.includes('$TO_SUMMARIZE'))

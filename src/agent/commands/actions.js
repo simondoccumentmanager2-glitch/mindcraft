@@ -1,6 +1,7 @@
 import * as skills from '../library/skills.js';
 import settings from '../settings.js';
 import convoManager from '../conversation.js';
+import { looksFailed } from '../learning.js';
 
 
 function runAsAction (actionFn, resume = false, timeout = -1) {
@@ -38,6 +39,9 @@ function runAsAction (actionFn, resume = false, timeout = -1) {
         const code_return = await agent.actions.runAction(`action:${actionLabel}`, actionFnWithAgent, { timeout, resume });
         if (code_return.interrupted && !code_return.timedout)
             return;
+        // Feeds the lesson check in !saveLesson: did this command fail or work?
+        if (actionLabel !== 'runSkill')
+            agent.coder?.noteRun(!looksFailed(code_return.message));
         return code_return.message;
     }
 
@@ -517,5 +521,107 @@ export const actionsList = [
         perform: runAsAction(async (agent, tool_name, target) => {
             await skills.useToolOn(agent.bot, tool_name, target);
         })
+    },
+    {
+        name: '!runSkill',
+        description: 'Run one of your saved skills directly, with no new code. Settings go in one string as key=value pairs separated by spaces. Example: !runSkill("placeRow", "block=oak_planks x1=-575 y1=66 z1=-748 x2=-570 y2=66 z2=-748")',
+        params: {
+            'skill_name': { type: 'string', description: 'The saved skill to run.' },
+            'settings': { type: 'string', description: 'key=value pairs separated by spaces, or "" if the skill has no settings.' }
+        },
+        perform: runAsAction(async (agent, skill_name, settings_text) => {
+            const learning = agent.learning;
+            const s = learning.skills[skill_name];
+            if (!s || skill_name.startsWith('_')) {
+                skills.log(agent.bot, `No saved skill called ${skill_name}. Saved skills: ${learning.skillNames().join(', ') || 'none'}.`);
+                return;
+            }
+            const { args, errors } = learning.parseArgs(s, settings_text);
+            if (errors.length) {
+                skills.log(agent.bot, `Settings problem for ${skill_name}: ${errors.join('; ')}. It takes: ${learning.skillSignature(s)}`);
+                return;
+            }
+            try {
+                await learning.callable()[skill_name](agent.bot, args);
+                agent.coder.noteRun(!looksFailed(agent.bot.output));
+            } catch (e) {
+                agent.coder.noteRun(false);
+                throw e;
+            }
+        })
+    },
+    {
+        name: '!saveSkill',
+        description: 'Save the code from your last !newAction that worked as a reusable skill, so next time you can use !runSkill instead of writing code. Only use it after checking the output shows the job was really done.',
+        params: {
+            'skill_name': { type: 'string', description: 'camelCase name, e.g. buildWallRow.' },
+            'description': { type: 'string', description: 'What it does and when to use it, in one sentence.' }
+        },
+        perform: async function (agent, skill_name, description) {
+            const last = agent.coder.last_success;
+            if (!last || Date.now() - last.time > 30 * 60 * 1000)
+                return 'There is no code that worked in the last 30 minutes to save. Use !newAction first.';
+            if (agent.learning.skills[skill_name] && !agent.learning.skills[skill_name].starter
+                && agent.learning.skills[skill_name].uses > agent.learning.skills[skill_name].fails)
+                return `A working skill called ${skill_name} already exists. Pick another name, or !deleteSkill it first if the new one is better.`;
+            const system = `You turn Minecraft bot code that just worked into a reusable skill. Rewrite it as the body of
+async function (bot, args), where every coordinate, block name or count that would change next time is read from args
+instead of being hard-coded. Keep the logic that made it work. Keep checks that confirm the result. Use log(bot, ...)
+for a short summary at the end. Return an object with the results; if the job was not fully done, include
+error (a short reason) or failed (a list of what did not work). Available: bot, args, skills, world, Vec3, log, learned. Use await for every async call.
+Do not use console.log, setTimeout, setInterval or imports.
+Reply with only a JSON object, no other text:
+{"params":[{"name":"x1","type":"number","description":"..."}],"code":"...function body..."}
+Param types are number, string or boolean. Use at most 10 params.`;
+            let user = `Skill name: ${skill_name}\nWhat it does: ${description}\nTask it was written for: ${last.task}\nCode that worked:\n${last.code}`;
+            let error = null;
+            for (let attempt = 0; attempt < 2; attempt++) {
+                const turns = [{ role: 'user', content: error ? `${user}\n\nYour last answer had a problem: ${error}\nFix it.` : user }];
+                const res = await agent.prompter.code_model.sendRequest(turns, system);
+                let parsed;
+                try {
+                    const json = res.slice(res.indexOf('{'), res.lastIndexOf('}') + 1);
+                    parsed = JSON.parse(json);
+                } catch (e) {
+                    error = 'the reply was not valid JSON';
+                    continue;
+                }
+                error = await agent.learning.addSkill({ name: skill_name, description, params: parsed.params || [], code: parsed.code }, last.task);
+                if (!error) {
+                    const s = agent.learning.skills[skill_name];
+                    return `Saved skill ${agent.learning.skillSignature(s)}. Next time use !runSkill("${skill_name}", "...") or call learned.${skill_name}(bot, {...}) in code.`;
+                }
+            }
+            return `Could not save the skill: ${error}`;
+        }
+    },
+    {
+        name: '!deleteSkill',
+        description: 'Delete a saved skill that does not work or is no longer useful.',
+        params: { 'skill_name': { type: 'string', description: 'The saved skill to delete.' } },
+        perform: function (agent, skill_name) {
+            return agent.learning.deleteSkill(skill_name) ? `Deleted skill ${skill_name}.` : `No saved skill called ${skill_name}.`;
+        }
+    },
+    {
+        name: '!saveLesson',
+        description: 'Write down a lesson after something failed and a retry fixed it: what went wrong and what worked instead. Short and specific. Only works right after a retry succeeded, so lessons are proven, not guesses.',
+        params: { 'lesson': { type: 'string', description: 'The lesson, under 200 characters.' } },
+        perform: function (agent, lesson) {
+            if (!agent.coder.retryProven())
+                return 'Not saved: a lesson needs a retry that worked in the last 15 minutes. If you are not sure it is true, test it first.';
+            const err = agent.learning.addLesson(lesson);
+            if (err) return err;
+            agent.coder.recent_runs = [];
+            return 'Lesson saved.';
+        }
+    },
+    {
+        name: '!forgetLesson',
+        description: 'Delete a lesson that turned out to be wrong. Use its number from your lessons list.',
+        params: { 'number': { type: 'int', description: 'The lesson number.', domain: [1, 1000] } },
+        perform: function (agent, number) {
+            return agent.learning.forgetLesson(number) ? `Forgot lesson ${number}.` : `There is no lesson ${number}.`;
+        }
     },
 ];

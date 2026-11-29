@@ -1,0 +1,152 @@
+// Skills Yosi starts with, taken from jobs he kept rewriting from scratch in the Railway logs of
+// 2026-11-29 (wall scans, placing a row and checking it, the cobble pillar that let him reach the
+// roof). Each `code` is the body of `async function (bot, args)`, with skills, world, Vec3, log
+// and learned available, the same as code he writes himself.
+
+export const starterSkills = [
+    {
+        name: 'inspectArea',
+        description: 'Look at a box of blocks without changing anything and print a compact map, one line per y level and row, with a legend. Use it to check what is really built before or after placing.',
+        params: [
+            { name: 'x1', type: 'number', description: 'first corner x' },
+            { name: 'y1', type: 'number', description: 'first corner y' },
+            { name: 'z1', type: 'number', description: 'first corner z' },
+            { name: 'x2', type: 'number', description: 'opposite corner x' },
+            { name: 'y2', type: 'number', description: 'opposite corner y' },
+            { name: 'z2', type: 'number', description: 'opposite corner z' },
+        ],
+        code: `
+const [xa, xb] = [Math.min(args.x1, args.x2), Math.max(args.x1, args.x2)];
+const [ya, yb] = [Math.min(args.y1, args.y2), Math.max(args.y1, args.y2)];
+const [za, zb] = [Math.min(args.z1, args.z2), Math.max(args.z1, args.z2)];
+const volume = (xb - xa + 1) * (yb - ya + 1) * (zb - za + 1);
+if (volume > 400) {
+    log(bot, 'Area is ' + volume + ' blocks; inspect at most 400 at a time.');
+    return { error: 'too big' };
+}
+await skills.wait(bot, 1); // lets the last chunk updates land before reading
+const legend = {};
+const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+const code = (b) => {
+    if (!b) return '?';
+    if (b.name === 'air' || b.name === 'cave_air' || b.name === 'void_air') return '.';
+    for (const k of Object.keys(legend)) if (legend[k] === b.name) return k;
+    const k = letters[Object.keys(legend).length] || '#';
+    legend[k] = b.name;
+    return k;
+};
+// Rows run along whichever of x or z is longer, so walls print as one line each.
+const alongX = (xb - xa) >= (zb - za);
+const grid = {};
+const lines = [];
+for (let y = yb; y >= ya; y--) {
+    if (alongX) {
+        for (let z = za; z <= zb; z++) {
+            let row = '';
+            for (let x = xa; x <= xb; x++) {
+                const c = code(bot.blockAt(new Vec3(x, y, z)));
+                row += c;
+                grid[x + ',' + y + ',' + z] = c === '.' ? 'air' : (legend[c] || 'unknown');
+            }
+            lines.push('y' + y + ' z' + z + ' x' + xa + '..' + xb + ': ' + row);
+        }
+    } else {
+        for (let x = xa; x <= xb; x++) {
+            let row = '';
+            for (let z = za; z <= zb; z++) {
+                const c = code(bot.blockAt(new Vec3(x, y, z)));
+                row += c;
+                grid[x + ',' + y + ',' + z] = c === '.' ? 'air' : (legend[c] || 'unknown');
+            }
+            lines.push('y' + y + ' x' + x + ' z' + za + '..' + zb + ': ' + row);
+        }
+    }
+}
+log(bot, lines.join('\\n'));
+log(bot, 'Legend: .=air ' + Object.keys(legend).map(k => k + '=' + legend[k]).join(' '));
+return { blocks: grid, legend };
+`,
+    },
+    {
+        name: 'placeRow',
+        description: 'Place one block type on every spot in a line or box, bottom layer first, then check each spot with bot.blockAt so the report is the truth. Skips spots that already have the block. Reports placed, already there, blocked and failed spots.',
+        params: [
+            { name: 'block', type: 'string', description: 'block to place, e.g. oak_planks' },
+            { name: 'x1', type: 'number', description: 'start x' },
+            { name: 'y1', type: 'number', description: 'start y' },
+            { name: 'z1', type: 'number', description: 'start z' },
+            { name: 'x2', type: 'number', description: 'end x' },
+            { name: 'y2', type: 'number', description: 'end y' },
+            { name: 'z2', type: 'number', description: 'end z' },
+        ],
+        code: `
+const [xa, xb] = [Math.min(args.x1, args.x2), Math.max(args.x1, args.x2)];
+const [ya, yb] = [Math.min(args.y1, args.y2), Math.max(args.y1, args.y2)];
+const [za, zb] = [Math.min(args.z1, args.z2), Math.max(args.z1, args.z2)];
+const count = () => bot.inventory.items().filter(i => i.name === args.block).reduce((s, i) => s + i.count, 0);
+const isEmpty = (b) => !b || ['air', 'cave_air', 'void_air', 'water', 'short_grass', 'tall_grass', 'snow'].includes(b.name);
+const placed = [], already = [], blocked = [], failed = [];
+let ranOut = false;
+for (let y = ya; y <= yb && !ranOut; y++) {
+    for (let x = xa; x <= xb && !ranOut; x++) {
+        for (let z = za; z <= zb && !ranOut; z++) {
+            const spot = x + ',' + y + ',' + z;
+            const before = bot.blockAt(new Vec3(x, y, z));
+            if (before && before.name === args.block) { already.push(spot); continue; }
+            if (!isEmpty(before)) { blocked.push(spot + '(' + before.name + ')'); continue; }
+            if (count() === 0) { ranOut = true; failed.push(spot + '(none left)'); break; }
+            let ok = false;
+            for (let attempt = 0; attempt < 2 && !ok; attempt++) {
+                await skills.placeBlock(bot, args.block, x, y, z);
+                await skills.wait(bot, 150);
+                const after = bot.blockAt(new Vec3(x, y, z));
+                ok = !!after && after.name === args.block;
+            }
+            if (ok) placed.push(spot);
+            else failed.push(spot);
+        }
+    }
+}
+const short = (a) => a.length > 8 ? a.slice(0, 8).join(' ') + ' +' + (a.length - 8) + ' more' : a.join(' ');
+log(bot, 'placeRow ' + args.block + ': placed ' + placed.length + ', already there ' + already.length +
+    ', blocked ' + blocked.length + (blocked.length ? ' [' + short(blocked) + ']' : '') +
+    ', failed ' + failed.length + (failed.length ? ' [' + short(failed) + ']' : '') +
+    ', ' + count() + ' ' + args.block + ' left' + (ranOut ? ' (ran out)' : ''));
+return { placed, already, blocked, failed };
+`,
+    },
+    {
+        name: 'pillarUp',
+        description: 'Jump and place blocks under yourself to rise straight up by height blocks, to reach high spots like a roof. Stand where the pillar should go first. Break the pillar afterwards if you do not want it.',
+        params: [
+            { name: 'block', type: 'string', description: 'block to stand on, e.g. cobblestone', default: 'cobblestone' },
+            { name: 'height', type: 'number', description: 'how many blocks to rise, 1 to 10' },
+        ],
+        code: `
+const height = Math.max(1, Math.min(10, Math.floor(args.height)));
+const item = bot.inventory.items().find(i => i.name === args.block);
+if (!item) { log(bot, 'pillarUp: no ' + args.block + ' in inventory.'); return { risen: 0, ok: false }; }
+await bot.equip(item, 'hand');
+const startY = Math.floor(bot.entity.position.y + 0.01);
+for (let i = 0; i < height + 2 && Math.floor(bot.entity.position.y + 0.01) < startY + height; i++) {
+    const base = Math.floor(bot.entity.position.y + 0.01);
+    const ref = bot.blockAt(new Vec3(Math.floor(bot.entity.position.x), base - 1, Math.floor(bot.entity.position.z)));
+    if (!ref || ref.boundingBox !== 'block') { log(bot, 'pillarUp: nothing solid under me at y' + (base - 1)); break; }
+    await bot.lookAt(ref.position.offset(0.5, 1, 0.5), true);
+    bot.setControlState('jump', true);
+    for (let k = 0; k < 20 && bot.entity.position.y < base + 1.0; k++) await skills.wait(bot, 30);
+    try {
+        await bot.placeBlock(ref, new Vec3(0, 1, 0));
+    } catch (e) {
+        log(bot, 'pillarUp place error: ' + e.message);
+    }
+    bot.setControlState('jump', false);
+    await skills.wait(bot, 250);
+}
+bot.setControlState('jump', false);
+const risen = Math.floor(bot.entity.position.y + 0.01) - startY;
+log(bot, 'pillarUp: rose ' + risen + ' of ' + height + ', feet now at y' + Math.floor(bot.entity.position.y + 0.01));
+return { risen, ok: risen >= height };
+`,
+    },
+];
