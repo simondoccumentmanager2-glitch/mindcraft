@@ -193,4 +193,21 @@ log(bot, 'breakArea: broke ' + broken.length + ', failed ' + failed.length + (fa
 return { broken, failed };
 `,
     },
+    {
+        name: 'placeAt',
+        description: 'Place one block at exact x, y, z coordinates, walking to a spot in reach, then check the block is really there. Use this, not !placeHere, whenever a position is given (!placeHere only places where you stand).',
+        params: [
+            { name: 'block', type: 'string', description: 'block to place, e.g. dirt' },
+            { name: 'x', type: 'number', description: 'x' },
+            { name: 'y', type: 'number', description: 'y' },
+            { name: 'z', type: 'number', description: 'z' },
+        ],
+        code: `
+const r = await learned.placeRow(bot, { block: args.block, x1: args.x, y1: args.y, z1: args.z, x2: args.x, y2: args.y, z2: args.z });
+const b = bot.blockAt(new Vec3(args.x, args.y, args.z));
+const ok = !!b && b.name === args.block;
+log(bot, 'placeAt: ' + args.x + ',' + args.y + ',' + args.z + ' is now ' + (b ? b.name : 'unknown') + (ok ? ' (done)' : ' (NOT placed)'));
+return { ok, failed: ok ? [] : r.failed.concat(r.blocked) };
+`,
+    },
 ];
