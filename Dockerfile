@@ -30,8 +30,13 @@ WORKDIR /app
 
 COPY package*.json .
 COPY patches ./patches
-RUN npm install
+RUN npm ci
 
 COPY . .
 
-CMD ["npm", "start"]
+# A volume mounted at /app/bots (where memory and the spend log live) hides everything the image
+# has there, including the two code templates the bot reads at start, and the bot crashes without
+# them. Keep a copy outside bots/ and put it back on every start.
+RUN mkdir -p /app/.bot-templates && cp bots/execTemplate.js bots/lintTemplate.js /app/.bot-templates/
+
+CMD ["sh", "-c", "mkdir -p bots && cp -f /app/.bot-templates/*.js bots/ && exec npm start"]

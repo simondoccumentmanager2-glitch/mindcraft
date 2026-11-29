@@ -32,7 +32,14 @@ export class History {
 
     async summarizeMemories(turns) {
         console.log("Storing memories...");
-        this.memory = await this.agent.prompter.promptMemSaving(turns);
+        const summary = await this.agent.prompter.promptMemSaving(turns);
+        if (!summary || !summary.trim()) {
+            // The AI could not answer (an API error, or a spend limit was reached): keep the
+            // memory the bot has instead of replacing it with nothing.
+            console.warn('Memory summary came back empty; keeping the previous memory.');
+            return;
+        }
+        this.memory = summary;
 
         if (this.memory.length > 500) {
             this.memory = this.memory.slice(0, 500);
@@ -87,7 +94,9 @@ export class History {
                 self_prompting_state: this.agent.self_prompter.state,
                 self_prompt: this.agent.self_prompter.isStopped() ? null : this.agent.self_prompter.prompt,
                 taskStart: this.agent.task.taskStartTime,
-                last_sender: this.agent.last_sender
+                last_sender: this.agent.last_sender,
+                // places saved with !rememberHere, so they survive a restart too
+                memory_bank: this.agent.memory_bank ? this.agent.memory_bank.getJson() : {}
             };
             writeFileSync(this.memory_fp, JSON.stringify(data, null, 2));
             console.log('Saved memory to:', this.memory_fp);
@@ -106,6 +115,8 @@ export class History {
             const data = JSON.parse(readFileSync(this.memory_fp, 'utf8'));
             this.memory = data.memory || '';
             this.turns = data.turns || [];
+            if (data.memory_bank && this.agent.memory_bank)
+                this.agent.memory_bank.loadJson(data.memory_bank);
             console.log('Loaded memory:', this.memory);
             return data;
         } catch (error) {

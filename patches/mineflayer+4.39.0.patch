@@ -1,0 +1,16 @@
+diff --git a/node_modules/mineflayer/lib/plugins/digging.js b/node_modules/mineflayer/lib/plugins/digging.js
+index 5ae5552..0be7554 100644
+--- a/node_modules/mineflayer/lib/plugins/digging.js
++++ b/node_modules/mineflayer/lib/plugins/digging.js
+@@ -244,6 +244,11 @@ function inject (bot) {
+       enchantments = enchantments.concat(helmetEnchantments)
+     }
+ 
++    // Mindcraft: blocks whose material is 'incorrect_for_wooden_tool' (iron ore, obsidian, ...)
++    // are pickaxe blocks, but that material has no pickaxe entries in minecraft-data's speed
++    // table, so the bot waited far too long (iron ore + stone pickaxe: 4550 ms instead of 1150 ms).
++    if (block.material === 'incorrect_for_wooden_tool') { block.material = 'mineable/pickaxe' }
++
+     const creative = bot.game.gameMode === 'creative'
+     return block.digTime(
+       type,

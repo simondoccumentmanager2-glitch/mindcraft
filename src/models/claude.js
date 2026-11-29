@@ -1,59 +1,231 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { strictFormat } from '../utils/text.js';
 import { getKey } from '../utils/keys.js';
+import { SpendTracker } from './spend_tracker.js';
+
+// Advisor tool (beta): the request's model (the "executor", e.g. Claude Haiku 5.5) can consult a
+// stronger "advisor" model (e.g. Claude Sonnet 5.5) mid-answer when it judges a step is hard.
+// https://platform.claude.com/docs/en/agents-and-tools/tool-use/advisor-tool
+const ADVISOR_BETA = 'advisor-tool-2026-03-01';
+const ADVISOR_TOOL_TYPE = 'advisor_20260301';
+const MAX_PAUSE_TURN_CONTINUES = 3;
+
+const DEFAULT_ADVISOR_INSTRUCTIONS =
+    'You can consult an advisor tool (a stronger model). Consult it before you start a complex or ' +
+    'multi-step task (large builds, long trips, farms, redstone, preparing for a fight, planning a ' +
+    'day of work), or when your last attempts at something failed. Do not consult it for small ' +
+    'talk or simple single actions. After consulting it, still answer in your usual format.';
+
+const DEFAULT_BUDGET_MESSAGE =
+    "I've used up this month's AI budget, so I can't think or talk until next month.";
+const BUDGET_NOTICE_INTERVAL_MS = 10 * 60 * 1000;
+
+function isSpendLimitError(err) {
+    const text = `${err?.message || ''} ${JSON.stringify(err?.error || '')}`;
+    return text.includes('reached your specified') // your own Console spend limit (HTTP 400)
+        || text.includes('usage limits')
+        || text.includes('enforced_spend_limit_reached'); // usage tier's monthly cap (HTTP 429)
+}
 
 export class Claude {
     static prefix = 'anthropic';
     constructor(model_name, url, params) {
         this.model_name = model_name;
-        this.params = params || {};
+        // Copy so the companion-only options below can be removed from the request body
+        // without changing the profile object Mindcraft saves.
+        this.params = { ...(params || {}) };
+
+        this.advisor = this.params.advisor || null; // { model, max_uses, max_tokens, monthly_usd, instructions }
+        this.budget = this.params.budget || null;   // { monthly_usd, message, dir }
+        const prices = this.params.prices || {};
+        delete this.params.advisor;
+        delete this.params.budget;
+        delete this.params.prices;
+
+        this.tracker = (this.advisor || this.budget)
+            ? new SpendTracker(this.budget?.dir || './bots/spend', prices)
+            : null;
+        this.advisor_off_reason = null;
 
         let config = {};
         if (url)
             config.baseURL = url;
-        
+
         config.apiKey = getKey('ANTHROPIC_API_KEY');
 
         this.anthropic = new Anthropic(config);
     }
 
+    _overMonthlyBudget() {
+        if (!this.tracker || !this.budget?.monthly_usd) return false;
+        return this.tracker.current().total_usd >= this.budget.monthly_usd;
+    }
+
+    _advisorAllowed() {
+        if (!this.advisor?.model || this.advisor_off_reason) return false;
+        if (this.tracker && this.advisor.monthly_usd !== undefined) {
+            const spent = this.tracker.current().advisor_usd;
+            if (spent >= this.advisor.monthly_usd) {
+                if (!this._advisorBudgetLogged) {
+                    console.log(`[advisor] Monthly advisor budget used ($${spent.toFixed(2)} of $${this.advisor.monthly_usd}); continuing without it until next month.`);
+                    this._advisorBudgetLogged = true;
+                }
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Sends the request and follows "pause_turn" stops, which the API uses while a server-side
+    // tool such as the advisor is still running: the assistant content goes back unchanged and
+    // the request is sent again. Each response's cost is recorded as soon as it arrives, so it
+    // still counts if a later continuation fails.
+    async _create(body, options, used_advisor) {
+        let messages = body.messages;
+        const content = [];
+        let stop_reason = null;
+        for (let i = 0; i <= MAX_PAUSE_TURN_CONTINUES; i++) {
+            const resp = await this.anthropic.messages.create({ ...body, messages }, options);
+            this._recordSpend([resp.usage], used_advisor, resp.model || body.model);
+            content.push(...(resp.content || []));
+            stop_reason = resp.stop_reason;
+            if (stop_reason !== 'pause_turn') break;
+            messages = [...messages, { role: 'assistant', content: resp.content }];
+        }
+        return { content, stop_reason };
+    }
+
+    _recordSpend(usages, used_advisor, model) {
+        if (!this.tracker) return;
+        for (const usage of usages) {
+            const r = this.tracker.record(model, used_advisor ? this.advisor.model : null, usage);
+            const m = r.month;
+            let line = `[spend] ${model} $${r.executor_usd.toFixed(5)}`;
+            if (r.advisor_calls > 0)
+                line += ` + advisor x${r.advisor_calls} $${r.advisor_usd.toFixed(5)}`;
+            line += ` | ${m.month}: $${m.total_usd.toFixed(4)}`;
+            if (this.budget?.monthly_usd) line += ` of $${this.budget.monthly_usd}`;
+            if (this.advisor?.monthly_usd !== undefined) line += ` (advisor $${m.advisor_usd.toFixed(4)} of $${this.advisor.monthly_usd})`;
+            console.log(line);
+        }
+    }
+
+    // What the bot says when a spend limit stops it from using the AI. It says so at most once
+    // every 10 minutes, so it does not repeat itself (or keep answering another bot); otherwise
+    // the answer is empty, which Mindcraft treats as "say nothing". A utility prompt (sent with no
+    // turns, such as saving memories) always gets an empty answer, so the notice is never stored
+    // as the bot's memory.
+    _budgetReply(turns) {
+        if (turns.length === 0) return '';
+        const now = Date.now();
+        if (this._last_budget_notice && now - this._last_budget_notice < BUDGET_NOTICE_INTERVAL_MS) return '';
+        this._last_budget_notice = now;
+        return this.budget?.message || DEFAULT_BUDGET_MESSAGE;
+    }
+
+    // The final answer is the text after the last advisor result; text before it is the
+    // model's preamble from before it consulted the advisor.
+    _extractText(content) {
+        let start = 0;
+        for (let i = 0; i < content.length; i++) {
+            if (content[i]?.type === 'advisor_tool_result') start = i + 1;
+        }
+        let texts = content.slice(start).filter(c => c?.type === 'text').map(c => c.text);
+        if (texts.length === 0)
+            texts = content.filter(c => c?.type === 'text').map(c => c.text);
+        return texts.length ? texts.join(' ').trim() : null;
+    }
+
     async sendRequest(turns, systemMessage) {
         const messages = strictFormat(turns);
         let res = null;
-        try {
-            console.log(`Awaiting anthropic response from ${this.model_name}...`)
-            if (!this.params.max_tokens) {
-                if (this.params.thinking?.budget_tokens) {
-                    this.params.max_tokens = this.params.thinking.budget_tokens + 1000;
-                    // max_tokens must be greater than thinking.budget_tokens
-                } else {
-                    this.params.max_tokens = 4096;
-                }
-            }
-            const resp = await this.anthropic.messages.create({
-                model: this.model_name || "claude-sonnet-4-6",
-                system: systemMessage,
-                messages: messages,
-                ...(this.params || {})
-            });
 
-            console.log('Received.')
-            // get first content of type text
-            const textContent = resp.content.find(content => content.type === 'text');
-            if (textContent) {
-                res = textContent.text;
+        if (this._overMonthlyBudget()) {
+            console.warn('[spend] Monthly budget reached; not calling the API.');
+            return this._budgetReply(turns);
+        }
+
+        if (!this.params.max_tokens) {
+            if (this.params.thinking?.budget_tokens) {
+                this.params.max_tokens = this.params.thinking.budget_tokens + 1000;
+                // max_tokens must be greater than thinking.budget_tokens
             } else {
-                console.warn('No text content found in the response.');
-                res = 'No response from Claude.';
+                this.params.max_tokens = 4096;
             }
         }
-        catch (err) {
-            if (err.message.includes("does not support image input")) {
-                res = "Vision is only supported by certain models.";
-            } else {
-                res = "My brain disconnected, try again.";
+
+        const buildBody = (with_advisor) => {
+            const body = {
+                model: this.model_name || "claude-sonnet-4-6",
+                system: with_advisor
+                    ? `${systemMessage}\n\n${this.advisor.instructions || DEFAULT_ADVISOR_INSTRUCTIONS}`
+                    : systemMessage,
+                messages: messages,
+                ...(this.params || {})
+            };
+            if (with_advisor) {
+                const tool = {
+                    type: ADVISOR_TOOL_TYPE,
+                    name: 'advisor',
+                    model: this.advisor.model,
+                    max_uses: this.advisor.max_uses ?? 1,
+                };
+                if (this.advisor.max_tokens) tool.max_tokens = this.advisor.max_tokens;
+                body.tools = [...(body.tools || []), tool];
             }
-            console.log(err);
+            return body;
+        };
+
+        // Offer the advisor only in conversations (chat and coding prompts). A prompt sent with no
+        // turns is one of Mindcraft's utility prompts (saving memories, deciding whether to answer
+        // another bot), which are simple and must keep their exact answer format.
+        let use_advisor = turns.length > 0 && this._advisorAllowed();
+        for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+                console.log(`Awaiting anthropic response from ${this.model_name}${use_advisor ? ` (advisor: ${this.advisor.model})` : ''}...`);
+                const options = use_advisor ? { headers: { 'anthropic-beta': ADVISOR_BETA } } : undefined;
+                const { content, stop_reason } = await this._create(buildBody(use_advisor), options, use_advisor);
+
+                console.log('Received.')
+                if (stop_reason === 'pause_turn')
+                    console.warn('Response was still paused after the maximum number of continues.');
+                const text = this._extractText(content);
+                if (text) {
+                    res = text;
+                } else {
+                    console.warn('No text content found in the response.');
+                    res = 'No response from Claude.';
+                }
+                break;
+            }
+            catch (err) {
+                if (isSpendLimitError(err)) {
+                    console.warn('[spend] The API refused the request because a spend limit was reached.');
+                    res = this._budgetReply(turns);
+                    break;
+                }
+                if (use_advisor && err?.status === 400) {
+                    // The beta may have changed or the pairing may be invalid: keep playing without it.
+                    this.advisor_off_reason = err.message;
+                    console.warn(`[advisor] Request with the advisor failed (${err.message}); retrying without it and turning it off until restart.`);
+                    use_advisor = false;
+                    continue;
+                }
+                if (attempt > 0 && this.advisor_off_reason && err?.status === 400) {
+                    // It failed without the advisor too, so the advisor was not the problem.
+                    this.advisor_off_reason = null;
+                }
+                if (turns.length === 0) {
+                    // A utility prompt (such as saving memories): an error text must not become its answer.
+                    res = '';
+                } else if (err?.message?.includes("does not support image input")) {
+                    res = "Vision is only supported by certain models.";
+                } else {
+                    res = "My brain disconnected, try again.";
+                }
+                console.log(err);
+                break;
+            }
         }
         return res;
     }

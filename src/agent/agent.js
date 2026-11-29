@@ -17,6 +17,8 @@ import settings from './settings.js';
 import { Task } from './tasks/tasks.js';
 import { speak } from './speak.js';
 import { log, validateNameFormat, handleDisconnection } from './connection_handler.js';
+import { setupServerAuth } from './server_auth.js';
+import { cleanChat, safeChatLines } from './chat_safety.js';
 
 export class Agent {
     async start(load_mem=false, init_message=null, count_id=0) {
@@ -64,6 +66,16 @@ export class Agent {
 
         console.log(this.name, 'logging into minecraft...');
         this.bot = initBot(this.name);
+        // Every chat line the bot sends goes through the same filter, including lines from
+        // AI-written code (code-writing mode), so nothing the AI writes can run as a server
+        // command. mineflayer only adds bot.chat when its plugins load ('inject_allowed'), so it
+        // is wrapped then. Only the login code and the skin command use the unfiltered sender.
+        this.bot.once('inject_allowed', () => {
+            const sendRaw = this.bot.chat;
+            this.sendCommand = (command) => sendRaw(command);
+            this.bot.chat = (message) => { for (const line of safeChatLines(message)) sendRaw(line); };
+        });
+        setupServerAuth(this.bot, (command) => this.sendCommand(command)); // automatic /login for servers with a login plugin (AuthMe)
         
         // Connection Handler
         const onDisconnect = (event, reason) => {
@@ -95,10 +107,11 @@ export class Agent {
             serverProxy.login();
             
             // Set skin for profile, requires Fabric Tailor. (https://modrinth.com/mod/fabrictailor)
+            // Only when the profile sets one: AuthMe kicks a player who sends any command other
+            // than /login, /register and the like in the first second after joining (its
+            // quick-command protection), and without Fabric Tailor "/skin clear" does nothing.
             if (this.prompter.profile.skin)
-                this.bot.chat(`/skin set URL ${this.prompter.profile.skin.model} ${this.prompter.profile.skin.path}`);
-            else
-                this.bot.chat(`/skin clear`);
+                this.sendCommand(`/skin set URL ${this.prompter.profile.skin.model} ${this.prompter.profile.skin.path}`);
         });
 		const spawnTimeoutDuration = settings.spawn_timeout;
         const spawnTimeout = setTimeout(() => {
@@ -193,6 +206,14 @@ export class Agent {
             startAt: 14,
             bannedFood: ["rotten_flesh", "spider_eye", "poisonous_potato", "pufferfish", "chicken"]
         };
+
+        // On a server with a login plugin (AuthMe), wait until the bot has logged in before it
+        // greets anyone or picks up a saved goal: until then the plugin cancels the bot's
+        // commands, including the private messages it answers with.
+        if (this.bot.waitForServerLogin) {
+            const logged_in = await this.bot.waitForServerLogin(20000);
+            if (!logged_in) console.warn('[auth] The server has not confirmed a login after 20 s; carrying on.');
+        }
 
         if (save_data?.self_prompt) {
             if (init_message) {
@@ -413,6 +434,9 @@ export class Agent {
         message = (await handleTranslation(to_translate)).trim() + " " + remaining;
         // newlines are interpreted as separate chats, which triggers spam filters. replace them with spaces
         message = message.replaceAll('\n', ' ');
+        // The AI's own words must never run server commands or get the bot kicked: remove the
+        // characters servers refuse in chat, and any leading slashes (see chat_safety.js).
+        message = cleanChat(message).replace(/^[\s/]+/, '');
 
         if (settings.only_chat_with.length > 0) {
             for (let username of settings.only_chat_with) {
@@ -423,7 +447,10 @@ export class Agent {
             if (settings.speak) {
                 speak(to_translate, this.prompter.profile.speak_model);
             }
-            if (settings.chat_ingame) {this.bot.chat(message);}
+            if (settings.chat_ingame) {
+                // send it as lines of at most 256 characters, none of which starts with "/"
+                for (const line of safeChatLines(message)) this.bot.chat(line);
+            }
             sendOutputToServer(this.name, message);
         }
     }

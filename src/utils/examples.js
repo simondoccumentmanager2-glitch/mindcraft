@@ -48,9 +48,19 @@ export class Examples {
             return [];
 
         let turn_text = this.turnsToText(turns);
-        if (this.model !== null) {
-            let embedding = await this.model.embed(turn_text);
-            this.examples.sort((a, b) => 
+        let embedding = null;
+        if (this.model && Date.now() >= (this.embed_retry_at || 0)) {
+            try {
+                embedding = await this.model.embed(turn_text);
+            } catch (err) {
+                // For example the embedding API's spend limit was reached. Keep answering, using
+                // word overlap, and try the embedding API again in 10 minutes.
+                console.warn(`Error with embedding model (${err?.message || err}), using word-overlap for 10 minutes.`);
+                this.embed_retry_at = Date.now() + 10 * 60 * 1000;
+            }
+        }
+        if (embedding) {
+            this.examples.sort((a, b) =>
                 cosineSimilarity(embedding, this.embeddings[this.turnsToText(b)]) -
                 cosineSimilarity(embedding, this.embeddings[this.turnsToText(a)])
             );

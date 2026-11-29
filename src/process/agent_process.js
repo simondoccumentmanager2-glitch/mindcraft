@@ -11,6 +11,12 @@ export class AgentProcess {
     }
 
     start(load_memory=false, init_message=null, count_id=0) {
+        if (this.restart_timer) {
+            clearTimeout(this.restart_timer);
+            this.restart_timer = null;
+        }
+        if (!this.auto_restarting) this.quick_failures = 0; // a start you ask for gets no delay
+        this.auto_restarting = false;
         this.count_id = count_id;
         this.running = true;
 
@@ -40,14 +46,18 @@ export class AgentProcess {
             }
 
             if (code !== 0 && signal !== 'SIGINT') {
-                // agent must run for at least 10 seconds before restarting
-                if (Date.now() - last_restart < 10000) {
-                    console.error(`Agent process exited too quickly and will not be restarted.`);
-                    return;
-                }
-                console.log('Restarting agent...');
-                this.start(true, 'Agent process restarted.', count_id, this.port);
-                last_restart = Date.now();
+                // Keep trying (for example while the Minecraft server restarts). A run shorter than a
+                // minute counts as a failed start, and each one in a row waits longer before the
+                // next try: 15 s, 30 s, 1 min, 2 min, 4 min, then every 5 min.
+                const ran_ms = Date.now() - last_restart;
+                this.quick_failures = ran_ms < 60000 ? (this.quick_failures || 0) + 1 : 0;
+                const delay = this.quick_failures === 0 ? 0 : Math.min(15000 * 2 ** (this.quick_failures - 1), 300000);
+                console.log(`Restarting agent${delay ? ` in ${delay / 1000} s` : ''}...`);
+                this.restart_timer = setTimeout(() => {
+                    this.restart_timer = null;
+                    this.auto_restarting = true;
+                    this.start(true, 'Agent process restarted.', count_id, this.port);
+                }, delay);
             }
         });
     
@@ -59,6 +69,12 @@ export class AgentProcess {
     }
 
     stop() {
+        if (this.restart_timer) {
+            // a stop request cancels a pending automatic restart
+            clearTimeout(this.restart_timer);
+            this.restart_timer = null;
+        }
+        this.quick_failures = 0;
         if (!this.running) return;
         this.process.kill('SIGINT');
     }
