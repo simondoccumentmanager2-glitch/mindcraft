@@ -23,6 +23,13 @@ import { log, validateNameFormat, handleDisconnection } from './connection_handl
 import { setupServerAuth } from './server_auth.js';
 import { cleanChat, safeChatLines } from './chat_safety.js';
 
+// Commands whose output only confirms they ran. After one, the AI tends to answer the player's
+// message again ("Sure, I'll stop. !stop" -> "Agent stopped." -> a second answer), so when it
+// already said something in that turn it is told not to repeat it.
+const ACK_COMMANDS = new Set(['!stop', '!setMode', '!rememberHere', '!saveLesson', '!forgetLesson',
+    '!saveSkill', '!deleteSkill', '!endGoal', '!protectArea', '!unprotectArea']);
+const NO_REPEAT_NOTE = " You already answered in chat, so don't say it again: give your next command now if you planned one, otherwise reply with just a tab.";
+
 export class Agent {
     async start(load_mem=false, init_message=null, count_id=0) {
         this.last_sender = null;
@@ -409,8 +416,10 @@ export class Agent {
                 console.log('Agent executed:', command_name, 'and got:', execute_res);
                 used_command = true;
 
-                if (execute_res)
-                    this.history.add('system', execute_res);
+                if (execute_res) {
+                    const said = res.substring(0, res.indexOf(command_name)).trim().length > 0;
+                    this.history.add('system', said && ACK_COMMANDS.has(command_name) ? execute_res + NO_REPEAT_NOTE : execute_res);
+                }
                 else
                     break;
             }

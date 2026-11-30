@@ -23,7 +23,7 @@ function monthKey(date = new Date()) {
 }
 
 function emptyMonth(month) {
-    return { month, total_usd: 0, executor_usd: 0, advisor_usd: 0, requests: 0, advisor_calls: 0 };
+    return { month, total_usd: 0, executor_usd: 0, advisor_usd: 0, requests: 0, advisor_calls: 0, by_day: {} };
 }
 
 // Keeps a record of what every API response cost, in one file per month: <dir>/2026-11.jsonl,
@@ -103,9 +103,12 @@ export class SpendTracker {
     }
 
     _withUnsaved(month) {
-        const t = { ...this._seen.totals };
-        if (this._unsaved.month === month)
+        const t = { ...this._seen.totals, by_day: { ...this._seen.totals.by_day } };
+        if (this._unsaved.month === month) {
             for (const k of ['total_usd', 'executor_usd', 'advisor_usd', 'requests', 'advisor_calls']) t[k] += this._unsaved[k];
+            const today = new Date().toISOString().slice(0, 10); // unsaved spend is counted as today's
+            t.by_day[today] = (t.by_day[today] || 0) + this._unsaved.total_usd;
+        }
         return t;
     }
 
@@ -119,9 +122,12 @@ export class SpendTracker {
             return;
         }
         const t = this._seen.totals;
+        const cost = (e.executor_usd || 0) + (e.advisor_usd || 0);
         t.executor_usd += e.executor_usd || 0;
         t.advisor_usd += e.advisor_usd || 0;
-        t.total_usd += (e.executor_usd || 0) + (e.advisor_usd || 0);
+        t.total_usd += cost;
+        const day = String(e.t || '').slice(0, 10); // UTC day, for the daily share in claude.js
+        if (day) t.by_day[day] = (t.by_day[day] || 0) + cost;
         t.requests += 1;
         t.advisor_calls += e.advisor_calls || 0;
     }

@@ -81,16 +81,20 @@ export class Claude {
         return this.model_name || "claude-sonnet-4-6";
     }
 
-    // The model for the next request: the upgrade while spending is under pace, else the base model.
+    // The model for the next request. Each UTC day gets an even split of what is left of this
+    // month's cap over the days left (today included). The stronger model is used while today's
+    // spend is under upgrade.share of that (default half), and the base model after that, so the
+    // rest of the day's split is kept for the cheap model and the bot lasts the whole day.
     _pickModel(date = new Date()) {
         const base = this._baseModel();
         const cap = this._monthlyCap(date);
         if (!this.upgrade?.model || this.upgrade_off_reason || !this.tracker || !cap) return base;
+        const cur = this.tracker.current();
+        const today = cur.by_day?.[date.toISOString().slice(0, 10)] || 0;
         const y = date.getUTCFullYear(), m = date.getUTCMonth();
-        const start = Date.UTC(y, m, 1), end = Date.UTC(y, m + 1, 1);
-        const share = (date.getTime() - start) / (end - start);
-        const spent = this.tracker.current().total_usd;
-        return spent < cap * share * (this.upgrade.pace ?? 1) ? this.upgrade.model : base;
+        const daysLeft = new Date(Date.UTC(y, m + 1, 0)).getUTCDate() - date.getUTCDate() + 1;
+        const dayBudget = Math.max(0, cap - (cur.total_usd - today)) / daysLeft;
+        return today < dayBudget * (this.upgrade.share ?? 0.5) ? this.upgrade.model : base;
     }
 
     _advisorAllowed() {
@@ -195,7 +199,8 @@ export class Claude {
         }
 
         const base = this._baseModel();
-        let model = this._pickModel();
+        // Utility prompts (sent with no turns, such as memory notes) are simple: always the base model.
+        let model = turns.length === 0 ? base : this._pickModel();
         let upgraded = model !== base;
         let params = upgraded ? { ...this.params, ...(this.upgrade.params || {}) } : this.params;
         const toBase = () => { model = base; params = this.params; upgraded = false; };
@@ -246,6 +251,10 @@ export class Claude {
                 const text = this._extractText(content);
                 if (text) {
                     res = text;
+                } else if (text === '') {
+                    // Only whitespace: the model chose to say nothing (the prompt asks for a tab then).
+                    // Mindcraft reads an empty answer as "say nothing"; never put a filler line in chat.
+                    res = '';
                 } else {
                     console.warn('No text content found in the response.');
                     res = 'No response from Claude.';

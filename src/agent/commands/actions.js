@@ -29,7 +29,10 @@ function runAsAction (actionFn, resume = false, timeout = -1) {
                 return;
             actions.repeat_notice = command;
             actions.repeat_notice_time = now;
-            return `${command} is already running, so it was left running instead of starting over. Reply without a command unless you want something different. To start it over, use !stop first.`;
+            // The note goes into the history and the turn ends here. Returning it would ask the AI
+            // for another reply, and it answers the player's message a second time.
+            await agent.history.add('system', `${command} is already running, so it was left running instead of starting over. To start it over, use !stop first.`);
+            return;
         }
 
         const actionFnWithAgent = async () => {
