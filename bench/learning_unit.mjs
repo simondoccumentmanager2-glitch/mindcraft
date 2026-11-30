@@ -128,6 +128,17 @@ try {
     fresh();
     note = L.checkDoneClaim('The whole farm is planted.', { last_outcome: { ok: 0, already: 0, failed: 0, pass: 1, fail: 0, time: Date.now() } });
     check(note?.includes('Your last RESULT CHECK covered 1 passing goal check(s).') && !note.includes('0 action'), `a goal check with no actions is described without "0 actions" (${note})`);
+    // Seen live at 13:21: a true claim with its count, right after a check of exactly that many spots.
+    const y70 = 'The y70 layer checks out: all 35 spots are already oak_planks, so nothing needed filling. That means the stepped roof is complete through y70 and the peak is in place.';
+    fresh();
+    check(L.checkDoneClaim(y70, { last_outcome: { ok: 0, already: 35, failed: 0, pass: 0, fail: 0, time: Date.now() } }) === null,
+        'a claim of "all 35 spots" right after a check that covered 35 goes through (stopped live at 13:21)');
+    fresh();
+    check(L.checkDoneClaim(y70, { last_outcome: { ok: 0, already: 10, failed: 0, pass: 0, fail: 0, time: Date.now() } }) !== null,
+        'the same claim after a check of only 10 spots is still stopped');
+    fresh();
+    check(L.checkDoneClaim(fullyPlanted, { last_outcome: { ok: 2, already: 0, failed: 0, pass: 1, fail: 0, time: Date.now() } }) !== null,
+        '"all 16 spots" after a check of 2 is still stopped');
     const oldBot = { last_outcome: { ok: 80, already: 0, failed: 0, pass: 1, fail: 0, time: Date.now() - 10 * 60 * 1000 } };
     fresh();
     note = L.checkDoneClaim('The whole farm is planted.', oldBot);

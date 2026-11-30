@@ -482,6 +482,11 @@ If the difference was just luck or nothing general can be learned, reply exactly
         // on 2 spots, then "Farm's fully planted"; later "full of wheat, all 24 spots" with 2 left.
         // At most once every 5 minutes, so a true claim costs one extra turn and it can never loop.
         if (!/\b(fully|completely|entire|entirely|whole|every|everything|all \d+|all of (it|them|the)|full of|the rest)\b/.test(m)) return null;
+        // A claim that names how many spots is backed when the last check covered at least that many
+        // (failures were handled above). Seen live at 13:21: "all 35 spots are already oak_planks"
+        // right after a check of 35 spots was stopped, and the re-check misled him.
+        const claimed = Math.max(0, ...[...m.matchAll(/\ball (\d+)\b|\b(\d+) (?:spots?|blocks?|tiles?|planks?|crops?|plants?|seeds?|wheat|farmland)\b/g)].map(x => Number(x[1] || x[2])));
+        if (claimed > 0 && recent && (o.ok || 0) + (o.already || 0) >= claimed) return null;
         if (now - (this._whole_claim_note_at || 0) <= 5 * 60 * 1000) return null;
         this._whole_claim_note_at = now;
         const seen = [];
