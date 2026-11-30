@@ -371,7 +371,7 @@ export const actionsList = [
     },
     {
         name: '!fillBox',
-        description: 'Make every spot in a box one block type, and check the result. Works for walls, floors, roofs, single blocks (same corner twice), clearing (air), digging trenches (air), filling with water (water), tilling (farmland) and planting (wheat, carrots, potatoes or beetroots at the y above the farmland). Skips spots already right, places with support first, and reports exactly which spots failed and why. Run it again to continue a job that stopped.',
+        description: 'Fill EVERY empty spot of a SOLID box with one block type, and check the result. For floors, flat layers, single blocks (same corner twice), clearing (air), trenches (air), water, tilling (farmland) and planting (wheat, carrots, potatoes or beetroots at the y above the farmland). Spots that already hold another block are left alone (clear them with air first to replace them). Never use it across a roof or a wall top: it makes a flat slab. For walls use !fillWalls; for a single gap use the same corner twice. Run again to continue a job that stopped.',
         params: {
             'block': { type: 'string', description: 'Block for every spot: a block name, air, water or farmland.' },
             'x1': { type: 'int', description: 'First corner x.', domain: [-Infinity, Infinity] },
@@ -382,7 +382,27 @@ export const actionsList = [
             'z2': { type: 'int', description: 'Opposite corner z.', domain: [-Infinity, Infinity] },
         },
         perform: runAsAction(async (agent, block, x1, y1, z1, x2, y2, z2) => {
-            await skills.buildPlan(agent.bot, skills.planBox(x1, y1, z1, x2, y2, z2, block));
+            await skills.buildPlan(agent.bot, skills.planBox(x1, y1, z1, x2, y2, z2, block), 600, true);
+        })
+    },
+    {
+        name: '!fillWalls',
+        description: 'Fill only the four outer sides of a box (the walls, no floor, no inside, no roof) with one block type, leaving blocks already there alone, and check the result. Use it to build or patch the walls of a house: give the corners of the outside of the walls and the bottom and top y of the wall.',
+        params: {
+            'block': { type: 'string', description: 'Block for every spot: a block name, air, water or farmland.' },
+            'x1': { type: 'int', description: 'First corner x.', domain: [-Infinity, Infinity] },
+            'y1': { type: 'int', description: 'First corner y.', domain: [-64, 320] },
+            'z1': { type: 'int', description: 'First corner z.', domain: [-Infinity, Infinity] },
+            'x2': { type: 'int', description: 'Opposite corner x.', domain: [-Infinity, Infinity] },
+            'y2': { type: 'int', description: 'Opposite corner y.', domain: [-64, 320] },
+            'z2': { type: 'int', description: 'Opposite corner z.', domain: [-Infinity, Infinity] },
+        },
+        perform: runAsAction(async (agent, block, x1, y1, z1, x2, y2, z2) => {
+            const [xa, xb] = [Math.min(x1, x2), Math.max(x1, x2)];
+            const [za, zb] = [Math.min(z1, z2), Math.max(z1, z2)];
+            const walls = skills.planBox(x1, y1, z1, x2, y2, z2, block)
+                .filter(p => p.x === xa || p.x === xb || p.z === za || p.z === zb);
+            await skills.buildPlan(agent.bot, walls, 600, true);
         })
     },
     {

@@ -2541,7 +2541,7 @@ export function planBox(x1, y1, z1, x2, y2, z2, block, hollow=false) {
     return plan;
 }
 
-export async function buildPlan(bot, plan, timeLimitSeconds=600) {
+export async function buildPlan(bot, plan, timeLimitSeconds=600, onlyEmpty=false) {
     /**
      * Make the world match a plan: a list of {x, y, z, block}. The general way to build, dig,
      * clear, till or fill anything. It skips spots that are already right, clears wrong blocks top
@@ -2552,6 +2552,8 @@ export async function buildPlan(bot, plan, timeLimitSeconds=600) {
      * @param {MinecraftBot} bot, reference to the minecraft bot.
      * @param {Object[]} plan, the spots: [{x, y, z, block}, ...]. skills.planBox makes boxes.
      * @param {number} timeLimitSeconds, stop after this long and report what is left. Defaults to 600.
+     * @param {boolean} onlyEmpty, true to fill only empty spots (air, water, grass) and leave any
+     *   other block that is already there alone. Defaults to false (wrong blocks are replaced).
      * @returns {Promise<{done:boolean, total:number, left:Object[], missing:Object}>} left lists the spots
      *   still wrong with the reason; missing lists items you need more of.
      * @example
@@ -2576,6 +2578,17 @@ export async function buildPlan(bot, plan, timeLimitSeconds=600) {
         return { done: false, total: all.length, left: all, missing: {} };
     }
     const nameAt = (s) => bot.blockAt(new Vec3(s.x, s.y, s.z))?.name;
+    let kept = [];
+    if (onlyEmpty) {
+        // Leave existing blocks alone: a fill must not flatten a roof or wall that has a shape.
+        const fillable = (n) => !n || ledger.isEmptyBlock(n);
+        const isTill = (b) => b === 'farmland' || b === 'air' || CROP_SEED[b];
+        kept = all.filter(s => !isTill(s.block) && !planMatches(s.block, nameAt(s)) && !fillable(nameAt(s)));
+        if (kept.length) {
+            const keptKeys = new Set(kept.map(s => `${s.x},${s.y},${s.z}`));
+            all.splice(0, all.length, ...all.filter(s => !keptKeys.has(`${s.x},${s.y},${s.z}`)));
+        }
+    }
     const isRight = (s) => planMatches(s.block, nameAt(s));
 
     // Materials: say upfront what's short, then build what we can.
@@ -2595,9 +2608,18 @@ export async function buildPlan(bot, plan, timeLimitSeconds=600) {
     const outStart = bot.output.length;
     const rightAtStart = new Set(all.filter(isRight));
     const todo0 = all.length - rightAtStart.size;
+    if (kept.length) {
+        const kinds = {};
+        for (const k of kept) { const n = nameAt(k); kinds[n] = (kinds[n] || 0) + 1; }
+        log(bot, `Left ${kept.length} spots that already have other blocks alone (${Object.entries(kinds).map(([n, c]) => `${c} ${n}`).join(', ')}). To replace them, clear them with air first.`);
+    }
     log(bot, `Plan: ${all.length} spots, ${all.length - todo0} already right, ${todo0} to do.` +
         (Object.keys(missing).length ? ` Short of: ${Object.entries(missing).map(([i, n]) => `${n} ${i}`).join(', ')}.` : ''));
 
+    if (all.length === 0) {
+        check(bot, 'nothing to fill: every spot already has a block', true, `${kept.length} kept`);
+        return { done: true, total: 0, left: [], missing, kept };
+    }
     const deadline = Date.now() + timeLimitSeconds * 1000;
     const lastReason = new Map();
     let timedOut = false;
@@ -2656,5 +2678,5 @@ export async function buildPlan(bot, plan, timeLimitSeconds=600) {
     // Name the box the check covered, so a pass on 2 spots can't be read as "the whole farm".
     const span = (k) => { const v = all.map(p => p[k]); const a = Math.min(...v), b = Math.max(...v); return a === b ? `${k}=${a}` : `${k}=${a}..${b}`; };
     check(bot, `plan of ${all.length} spots (${span('x')} ${span('y')} ${span('z')}) matches the world; this check covers only these spots`, left.length === 0, `${doneCount} of ${all.length} right` + (timedOut ? ', time ran out; run again to continue' : ''));
-    return { done: left.length === 0, total: all.length, left, missing };
+    return { done: left.length === 0, total: all.length, left, missing, kept };
 }
