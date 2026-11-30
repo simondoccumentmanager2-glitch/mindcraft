@@ -1,0 +1,153 @@
+import { Vec3 } from 'vec3';
+
+// The result ledger: every world-changing skill (place, break, till, collect, craft, smelt, move)
+// records whether the world really changed, checked with bot.blockAt / the inventory afterwards,
+// not whether the click was sent. At the end of each action the ledger is printed under the
+// action's output, so Yosi and the code loop see the truth even when generated code ignores the
+// return values. Goal checks written with skills.check() land here too.
+
+const EMPTY = new Set(['air', 'cave_air', 'void_air', 'water', 'lava', 'grass', 'short_grass', 'tall_grass',
+    'snow', 'dead_bush', 'fern', 'large_fern']);
+const MAX_LISTED = 6;
+
+export function isEmptyBlock(name) {
+    return EMPTY.has(name);
+}
+
+function entries(bot) {
+    if (!bot.ledger) bot.ledger = [];
+    return bot.ledger;
+}
+
+export function reset(bot) {
+    bot.ledger = [];
+}
+
+function fmtPos(pos) {
+    if (!pos) return '';
+    return ` at (${Math.floor(pos.x)},${Math.floor(pos.y)},${Math.floor(pos.z)})`;
+}
+
+// Bumped whenever a skill really changes the world. The unstuck mode reads it, so standing in
+// one spot while placing a wall isn't mistaken for being stuck.
+export function markProgress(bot) {
+    bot.progress_tick = (bot.progress_tick || 0) + 1;
+}
+
+// status: 'ok' | 'already' | 'failed'
+export function record(bot, status, what, pos = null, reason = '') {
+    if (status === 'ok') markProgress(bot);
+    const list = entries(bot);
+    if (list.length > 5000) list.splice(0, 1000); // runaway loops must not eat memory
+    // Positions are listed separately, so take them out of the reason; then identical failures group.
+    const why = String(reason || '')
+        .replace(/\s*(at\s*)?\(\s*-?\d+(\.\d+)?,\s*-?\d+(\.\d+)?,\s*-?\d+(\.\d+)?\s*\)/g, '')
+        .replace(/\s*(at\s*)?x:\s*-?[\d.]+,\s*y:\s*-?[\d.]+,\s*z:\s*-?[\d.]+/g, '')
+        .replace(/\s+([:.,])/g, '$1').trim();
+    list.push({ status, what, pos: pos ? { x: pos.x, y: pos.y, z: pos.z } : null, reason: why });
+}
+
+export function recordCheck(bot, label, ok, detail = '') {
+    entries(bot).push({ status: ok ? 'pass' : 'fail', what: String(label), check: true, reason: String(detail || '') });
+}
+
+export function counts(bot) {
+    const c = { ok: 0, already: 0, failed: 0, pass: 0, fail: 0 };
+    for (const e of entries(bot)) c[e.status]++;
+    return c;
+}
+
+export function hasProblems(bot) {
+    const c = counts(bot);
+    return c.failed > 0 || c.fail > 0;
+}
+
+// Only the outermost skill call records, so placeBlock's own breakBlockAt doesn't count twice.
+export async function tracked(bot, fn) {
+    bot._ledger_depth = (bot._ledger_depth || 0) + 1;
+    const top = bot._ledger_depth === 1;
+    const outBefore = (bot.output || '').length;
+    try {
+        return await fn(top, () => lastLine((bot.output || '').slice(outBefore)));
+    } finally {
+        bot._ledger_depth--;
+    }
+}
+
+function lastLine(text) {
+    const lines = String(text).split('\n').map(l => l.trim()).filter(Boolean);
+    return lines.length ? lines[lines.length - 1] : '';
+}
+
+// Waits up to `ms` for the block at pos to satisfy pred: the server confirms a placement or a
+// dig a tick or two after the client sends it.
+export async function waitForBlock(bot, pos, pred, ms = 800) {
+    const p = new Vec3(Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z));
+    const start = Date.now();
+    let block = bot.blockAt(p);
+    while (!(block && pred(block))) {
+        if (Date.now() - start >= ms) return { ok: false, block };
+        await new Promise(r => setTimeout(r, 50));
+        block = bot.blockAt(p);
+    }
+    return { ok: true, block };
+}
+
+// What block name(s) placing this item should leave behind.
+export function placedNameMatches(itemName, blockName) {
+    if (!blockName) return false;
+    const item = String(itemName).split('[')[0];
+    if (blockName === item) return true;
+    const alias = {
+        water: ['water'], water_bucket: ['water'], lava: ['lava'], lava_bucket: ['lava'],
+        redstone: ['redstone_wire'], redstone_wire: ['redstone_wire'],
+        wheat_seeds: ['wheat'], beetroot_seeds: ['beetroots'], carrot: ['carrots'], potato: ['potatoes'],
+        melon_seeds: ['melon_stem'], pumpkin_seeds: ['pumpkin_stem'], sweet_berries: ['sweet_berry_bush'],
+        string: ['tripwire'],
+    }[item];
+    if (alias) return alias.includes(blockName);
+    if (item.endsWith('torch')) return blockName === item || blockName === item.replace('torch', 'wall_torch');
+    if (item.endsWith('_sign')) return blockName.startsWith(item.replace('_sign', '')) && blockName.includes('sign');
+    if (item.endsWith('_banner')) return blockName.includes('banner');
+    if (item.endsWith('_head') || item.endsWith('_skull')) return blockName.startsWith(item.replace(/_(head|skull)$/, ''));
+    return false;
+}
+
+// The text printed under an action's output. Empty when nothing was recorded.
+export function summary(bot) {
+    const list = entries(bot);
+    if (list.length === 0) return '';
+    const c = counts(bot);
+    const actions = c.ok + c.already + c.failed;
+    let out = '\nRESULT CHECK (read from the world, not from the messages above):';
+    if (actions > 0) {
+        out += ` ${actions} action${actions === 1 ? '' : 's'}: ${c.ok} confirmed`;
+        if (c.already) out += `, ${c.already} already done`;
+        out += c.failed ? `, ${c.failed} FAILED.` : '.';
+        const failed = list.filter(e => e.status === 'failed');
+        if (failed.length) {
+            // group identical reasons so 40 "nothing to place on" spots read as one line
+            const groups = new Map();
+            for (const e of failed) {
+                const key = `${e.what}: ${e.reason || 'no reason given'}`;
+                if (!groups.has(key)) groups.set(key, []);
+                groups.get(key).push(e.pos);
+            }
+            let shown = 0;
+            for (const [key, positions] of groups) {
+                if (shown++ >= MAX_LISTED) { out += `\n- ...and ${groups.size - MAX_LISTED} more kinds of failure`; break; }
+                const ps = positions.filter(Boolean);
+                const where = ps.length ? ` at ${ps.slice(0, 4).map(p => fmtPos(p).replace(' at ', '')).join(' ')}${ps.length > 4 ? ` +${ps.length - 4} more` : ''}` : '';
+                out += `\n- ${key}${positions.length > 1 ? ` (x${positions.length})` : ''}${where}`;
+            }
+        }
+    }
+    const checks = list.filter(e => e.check);
+    for (const e of checks)
+        out += `\nGOAL CHECK ${e.status === 'pass' ? 'PASS' : 'FAIL'}: ${e.what}${e.reason ? ' (' + e.reason + ')' : ''}`;
+    if (c.failed || c.fail)
+        out += '\nThe job is NOT fully done. Do not say it is; fix or report what failed.';
+    else if (checks.length === 0 && actions > 0)
+        out += '\nNo goal check ran, so only these actions are confirmed, not the whole job.';
+    return out;
+}

@@ -2,6 +2,7 @@ import { protectedAreaAt, getProtectedAreas } from './protected_areas.js';
 import { craftConfirmed, canConfirmClicks, resyncInventory } from './crafting.js';
 import * as mc from "../../utils/mcdata.js";
 import * as world from "./world.js";
+import * as ledger from "./ledger.js";
 import pf from 'mineflayer-pathfinder';
 import Vec3 from 'vec3';
 import settings from "../../../settings.js";
@@ -35,7 +36,7 @@ async function equipHighestAttack(bot) {
         await bot.equip(weapon, 'hand');
 }
 
-export async function craftRecipe(bot, itemName, num=1) {
+async function craftRecipeRaw(bot, itemName, num=1) {
     /**
      * Attempt to craft the given item name from a recipe. May craft many items.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
@@ -44,6 +45,7 @@ export async function craftRecipe(bot, itemName, num=1) {
      * @example
      * await skills.craftRecipe(bot, "stick");
      **/
+
     let placedTable = false;
 
     if (mc.getItemCraftingRecipes(itemName).length == 0) {
@@ -178,7 +180,7 @@ export async function wait(bot, milliseconds) {
     return true;
 }
 
-export async function smeltItem(bot, itemName, num=1) {
+async function smeltItemRaw(bot, itemName, num=1) {
     /**
      * Puts 1 coal in furnace and smelts the given item name, waits until the furnace runs out of fuel or input items.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
@@ -189,6 +191,7 @@ export async function smeltItem(bot, itemName, num=1) {
      * await skills.smeltItem(bot, "raw_iron");
      * await skills.smeltItem(bot, "beef");
      **/
+
 
     if (!mc.isSmeltable(itemName)) {
         log(bot, `Cannot smelt ${itemName}. Hint: make sure you are smelting the 'raw' item.`);
@@ -469,7 +472,7 @@ export async function defendSelf(bot, range=9) {
 
 
 
-export async function collectBlock(bot, blockType, num=1, exclude=null) {
+async function collectBlockRaw(bot, blockType, num=1, exclude=null) {
     /**
      * Collect one of the given block type.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
@@ -480,6 +483,7 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
      * @example
      * await skills.collectBlock(bot, "oak_log");
      **/
+
     if (num < 1) {
         log(bot, `Invalid number of blocks to collect: ${num}.`);
         return false;
@@ -621,7 +625,7 @@ export async function pickupNearbyItems(bot) {
 }
 
 
-export async function breakBlockAt(bot, x, y, z) {
+async function breakBlockAtRaw(bot, x, y, z) {
     /**
      * Break the block at the given position. Will use the bot's equipped item.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
@@ -633,6 +637,7 @@ export async function breakBlockAt(bot, x, y, z) {
      * let position = world.getPosition(bot);
      * await skills.breakBlockAt(bot, position.x, position.y - 1, position.x);
      **/
+
     if (x == null || y == null || z == null) throw new Error('Invalid position to break block at.');
     let block = bot.blockAt(Vec3(x, y, z));
     if (block.name !== 'air' && block.name !== 'water' && block.name !== 'lava') {
@@ -671,7 +676,7 @@ export async function breakBlockAt(bot, x, y, z) {
 }
 
 
-export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dontCheat=false) {
+async function placeBlockRaw(bot, blockType, x, y, z, placeOn='bottom', dontCheat=false) {
     /**
      * Place the given block type at the given position. It will build off from any adjacent blocks. Will fail if there is a block in the way or nothing to build off of.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
@@ -687,6 +692,7 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dont
      * await skills.placeBlock(bot, "oak_log", p.x + 2, p.y, p.x);
      * await skills.placeBlock(bot, "torch", p.x + 1, p.y, p.x, 'side');
      **/
+
     const target_dest = new Vec3(Math.floor(x), Math.floor(y), Math.floor(z));
 
     if (blockType === 'air') {
@@ -1248,7 +1254,7 @@ function startDoorInterval(bot) {
     return doorCheckInterval;
 }
 
-export async function goToPosition(bot, x, y, z, min_distance=2) {
+async function goToPositionRaw(bot, x, y, z, min_distance=2) {
     /**
      * Navigate to the given position.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
@@ -1261,6 +1267,7 @@ export async function goToPosition(bot, x, y, z, min_distance=2) {
      * let position = world.world.getNearestBlock(bot, "oak_log", 64).position;
      * await skills.goToPosition(bot, position.x, position.y, position.x + 20);
      **/
+
     if (x == null || y == null || z == null) {
         log(bot, `Missing coordinates, given x:${x} y:${y} z:${z}`);
         return false;
@@ -1642,7 +1649,7 @@ export async function goToBed(bot) {
     return true;
 }
 
-export async function tillAndSow(bot, x, y, z, seedType=null) {
+async function tillAndSowRaw(bot, x, y, z, seedType=null) {
     /**
      * Till the ground at the given position and plant the given seed type.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
@@ -1655,6 +1662,7 @@ export async function tillAndSow(bot, x, y, z, seedType=null) {
      * let position = world.getPosition(bot);
      * await skills.tillAndSow(bot, position.x, position.y - 1, position.x, "wheat");
      **/
+
     let pos = new Vec3(Math.floor(x), Math.floor(y), Math.floor(z));
     let block = bot.blockAt(pos);
     log(bot, `Planting ${seedType} at x:${x.toFixed(1)}, y:${y.toFixed(1)}, z:${z.toFixed(1)}.`);
@@ -2161,3 +2169,454 @@ export async function useToolOn(bot, toolName, targetName) {
     log(bot, `Used ${toolName} on ${block.name}.`);
     return true;
  }
+
+// ---------------------------------------------------------------------------------------------
+// Checked versions of the world-changing skills. Each one runs the original (the ...Raw function
+// above), then reads the world or the inventory to see whether it really worked, and writes the
+// result to the ledger (ledger.js). The ledger is printed under every action's output, so a
+// failed placement can't pass as done even when the calling code ignores the return value.
+// ---------------------------------------------------------------------------------------------
+
+export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dontCheat=false) {
+        /**
+     * Place the given block type at the given position. It will build off from any adjacent blocks. Will fail if there is a block in the way or nothing to build off of.
+     * @param {MinecraftBot} bot, reference to the minecraft bot.
+     * @param {string} blockType, the type of block to place, which can be a block or item name.
+     * @param {number} x, the x coordinate of the block to place.
+     * @param {number} y, the y coordinate of the block to place.
+     * @param {number} z, the z coordinate of the block to place.
+     * @param {string} placeOn, the preferred side of the block to place on. Can be 'top', 'bottom', 'north', 'south', 'east', 'west', or 'side'. Defaults to bottom. Will place on first available side if not possible.
+     * @param {boolean} dontCheat, overrides cheat mode to place the block normally. Defaults to false.
+     * @returns {Promise<boolean>} true if the block was placed, false otherwise.
+     * @example
+     * let p = world.getPosition(bot);
+     * await skills.placeBlock(bot, "oak_log", p.x + 2, p.y, p.x);
+     * await skills.placeBlock(bot, "torch", p.x + 1, p.y, p.x, 'side');
+     **/
+    return ledger.tracked(bot, async (top, reasonOf) => {
+        const pos = new Vec3(Math.floor(x), Math.floor(y), Math.floor(z));
+        const what = blockType === 'air' ? 'clear block' : `place ${blockType}`;
+        const before = bot.blockAt(pos)?.name;
+        const wanted = (b) => blockType === 'air' ? ledger.isEmptyBlock(b.name)
+            : ledger.placedNameMatches(blockType, b.name) || (b.name !== before && !ledger.isEmptyBlock(b.name));
+        let ret;
+        try {
+            ret = await placeBlockRaw(bot, blockType, x, y, z, placeOn, dontCheat);
+        } catch (err) {
+            if (top) ledger.record(bot, 'failed', what, pos, err.message);
+            throw err;
+        }
+        const reason = reasonOf();
+        if (!ret && /already at/i.test(reason)) {
+            if (top) ledger.record(bot, 'already', what, pos);
+            return false;
+        }
+        const cheat = bot.modes.isOn('cheat') && !dontCheat;
+        const seen = await ledger.waitForBlock(bot, pos, wanted, ret || cheat || ret === undefined ? 1200 : 100);
+        if (seen.ok && (ret || ret === undefined || cheat || before !== seen.block.name)) {
+            if (top) ledger.record(bot, 'ok', what, pos);
+            return true;
+        }
+        let why = ret ? `the click was sent, but the world shows ${seen.block?.name ?? 'an unloaded chunk'} there`
+            : reason || 'not placed';
+        if (/^Failed to place/i.test(why)) // mineflayer gave up waiting for the server to confirm
+            why = `the server did not accept it (still ${seen.block?.name ?? 'unknown'} there): a protected area, something in the way, or lag`;
+        if (top) ledger.record(bot, 'failed', what, pos, why);
+        if (why !== reason) log(bot, `Not placed: ${why}.`); // the last line is the reason buildPlan reports
+        return false;
+    });
+}
+
+export async function breakBlockAt(bot, x, y, z) {
+        /**
+     * Break the block at the given position. Will use the bot's equipped item.
+     * @param {MinecraftBot} bot, reference to the minecraft bot.
+     * @param {number} x, the x coordinate of the block to break.
+     * @param {number} y, the y coordinate of the block to break.
+     * @param {number} z, the z coordinate of the block to break.
+     * @returns {Promise<boolean>} true if the block was broken, false otherwise.
+     * @example
+     * let position = world.getPosition(bot);
+     * await skills.breakBlockAt(bot, position.x, position.y - 1, position.x);
+     **/
+    return ledger.tracked(bot, async (top, reasonOf) => {
+        const pos = new Vec3(Math.floor(x), Math.floor(y), Math.floor(z));
+        const before = bot.blockAt(pos)?.name;
+        const what = `break ${before ?? 'block'}`;
+        if (before && ledger.isEmptyBlock(before) && before !== 'grass' && before !== 'short_grass'
+                && before !== 'tall_grass' && before !== 'snow' && before !== 'dead_bush'
+                && before !== 'fern' && before !== 'large_fern') {
+            await breakBlockAtRaw(bot, x, y, z); // keeps its "Skipping" message
+            if (top) ledger.record(bot, 'already', what, pos);
+            return false;
+        }
+        let ret;
+        try {
+            ret = await breakBlockAtRaw(bot, x, y, z);
+        } catch (err) {
+            if (top) ledger.record(bot, 'failed', what, pos, err.message);
+            throw err;
+        }
+        const reason = reasonOf();
+        const seen = await ledger.waitForBlock(bot, pos, b => b.name !== before && (ledger.isEmptyBlock(b.name) || b.name === 'air'),
+            ret ? 1200 : 100);
+        if (seen.ok) {
+            if (top) ledger.record(bot, 'ok', what, pos);
+            return true;
+        }
+        if (top) ledger.record(bot, 'failed', what, pos, ret
+            ? `dug, but ${seen.block?.name ?? 'the block'} is still there`
+            : reason || 'not broken');
+        if (ret) log(bot, `Checked: ${before} at ${pos} is still there.`);
+        return false;
+    });
+}
+
+export async function tillAndSow(bot, x, y, z, seedType=null) {
+        /**
+     * Till the ground at the given position and plant the given seed type.
+     * @param {MinecraftBot} bot, reference to the minecraft bot.
+     * @param {number} x, the x coordinate to till.
+     * @param {number} y, the y coordinate to till.
+     * @param {number} z, the z coordinate to till.
+     * @param {string} plantType, the type of plant to plant. Defaults to none, which will only till the ground.
+     * @returns {Promise<boolean>} true if the ground was tilled, false otherwise.
+     * @example
+     * let position = world.getPosition(bot);
+     * await skills.tillAndSow(bot, position.x, position.y - 1, position.x, "wheat");
+     **/
+    return ledger.tracked(bot, async (top, reasonOf) => {
+        const pos = new Vec3(Math.floor(x), Math.floor(y), Math.floor(z));
+        let seed = seedType;
+        if (seed && seed.endsWith('seed') && !seed.endsWith('seeds')) seed += 's';
+        const what = seed ? `till and plant ${seed}` : 'till';
+        let ret;
+        try {
+            ret = await tillAndSowRaw(bot, x, y, z, seedType);
+        } catch (err) {
+            if (top) ledger.record(bot, 'failed', what, pos, err.message);
+            throw err;
+        }
+        const reason = reasonOf();
+        const soil = await ledger.waitForBlock(bot, pos, b => b.name === 'farmland', ret ? 1200 : 100);
+        let crop = { ok: true };
+        if (soil.ok && seed)
+            crop = await ledger.waitForBlock(bot, pos.offset(0, 1, 0),
+                b => ledger.placedNameMatches(seed, b.name) || b.name === seed.replace(/_seeds?$/, ''), 1200);
+        if (soil.ok && crop.ok) {
+            if (top) ledger.record(bot, 'ok', what, pos);
+            return true;
+        }
+        let why = !soil.ok
+            ? (ret ? `the ground is ${soil.block?.name ?? 'unknown'}, not farmland` : reason || 'not tilled')
+            : `tilled, but nothing planted on top (${crop.block?.name ?? 'unknown'}); bare farmland turns back to dirt`;
+        if (top) ledger.record(bot, 'failed', what, pos, why);
+        return false;
+    });
+}
+
+export async function collectBlock(bot, blockType, num=1, exclude=null) {
+        /**
+     * Collect one of the given block type.
+     * @param {MinecraftBot} bot, reference to the minecraft bot.
+     * @param {string} blockType, the type of block to collect.
+     * @param {number} num, the number of blocks to collect. Defaults to 1.
+     * @param {list} exclude, a list of positions to exclude from the search. Defaults to null.
+     * @returns {Promise<boolean>} true if the block was collected, false if the block type was not found.
+     * @example
+     * await skills.collectBlock(bot, "oak_log");
+     **/
+    return ledger.tracked(bot, async (top, reasonOf) => {
+        let ret;
+        try {
+            ret = await collectBlockRaw(bot, blockType, num, exclude);
+        } catch (err) {
+            if (top) ledger.record(bot, 'failed', `collect ${num} ${blockType}`, null, err.message);
+            throw err;
+        }
+        if (top) ledger.record(bot, ret ? 'ok' : 'failed', `collect ${num} ${blockType}`, null, ret ? '' : reasonOf());
+        return ret;
+    });
+}
+
+export async function craftRecipe(bot, itemName, num=1) {
+        /**
+     * Attempt to craft the given item name from a recipe. May craft many items.
+     * @param {MinecraftBot} bot, reference to the minecraft bot.
+     * @param {string} itemName, the item name to craft.
+     * @returns {Promise<boolean>} true if the recipe was crafted, false otherwise.
+     * @example
+     * await skills.craftRecipe(bot, "stick");
+     **/
+    return ledger.tracked(bot, async (top, reasonOf) => {
+        const before = world.getInventoryCounts(bot)[itemName] || 0;
+        let ret;
+        try {
+            ret = await craftRecipeRaw(bot, itemName, num);
+        } catch (err) {
+            if (top) ledger.record(bot, 'failed', `craft ${itemName}`, null, err.message);
+            throw err;
+        }
+        const after = world.getInventoryCounts(bot)[itemName] || 0;
+        const ok = after > before;
+        if (top) ledger.record(bot, ok ? 'ok' : 'failed', `craft ${itemName}`, null,
+            ok ? '' : `inventory still has ${after} ${itemName}. ${reasonOf()}`);
+        return ok ? (ret === undefined ? true : ret) : false;
+    });
+}
+
+export async function smeltItem(bot, itemName, num=1) {
+        /**
+     * Puts 1 coal in furnace and smelts the given item name, waits until the furnace runs out of fuel or input items.
+     * @param {MinecraftBot} bot, reference to the minecraft bot.
+     * @param {string} itemName, the item name to smelt. Ores must contain "raw" like raw_iron.
+     * @param {number} num, the number of items to smelt. Defaults to 1.
+     * @returns {Promise<boolean>} true if the item was smelted, false otherwise. Fail
+     * @example
+     * await skills.smeltItem(bot, "raw_iron");
+     * await skills.smeltItem(bot, "beef");
+     **/
+    return ledger.tracked(bot, async (top, reasonOf) => {
+        let ret;
+        try {
+            ret = await smeltItemRaw(bot, itemName, num);
+        } catch (err) {
+            if (top) ledger.record(bot, 'failed', `smelt ${itemName}`, null, err.message);
+            throw err;
+        }
+        if (top) ledger.record(bot, ret ? 'ok' : 'failed', `smelt ${itemName}`, null, ret ? '' : reasonOf());
+        return ret;
+    });
+}
+
+export async function goToPosition(bot, x, y, z, min_distance=2) {
+        /**
+     * Navigate to the given position.
+     * @param {MinecraftBot} bot, reference to the minecraft bot.
+     * @param {number} x, the x coordinate to navigate to. If null, the bot's current x coordinate will be used.
+     * @param {number} y, the y coordinate to navigate to. If null, the bot's current y coordinate will be used.
+     * @param {number} z, the z coordinate to navigate to. If null, the bot's current z coordinate will be used.
+     * @param {number} distance, the distance to keep from the position. Defaults to 2.
+     * @returns {Promise<boolean>} true if the position was reached, false otherwise.
+     * @example
+     * let position = world.world.getNearestBlock(bot, "oak_log", 64).position;
+     * await skills.goToPosition(bot, position.x, position.y, position.x + 20);
+     **/
+    return ledger.tracked(bot, async (top, reasonOf) => {
+        let ret;
+        try {
+            ret = await goToPositionRaw(bot, x, y, z, min_distance);
+        } catch (err) {
+            if (top) ledger.record(bot, 'failed', 'go to', new Vec3(x, y, z), err.message);
+            throw err;
+        }
+        if (x == null || y == null || z == null) return ret;
+        const dist = bot.entity.position.distanceTo(new Vec3(x, y, z));
+        const ok = dist <= min_distance + 1.5;
+        if (top) ledger.record(bot, ok ? 'ok' : 'failed', 'go to', new Vec3(x, y, z),
+            ok ? '' : `stopped ${Math.round(dist)} blocks away. ${reasonOf()}`);
+        return ok;
+    });
+}
+
+export function check(bot, label, passed, detail='') {
+    /**
+     * Record a goal check: whether the job you were asked to do is really done, judged from the
+     * world or the inventory. End every task's code with one or more checks. Only a PASS lets you
+     * say the job is done. checkBlocks and checkInventory do the common checks for you.
+     * @param {MinecraftBot} bot, reference to the minecraft bot.
+     * @param {string} label, what was checked, e.g. "roof covers x-640..-630".
+     * @param {boolean} passed, true if the goal is met.
+     * @param {string} detail, optional short detail, e.g. "38 of 40 placed".
+     * @returns {boolean} passed.
+     * @example
+     * const n = world.getInventoryCounts(bot)['torch'] || 0;
+     * skills.check(bot, 'have 8 torches', n >= 8, `have ${n}`);
+     **/
+    ledger.recordCheck(bot, label, !!passed, detail); // printed with the RESULT CHECK at the end
+    return !!passed;
+}
+
+export async function checkBlocks(bot, blockName, x1, y1, z1, x2, y2, z2) {
+    /**
+     * Goal check that every block in a box is blockName (use 'air' for cleared, 'water', 'farmland',
+     * or 'any' for any solid block). Reads the world, records PASS or FAIL with the wrong spots, and
+     * returns the list of wrong positions so you can fix just those.
+     * @param {MinecraftBot} bot, reference to the minecraft bot.
+     * @param {string} blockName, the block every spot should be.
+     * @param {number} x1, y1, z1, one corner of the box.
+     * @param {number} x2, y2, z2, the opposite corner.
+     * @returns {Promise<Vec3[]>} positions that are not blockName yet (empty when the check passed).
+     * @example
+     * const wrong = await skills.checkBlocks(bot, 'oak_planks', -640, 70, -780, -630, 70, -770);
+     * for (const p of wrong) await skills.placeBlock(bot, 'oak_planks', p.x, p.y, p.z);
+     **/
+    await new Promise(r => setTimeout(r, 300)); // let the last block updates arrive
+    const { wrong, total, found } = world.scanBox(bot, blockName, x1, y1, z1, x2, y2, z2);
+    const label = `${blockName} at every spot from (${x1},${y1},${z1}) to (${x2},${y2},${z2})`;
+    let detail = `${total - wrong.length} of ${total}`;
+    if (wrong.length) detail += `; wrong: ${wrong.slice(0, 4).map(p => `(${p.x},${p.y},${p.z})=${found[`${p.x},${p.y},${p.z}`]}`).join(' ')}${wrong.length > 4 ? ` +${wrong.length - 4} more` : ''}`;
+    check(bot, label, wrong.length === 0 && total > 0, detail);
+    return wrong;
+}
+
+export function checkInventory(bot, itemName, atLeast=1) {
+    /**
+     * Goal check that you hold at least atLeast of itemName. Records PASS or FAIL.
+     * @param {MinecraftBot} bot, reference to the minecraft bot.
+     * @param {string} itemName, the item, e.g. "torch".
+     * @param {number} atLeast, how many you need. Defaults to 1.
+     * @returns {boolean} true if you have enough.
+     * @example
+     * skills.checkInventory(bot, 'stone_pickaxe', 1);
+     **/
+    const have = world.getInventoryCounts(bot)[itemName] || 0;
+    return check(bot, `have ${atLeast} ${itemName}`, have >= atLeast, `have ${have}`);
+}
+
+function planMatches(target, name) {
+    if (!name) return false;
+    if (target === 'air') return name === 'air' || name === 'cave_air' || name === 'void_air';
+    return name === target || ledger.placedNameMatches(target, name);
+}
+
+export function planBox(x1, y1, z1, x2, y2, z2, block, hollow=false) {
+    /**
+     * Make a plan (a list of {x, y, z, block}) for every spot in a box, for skills.buildPlan.
+     * Use 'air' to clear, 'farmland' to till, 'water' to fill with water. hollow=true gives only
+     * the outer shell (walls, floor and ceiling of the box). Combine plans with concat.
+     * @param {number} x1, y1, z1, one corner.
+     * @param {number} x2, y2, z2, the opposite corner.
+     * @param {string} block, the block for every spot.
+     * @param {boolean} hollow, only the shell. Defaults to false.
+     * @returns {Object[]} the plan.
+     * @example
+     * // 4 walls of a 7x7 hut, 3 high, without floor or roof:
+     * const walls = skills.planBox(0, 64, 0, 6, 66, 6, 'oak_planks', true).filter(p => p.x === 0 || p.x === 6 || p.z === 0 || p.z === 6);
+     * await skills.buildPlan(bot, walls);
+     **/
+    const [xa, xb] = [Math.min(x1, x2), Math.max(x1, x2)].map(Math.floor);
+    const [ya, yb] = [Math.min(y1, y2), Math.max(y1, y2)].map(Math.floor);
+    const [za, zb] = [Math.min(z1, z2), Math.max(z1, z2)].map(Math.floor);
+    const plan = [];
+    for (let y = ya; y <= yb; y++) for (let x = xa; x <= xb; x++) for (let z = za; z <= zb; z++) {
+        if (hollow && x > xa && x < xb && y > ya && y < yb && z > za && z < zb) continue;
+        plan.push({ x, y, z, block });
+    }
+    return plan;
+}
+
+export async function buildPlan(bot, plan, timeLimitSeconds=600) {
+    /**
+     * Make the world match a plan: a list of {x, y, z, block}. The general way to build, dig,
+     * clear, till or fill anything. It skips spots that are already right, clears wrong blocks top
+     * down, places bottom up so blocks have support, retries spots that had nothing to place on once
+     * their neighbours exist, walks or towers up to reach, and checks every spot at the end with a
+     * goal check. Block 'air' clears a spot, 'farmland' tills it, 'water' pours water. Calling it
+     * again with the same plan continues where it stopped. Up to 2000 spots per call.
+     * @param {MinecraftBot} bot, reference to the minecraft bot.
+     * @param {Object[]} plan, the spots: [{x, y, z, block}, ...]. skills.planBox makes boxes.
+     * @param {number} timeLimitSeconds, stop after this long and report what is left. Defaults to 600.
+     * @returns {Promise<{done:boolean, total:number, left:Object[], missing:Object}>} left lists the spots
+     *   still wrong with the reason; missing lists items you need more of.
+     * @example
+     * // a 1-deep trench filled with water along x, at ground level y=63:
+     * const line = skills.planBox(-647, 63, -772, -637, 63, -772, 'air');
+     * await skills.buildPlan(bot, line);
+     * await skills.buildPlan(bot, line.map(p => ({ ...p, block: 'water' })));
+     **/
+    if (!Array.isArray(plan) || plan.length === 0) {
+        log(bot, 'buildPlan needs a list of {x, y, z, block}.');
+        return { done: false, total: 0, left: [], missing: {} };
+    }
+    const spots = new Map();
+    for (const p of plan) {
+        if (p == null || p.x == null || p.y == null || p.z == null || !p.block) continue;
+        const s = { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z), block: String(p.block) };
+        spots.set(`${s.x},${s.y},${s.z}`, s);
+    }
+    const all = [...spots.values()];
+    if (all.length > 2000) {
+        log(bot, `Plan has ${all.length} spots; split it into parts of at most 2000.`);
+        return { done: false, total: all.length, left: all, missing: {} };
+    }
+    const nameAt = (s) => bot.blockAt(new Vec3(s.x, s.y, s.z))?.name;
+    const isRight = (s) => planMatches(s.block, nameAt(s));
+
+    // Materials: say upfront what's short, then build what we can.
+    const need = {};
+    for (const s of all) {
+        if (isRight(s) || s.block === 'air') continue;
+        const item = s.block === 'farmland' ? null : s.block === 'water' ? 'water_bucket'
+            : s.block === 'redstone_wire' ? 'redstone' : s.block;
+        if (item && item !== 'water_bucket') need[item] = (need[item] || 0) + 1;
+    }
+    const have = world.getInventoryCounts(bot);
+    const missing = {};
+    if (bot.game.gameMode !== 'creative' && !bot.modes.isOn('cheat')) {
+        for (const [item, n] of Object.entries(need))
+            if ((have[item] || 0) < n) missing[item] = n - (have[item] || 0);
+    }
+    const outStart = bot.output.length;
+    const rightAtStart = new Set(all.filter(isRight));
+    const todo0 = all.length - rightAtStart.size;
+    log(bot, `Plan: ${all.length} spots, ${all.length - todo0} already right, ${todo0} to do.` +
+        (Object.keys(missing).length ? ` Short of: ${Object.entries(missing).map(([i, n]) => `${n} ${i}`).join(', ')}.` : ''));
+
+    const deadline = Date.now() + timeLimitSeconds * 1000;
+    const lastReason = new Map();
+    let timedOut = false;
+    for (let pass = 0; pass < 6; pass++) {
+        const todo = all.filter(s => !isRight(s));
+        if (todo.length === 0) break;
+        // Clear first (top down), then fill (bottom up, nearest first).
+        const me = bot.entity.position;
+        const clears = todo.filter(s => s.block === 'air').sort((a, b) => b.y - a.y);
+        const fills = todo.filter(s => s.block !== 'air').sort((a, b) => (a.y - b.y)
+            || (me.distanceTo(new Vec3(a.x, a.y, a.z)) - me.distanceTo(new Vec3(b.x, b.y, b.z))));
+        let progress = 0;
+        for (const s of [...clears, ...fills]) {
+            if (bot.interrupt_code) { log(bot, 'buildPlan interrupted.'); break; }
+            if (Date.now() > deadline) { timedOut = true; break; }
+            if (isRight(s)) continue;
+            if (missing[s.block] && !(world.getInventoryCounts(bot)[s.block] > 0)) {
+                lastReason.set(s, `no ${s.block} left`);
+                continue;
+            }
+            const outBefore = bot.output.length;
+            let ok = false;
+            try {
+                ok = await ledger.tracked(bot, async () => {
+                    if (s.block === 'air') return await breakBlockAt(bot, s.x, s.y, s.z);
+                    if (s.block === 'farmland') return await tillAndSow(bot, s.x, s.y, s.z);
+                    return await placeBlock(bot, s.block, s.x, s.y, s.z);
+                });
+            } catch (err) {
+                lastReason.set(s, err.message);
+            }
+            await new Promise(r => setTimeout(r, 50));
+            if (isRight(s)) { progress++; ledger.markProgress(bot); lastReason.delete(s); }
+            else if (!lastReason.has(s) || !ok) {
+                const lines = bot.output.slice(outBefore).split('\n').map(l => l.trim()).filter(Boolean);
+                lastReason.set(s, lines.length ? lines[lines.length - 1] : `still ${nameAt(s)}`);
+            }
+        }
+        // Keep the output short: the per-block messages are replaced by the summary below.
+        if (bot.interrupt_code || timedOut || progress === 0) break;
+    }
+
+    const left = all.filter(s => !isRight(s)).map(s => ({ ...s, now: nameAt(s), reason: lastReason.get(s) || (timedOut ? 'time ran out' : 'not reached') }));
+    // Per-block messages would fill the output; the ledger lists every spot's result instead.
+    const headline = bot.output.slice(outStart).split('\n')[0];
+    bot.output = bot.output.slice(0, outStart) + headline + '\n';
+    const leftKeys = new Set(left.map(l => `${l.x},${l.y},${l.z}`));
+    const label = (b) => b === 'air' ? 'clear' : b === 'farmland' ? 'till' : 'place ' + b;
+    for (const s of all) {
+        if (leftKeys.has(`${s.x},${s.y},${s.z}`)) continue;
+        ledger.record(bot, rightAtStart.has(s) ? 'already' : 'ok', label(s.block), s);
+    }
+    for (const l of left) ledger.record(bot, 'failed', label(l.block), l, l.reason);
+    const doneCount = all.length - left.length;
+    check(bot, `plan of ${all.length} spots matches the world`, left.length === 0, `${doneCount} of ${all.length} right` + (timedOut ? ', time ran out; run again to continue' : ''));
+    return { done: left.length === 0, total: all.length, left, missing };
+}

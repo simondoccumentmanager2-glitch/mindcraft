@@ -1,3 +1,4 @@
+import * as ledger from './library/ledger.js';
 export class ActionManager {
     constructor(agent) {
         this.agent = agent;
@@ -179,6 +180,9 @@ export class ActionManager {
         else {
             output = 'Action output:\n' + output.toString();
         }
+        // The ledger goes after any shortening so the check results are never cut off.
+        output += ledger.summary(bot);
+        ledger.reset(bot);
         bot.output = '';
         return output;
     }

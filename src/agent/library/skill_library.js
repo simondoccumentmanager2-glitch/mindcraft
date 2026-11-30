@@ -8,7 +8,9 @@ export class SkillLibrary {
         this.embedding_model = embedding_model;
         this.skill_docs_embeddings = {};
         this.skill_docs = null;
-        this.always_show_skills = ['skills.placeBlock', 'skills.wait', 'skills.breakBlockAt']
+        // buildPlan and checkBlocks are the general way to build and to prove a job is done, so the
+        // code model always sees them.
+        this.always_show_skills = ['skills.placeBlock', 'skills.wait', 'skills.breakBlockAt', 'skills.buildPlan', 'skills.checkBlocks']
     }
     async initSkillLibrary() {
         const skillDocs = getSkillDocs();
@@ -29,7 +31,7 @@ export class SkillLibrary {
         }
         this.always_show_skills_docs = {};
         for (const skillName of this.always_show_skills) {
-            this.always_show_skills_docs[skillName] = this.skill_docs.find(doc => doc.includes(skillName));
+            this.always_show_skills_docs[skillName] = this.skill_docs.find(doc => doc.startsWith(skillName + '\n'));
         }
     }
 

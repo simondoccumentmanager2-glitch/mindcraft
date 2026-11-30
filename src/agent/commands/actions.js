@@ -331,6 +331,22 @@ export const actionsList = [
         })
     },
     {
+        name: '!fillBox',
+        description: 'Make every spot in a box one block type, and check the result. Works for walls, floors, roofs, single blocks (same corner twice), clearing (air), digging trenches (air), filling with water (water) and tilling (farmland). Skips spots already right, places with support first, and reports exactly which spots failed and why. Run it again to continue a job that stopped.',
+        params: {
+            'block': { type: 'string', description: 'Block for every spot: a block name, air, water or farmland.' },
+            'x1': { type: 'int', description: 'First corner x.', domain: [-Infinity, Infinity] },
+            'y1': { type: 'int', description: 'First corner y.', domain: [-64, 320] },
+            'z1': { type: 'int', description: 'First corner z.', domain: [-Infinity, Infinity] },
+            'x2': { type: 'int', description: 'Opposite corner x.', domain: [-Infinity, Infinity] },
+            'y2': { type: 'int', description: 'Opposite corner y.', domain: [-64, 320] },
+            'z2': { type: 'int', description: 'Opposite corner z.', domain: [-Infinity, Infinity] },
+        },
+        perform: runAsAction(async (agent, block, x1, y1, z1, x2, y2, z2) => {
+            await skills.buildPlan(agent.bot, skills.planBox(x1, y1, z1, x2, y2, z2, block));
+        })
+    },
+    {
         name: '!attack',
         description: 'Attack and kill the nearest entity of a given type.',
         params: {'type': { type: 'string', description: 'The type of entity to attack.'}},

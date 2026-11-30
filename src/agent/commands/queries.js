@@ -105,31 +105,36 @@ export const queryList = [
     },
     {
         name: "!nearbyBlocks",
-        description: "Get the blocks near the bot.",
+        description: "Get a map of the ground around you with heights and the nearest useful blocks with coordinates.",
         perform: function (agent) {
             let bot = agent.bot;
-            let res = 'NEARBY_BLOCKS';
-            let blocks = world.getNearestBlocks(bot);
-            let block_details = new Set();
-            
-            for (let block of blocks) {
+            let res = world.getLocalMap(bot);
+            let names = new Set();
+            for (let block of world.getNearestBlocks(bot, null, 8, 3000)) {
                 let details = block.name;
-                if (block.name === 'water' || block.name === 'lava') {
+                if (block.name === 'water' || block.name === 'lava')
                     details += block.metadata === 0 ? ' (source)' : ' (flowing)';
-                }
-                block_details.add(details);
+                names.add(details);
             }
-            for (let details of block_details) {
-                res += `\n- ${details}`;
-            }
-            if (block_details.size === 0) {
-                res += ': none';
-            } 
-            else {
-                res += '\n- ' + world.getSurroundingBlocks(bot).join('\n- ');
-                res += `\n- First Solid Block Above Head: ${world.getFirstBlockAboveHead(bot, null, 32)}`;
-            }
+            if (names.size > 0)
+                res += '\nAll block types within 8: ' + [...names].join(', ');
+            res += `\nFirst solid block above head: ${world.getFirstBlockAboveHead(bot, null, 32)}`;
             return pad(res);
+        }
+    },
+    {
+        name: "!scan",
+        description: "Show every block in a box (at most 600 blocks) as a text map with a legend, without changing anything. Use it to check a build, a farm or a trench before and after working on it.",
+        params: {
+            'x1': { type: 'int', description: 'First corner x.', domain: [-Infinity, Infinity] },
+            'y1': { type: 'int', description: 'First corner y.', domain: [-64, 320] },
+            'z1': { type: 'int', description: 'First corner z.', domain: [-Infinity, Infinity] },
+            'x2': { type: 'int', description: 'Opposite corner x.', domain: [-Infinity, Infinity] },
+            'y2': { type: 'int', description: 'Opposite corner y.', domain: [-64, 320] },
+            'z2': { type: 'int', description: 'Opposite corner z.', domain: [-Infinity, Infinity] },
+        },
+        perform: function (agent, x1, y1, z1, x2, y2, z2) {
+            return pad('SCAN\n' + world.renderBox(agent.bot, x1, y1, z1, x2, y2, z2));
         }
     },
     {

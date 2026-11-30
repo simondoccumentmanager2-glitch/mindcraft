@@ -1,5 +1,6 @@
 import pf from 'mineflayer-pathfinder';
 import * as mc from '../../utils/mcdata.js';
+import { Vec3 } from 'vec3';
 
 
 export function getNearestFreeSpace(bot, size=1, distance=8) {
@@ -428,4 +429,161 @@ export function getBiomeName(bot) {
      **/
     const biomeId = bot.world.getBiome(bot.entity.position);
     return mc.getAllBiomes()[biomeId].name;
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// Spatial view: what the ground around the bot looks like, with real coordinates, so the model
+// doesn't have to guess heights or ask for !nearbyBlocks lists without positions.
+// ---------------------------------------------------------------------------------------------
+
+const SEE_THROUGH = new Set(['air', 'cave_air', 'void_air', 'short_grass', 'grass', 'tall_grass', 'fern',
+    'large_fern', 'dead_bush', 'snow', 'dandelion', 'poppy', 'torch', 'wall_torch', 'vine', 'light']);
+const MNEMONIC = { grass_block: 'G', dirt: 'D', farmland: 'F', water: 'W', lava: 'L', sand: 'S', stone: 'T',
+    cobblestone: 'C', gravel: 'V', oak_planks: 'P', oak_log: 'O', oak_leaves: 'E', dirt_path: 'H', snow_block: 'N',
+    wheat: 'w', carrots: 'c', potatoes: 'p', beetroots: 'b' };
+const INTERESTING = ['chest', 'barrel', 'crafting_table', 'furnace', 'smoker', 'blast_furnace', 'bed', 'door',
+    'water', 'lava', 'log', 'ore', 'wheat', 'carrots', 'potatoes', 'beetroots', 'farmland', 'sugar_cane',
+    'pumpkin', 'melon', 'hay_block', 'composter', 'anvil', 'enchanting_table', 'torch', 'fence_gate', 'ladder'];
+
+function surfaceAt(bot, x, z, fromY, toY) {
+    for (let y = fromY; y >= toY; y--) {
+        const b = bot.blockAt(new Vec3(x, y, z));
+        if (!b) return null; // chunk not loaded
+        if (!SEE_THROUGH.has(b.name)) return { y, name: b.name };
+    }
+    return { y: toY - 1, name: 'deep' };
+}
+
+export function getSurfaceY(bot, x, z) {
+    /**
+     * Find the ground at a column: the highest solid block (or water) at x,z, looking down from 8
+     * above your feet to 24 below. Grass and flowers are skipped. Crops count as the surface, so the
+     * soil under a crop is y-1. Use it instead of guessing the height of a spot.
+     * @param {Bot} bot - The bot.
+     * @param {number} x - The x coordinate.
+     * @param {number} z - The z coordinate.
+     * @returns {{y:number, name:string}|null} - The surface block's y and name, null if not loaded.
+     * @example
+     * const ground = world.getSurfaceY(bot, -640, -775);
+     * await skills.placeBlock(bot, 'oak_planks', -640, ground.y + 1, -775);
+     **/
+    const feet = Math.floor(bot.entity.position.y);
+    return surfaceAt(bot, Math.floor(x), Math.floor(z), feet + 8, feet - 24);
+}
+
+export function scanBox(bot, blockName, x1, y1, z1, x2, y2, z2) {
+    /**
+     * Compare every block in a box with blockName ('air' means empty, 'any' means any solid block).
+     * Reads the world only, at most 4096 blocks.
+     * @param {Bot} bot - The bot.
+     * @param {string} blockName - The block every spot should be.
+     * @returns {{total:number, wrong:Vec3[], found:Object}} - wrong lists the spots that differ;
+     *   found maps "x,y,z" to the block name there.
+     * @example
+     * const { wrong } = world.scanBox(bot, 'farmland', -647, 63, -782, -637, 63, -772);
+     **/
+    const [xa, xb] = [Math.min(x1, x2), Math.max(x1, x2)].map(Math.floor);
+    const [ya, yb] = [Math.min(y1, y2), Math.max(y1, y2)].map(Math.floor);
+    const [za, zb] = [Math.min(z1, z2), Math.max(z1, z2)].map(Math.floor);
+    const total = (xb - xa + 1) * (yb - ya + 1) * (zb - za + 1);
+    if (total > 4096) throw new Error(`scanBox: ${total} blocks is too many; split the box (max 4096).`);
+    const wrong = [];
+    const found = {};
+    const isEmpty = (n) => n === 'air' || n === 'cave_air' || n === 'void_air';
+    for (let y = ya; y <= yb; y++) for (let x = xa; x <= xb; x++) for (let z = za; z <= zb; z++) {
+        const b = bot.blockAt(new Vec3(x, y, z));
+        const name = b ? b.name : 'unloaded';
+        found[`${x},${y},${z}`] = name;
+        const ok = blockName === 'air' ? isEmpty(name)
+            : blockName === 'any' ? (b && !isEmpty(name) && name !== 'water' && name !== 'lava')
+            : name === blockName;
+        if (!ok) wrong.push(new Vec3(x, y, z));
+    }
+    return { total, wrong, found };
+}
+
+export function renderBox(bot, x1, y1, z1, x2, y2, z2, maxBlocks = 600) {
+    // Compact text picture of a box: one line per y level and row, with a legend.
+    const [xa, xb] = [Math.min(x1, x2), Math.max(x1, x2)].map(Math.floor);
+    const [ya, yb] = [Math.min(y1, y2), Math.max(y1, y2)].map(Math.floor);
+    const [za, zb] = [Math.min(z1, z2), Math.max(z1, z2)].map(Math.floor);
+    const volume = (xb - xa + 1) * (yb - ya + 1) * (zb - za + 1);
+    if (volume > maxBlocks) return `That box is ${volume} blocks; scan at most ${maxBlocks} at a time.`;
+    const legend = {};
+    const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+    const code = (b) => {
+        if (!b) return '?';
+        if (b.name === 'air' || b.name === 'cave_air' || b.name === 'void_air') return '.';
+        for (const k of Object.keys(legend)) if (legend[k] === b.name) return k;
+        const k = letters[Object.keys(legend).length] || '#';
+        legend[k] = b.name;
+        return k;
+    };
+    const alongX = (xb - xa) >= (zb - za);
+    const lines = [];
+    for (let y = yb; y >= ya; y--) {
+        if (alongX) for (let z = za; z <= zb; z++) {
+            let row = '';
+            for (let x = xa; x <= xb; x++) row += code(bot.blockAt(new Vec3(x, y, z)));
+            lines.push(`y${y} z${z} x${xa}..${xb}: ${row}`);
+        } else for (let x = xa; x <= xb; x++) {
+            let row = '';
+            for (let z = za; z <= zb; z++) row += code(bot.blockAt(new Vec3(x, y, z)));
+            lines.push(`y${y} x${x} z${za}..${zb}: ${row}`);
+        }
+    }
+    return lines.join('\n') + '\nLegend: .=air ?=not loaded ' + Object.keys(legend).map(k => `${k}=${legend[k]}`).join(' ');
+}
+
+export function getLocalMap(bot, radius = 5) {
+    // The SURROUNDINGS block for prompts: a top-down map of the ground around the bot, each cell
+    // the surface block's letter and its absolute y, and the nearest useful blocks with coordinates.
+    const p = bot.entity.position;
+    const fx = Math.floor(p.x), fy = Math.floor(p.y), fz = Math.floor(p.z);
+    const legend = {};
+    const used = new Set(['@']);
+    const letterFor = (name) => {
+        if (legend[name]) return legend[name];
+        let l = MNEMONIC[name];
+        if (!l || used.has(l)) {
+            l = [...(name.replace(/[^a-z]/g, '').toUpperCase() + 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')].find(c => !used.has(c)) || '#';
+        }
+        used.add(l);
+        legend[name] = l;
+        return l;
+    };
+    const under = bot.blockAt(new Vec3(fx, fy - 1, fz));
+    const lines = [];
+    lines.push(`SURROUNDINGS: you stand at (${fx},${fy},${fz}) on ${under ? under.name : 'unknown'} at y=${fy - 1}. ` +
+        `Feet: ${getBlockAtPosition(bot, 0, 0, 0).name}, head: ${getBlockAtPosition(bot, 0, 1, 0).name}.`);
+    lines.push(`Ground map, north up. Columns x${fx - radius}..x${fx + radius}, rows z${fz - radius}..z${fz + radius}. ` +
+        `Each cell is the top block's letter and its y (crops count as the top; their soil is y-1). @ is you.`);
+    for (let z = fz - radius; z <= fz + radius; z++) {
+        const cells = [];
+        for (let x = fx - radius; x <= fx + radius; x++) {
+            const s = surfaceAt(bot, x, z, fy + 3, fy - 12);
+            if (!s) { cells.push('  ?'); continue; }
+            const l = (x === fx && z === fz) ? '@' : (s.name === 'deep' ? '_' : letterFor(s.name));
+            const yy = s.name === 'deep' ? '' : String(s.y);
+            cells.push((l + yy).padStart(3 + Math.max(0, yy.length - 2)));
+        }
+        lines.push(`z${z}:`.padStart(7) + cells.join(' '));
+    }
+    lines.push('Map letters: ' + Object.entries(legend).map(([n, l]) => `${l}=${n}`).join(' ') + ' _=drop over 12 deep');
+
+    // Nearest useful blocks, with where they are.
+    const seen = new Map();
+    const blocks = getNearestBlocksWhere(bot, (b) => b && INTERESTING.some(k => b.name.includes(k)), 16, 400);
+    for (const b of blocks) {
+        let key = b.name.replace(/_(head|foot|top|bottom)$/, '');
+        if (!seen.has(key)) seen.set(key, { pos: b.position, n: 0 });
+        seen.get(key).n++;
+    }
+    if (seen.size) {
+        const items = [...seen.entries()].slice(0, 14).map(([name, v]) =>
+            `${name} x${v.n} nearest (${v.pos.x},${v.pos.y},${v.pos.z})`);
+        lines.push('Useful blocks within 16: ' + items.join('; '));
+    }
+    return lines.join('\n');
 }

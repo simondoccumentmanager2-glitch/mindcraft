@@ -2,6 +2,7 @@ import { writeFile, readFile, mkdirSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { makeCompartment, lockdown } from './library/lockdown.js';
+import * as ledger from './library/ledger.js';
 import { looksFailed } from './learning.js';
 import * as skills from './library/skills.js';
 import * as world from './library/world.js';
@@ -54,10 +55,16 @@ export class Coder {
         let messages = agent_history.getHistory(); 
         const task = messages.slice().reverse().find(m => m.role !== 'system' && m.content.includes('!newAction('))
             ?.content?.match(/!newAction\((.*?)\)/s)?.[1] || '';
-        messages.push({role: 'system', content: 'Code generation started. Write code in codeblock in your response:'});
+        messages.push({role: 'system', content: 'Code generation started. Write code in codeblock in your response. '
+            + 'Every world-changing skill is checked against the world afterwards and the results are reported to you. '
+            + 'Plan with real coordinates: the SURROUNDINGS map gives the ground height of every nearby column, and world.getSurfaceY(bot, x, z) gives it anywhere loaded. '
+            + 'End the code with a goal check that proves the job is done: skills.checkBlocks(...) for builds, farms and trenches, skills.checkInventory(...) for items, or skills.check(bot, label, condition). '
+            + 'Never log that something is done; let the checks say it.'});
 
         const MAX_ATTEMPTS = 5;
         const MAX_NO_CODE = 3;
+        const MAX_FIX_ATTEMPTS = 1; // extra code-model calls spent fixing failures the result check found
+        let fix_attempts = 0;
 
         let code = null;
         let no_code_failures = 0;
@@ -109,12 +116,28 @@ export class Coder {
                 console.log('Executing code...');
                 await executionModule.main(this.agent.bot);
 
+                const problems = ledger.hasProblems(this.agent.bot);
                 const code_output = this.agent.actions.getBotOutputSummary();
-                this.last_success = { code: this._sanitizeCode(code), task, time: Date.now() };
+                if (problems && fix_attempts < MAX_FIX_ATTEMPTS && i < MAX_ATTEMPTS - 1) {
+                    // The code ran, but the world says part of it didn't work. Give the code model
+                    // one go at fixing only what failed, with the exact spots and reasons.
+                    fix_attempts++;
+                    this.noteRun(false);
+                    console.warn('Code finished, but the result check found failures. Asking for a fix.');
+                    messages.push({ role: 'assistant', content: res });
+                    messages.push({ role: 'system', content: `Code Output:\n${code_output}\n`
+                        + 'The code finished, but the RESULT CHECK above shows parts did not work. '
+                        + 'Write new code that fixes only what failed (use the reasons: e.g. nothing to place on means place a support block first; out of reach means move closer or pillar up), then run the goal check again.' });
+                    continue;
+                }
+                this.last_success = problems ? null : { code: this._sanitizeCode(code), task, time: Date.now() };
                 this.last_action = { type: 'code', time: Date.now() };
-                this.noteRun(!looksFailed(code_output));
+                this.noteRun(!problems && !looksFailed(code_output));
                 let summary = "Agent wrote this code: \n```" + this._sanitizeCode(code) + "```\nCode Output:\n" + code_output;
-                summary += '\nIf the output shows this did the job and you could need it again, save it with !saveSkill.';
+                if (problems)
+                    summary += '\nThe job is NOT done. Tell the player plainly what failed and why, then fix it or ask.';
+                else
+                    summary += '\nIf a goal check passed and you could need this again, save it with !saveSkill.';
                 return summary;
             } catch (e) {
                 if (this.agent.bot.interrupt_code)

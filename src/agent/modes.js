@@ -99,6 +99,7 @@ const modes_list = [
         last_time: Date.now(),
         max_stuck_time: 20,
         prev_dig_block: null,
+        prev_progress: 0,
         update: async function (agent) {
             if (agent.isIdle()) { 
                 this.prev_location = null;
@@ -110,7 +111,11 @@ const modes_list = [
             if (cur_dig_block && !this.prev_dig_block) {
                 this.prev_dig_block = cur_dig_block;
             }
-            if (this.prev_location && this.prev_location.distanceTo(bot.entity.position) < this.distance && cur_dig_block == this.prev_dig_block) {
+            // Placing or breaking blocks from one spot is work, not being stuck (Yosi's roof and
+            // wall jobs were cut off every ~20 s by this mode).
+            const progressed = (bot.progress_tick || 0) !== this.prev_progress;
+            this.prev_progress = bot.progress_tick || 0;
+            if (!progressed && this.prev_location && this.prev_location.distanceTo(bot.entity.position) < this.distance && cur_dig_block == this.prev_dig_block) {
                 this.stuck_time += (Date.now() - this.last_time) / 1000;
             }
             else {

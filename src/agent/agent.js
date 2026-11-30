@@ -263,6 +263,7 @@ export class Agent {
 
     clearBotLogs() {
         this.bot.output = '';
+        this.bot.ledger = [];
         this.bot.interrupt_code = false;
     }
 
