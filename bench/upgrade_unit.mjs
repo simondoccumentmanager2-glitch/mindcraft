@@ -69,12 +69,17 @@ const quiet = console.warn; console.warn = () => {};
 const log = console.log; console.log = () => {};
 const results = [];
 try {
-    // 1. The real profile: chat stays on Haiku with thinking disabled (no chat upgrade today).
+    // 1. The real profile: chat goes to Sonnet 5.5 (thinking between_tools) within the day's share,
+    // and utility prompts (no turns) stay on Haiku with thinking disabled. Simon asked for Sonnet chat on 30 Nov.
     let c = new Claude(profile.model.model, null, profile.model.params);
     let calls = fakeApi(c);
     let r = await c.sendRequest(turns, 'sys');
-    results.push([r === 'answer from claude-haiku-5-5' && calls.length === 1 && calls[0].thinking?.type === 'disabled' && calls[0].max_tokens === 4096,
-        `profile chat: Haiku answers (got "${r}", ${calls.length} call(s))`]);
+    results.push([r === 'answer from claude-sonnet-5-5' && calls.length === 1 && calls[0].thinking?.type === 'between_tools' && calls[0].max_tokens === 4096,
+        `profile chat: Sonnet answers with thinking between_tools (got "${r}", ${calls.length} call(s))`]);
+    calls.length = 0;
+    r = await c.sendRequest([], 'save memory');
+    results.push([r === 'answer from claude-haiku-5-5' && calls.length === 1 && calls[0].thinking?.type === 'disabled',
+        `profile chat: a utility prompt (no turns) stays on Haiku (got "${r}")`]);
 
     // 1b. A Sonnet chat upgrade with its own params sends between_tools, not disabled.
     c = new Claude('claude-haiku-5-5', null, { max_tokens: 4096, thinking: { type: 'disabled' }, budget: { monthly_usd: 80 }, upgrade: { model: 'claude-sonnet-5-5', params: { thinking: { type: 'between_tools' } } } });
