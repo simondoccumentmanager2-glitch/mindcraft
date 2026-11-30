@@ -1,7 +1,7 @@
 // Yosi's test course runner.
 //
 //   node bench/run.js [--config bench/config.json] [--only id1,id2] [--tier 1,2] [--repeat 3]
-//                     [--label fresh|learned|anything] [--dry-run]
+//                     [--label fresh|learned|anything] [--dry-run] [--save-pristine]
 //
 // For each test: reset its area, reset Yosi (inventory, health, place), give him the task in
 // chat from the coach account, then poll the world through RCON until every check passes or
@@ -22,6 +22,7 @@ function parseArgs(argv) {
     for (let i = 0; i < argv.length; i++) {
         const a = argv[i];
         if (a === '--dry-run') args.dry = true;
+        else if (a === '--save-pristine') args.save_pristine = true;
         else if (a.startsWith('--')) args[a.slice(2)] = argv[++i];
     }
     args.repeat = Number(args.repeat) || 1;
@@ -82,6 +83,57 @@ export function resolveTest(test, cfg, slot) {
     return r;
 }
 
+// The main world is shared with real players ("shared_world": true in the config). Then the
+// runner may only change blocks inside "region" ([[x1, z1], [x2, z2]], the course strip), never
+// changes the time or weather for everyone, and refuses to test anyone on "never_test" (the
+// runner clears the tested bot's inventory, so it must never be the real Yosi or a player).
+const CLONE_LIMIT = 32768; // the server's default most blocks per /clone or /fill
+const span = (a, b) => [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.min(a[2], b[2]), Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.max(a[2], b[2])];
+export function pristineBox(t) {
+    const [a, b] = t.area;
+    return [t.pristine, [t.pristine[0] + b[0] - a[0], t.pristine[1] + b[1] - a[1], t.pristine[2] + b[2] - a[2]]];
+}
+export function checkSharedWorld(cfg, tests) {
+    if (!cfg.shared_world) return;
+    const never = (cfg.never_test || []).map((n) => String(n).toLowerCase());
+    if (never.includes(String(cfg.bot).toLowerCase()))
+        throw new Error(`"${cfg.bot}" is on never_test: the runner clears the tested bot's inventory, so test a separate bot`);
+    const reg = cfg.region;
+    if (!Array.isArray(reg) || reg.length !== 2)
+        throw new Error('shared_world needs "region": [[x1, z1], [x2, z2]], the only area the runner may change');
+    const [x1, x2] = [Math.min(reg[0][0], reg[1][0]), Math.max(reg[0][0], reg[1][0])];
+    const [z1, z2] = [Math.min(reg[0][1], reg[1][1]), Math.max(reg[0][1], reg[1][1])];
+    const inside = (p) => p[0] >= x1 && p[0] <= x2 && p[2] >= z1 && p[2] <= z2;
+    const boxInside = (a, b) => inside(a) && inside(b);
+    for (const t of tests) {
+        const [a, b] = t.area;
+        if (!boxInside(a, b)) throw new Error(`${t.id}: its area ${JSON.stringify(t.area)} is outside the course region`);
+        const size = (Math.abs(b[0] - a[0]) + 1) * (Math.abs(b[1] - a[1]) + 1) * (Math.abs(b[2] - a[2]) + 1);
+        if (size > CLONE_LIMIT) throw new Error(`${t.id}: its area is ${size} blocks; one copy can reset at most ${CLONE_LIMIT} (for example 32x32x32)`);
+        for (const [k, p] of Object.entries(t.points)) if (k !== 'origin' && !inside(p)) throw new Error(`${t.id}: point ${k} is outside the course region`);
+        if (t.pristine) {
+            const [pa, pb] = pristineBox(t);
+            if (!boxInside(pa, pb)) throw new Error(`${t.id}: its spare copy would be outside the course region`);
+            const A = span(a, b), P = span(pa, pb);
+            if (A[0] <= P[3] && P[0] <= A[3] && A[1] <= P[4] && P[1] <= A[4] && A[2] <= P[5] && P[2] <= A[5])
+                throw new Error(`${t.id}: its spare copy overlaps the course itself`);
+        } else if (t.absolute) {
+            throw new Error(`${t.id}: a hand-built course needs "pristine" (where its spare copy lives), or it can't be reset`);
+        }
+    }
+    if (cfg.scratch && !boxInside(cfg.scratch, [cfg.scratch[0] + 32, cfg.scratch[1], cfg.scratch[2] + 32]))
+        throw new Error('scratch is outside the course region');
+}
+
+// How many players other than the tested bot and the coach are within `margin` blocks of a
+// test's area (any height). In a shared world a test waits for them to leave.
+export function nearbySelector(t, cfg, margin = 24) {
+    const [a, b] = t.area;
+    const lo = [Math.min(a[0], b[0]) - margin, Math.min(a[2], b[2]) - margin];
+    const d = [Math.abs(b[0] - a[0]) + 2 * margin, Math.abs(b[2] - a[2]) + 2 * margin];
+    return `@a[x=${lo[0]},y=-64,z=${lo[1]},dx=${d[0]},dy=384,dz=${d[1]},name=!${cfg.bot},name=!${cfg.coach || 'Coach'}]`;
+}
+
 // Commands that put the test area and Yosi back to the same starting state.
 export function resetCommands(t, cfg) {
     const [a, b] = t.area;
@@ -102,8 +154,13 @@ export function resetCommands(t, cfg) {
     cmds.push(`effect clear ${cfg.bot}`);
     cmds.push(`effect give ${cfg.bot} instant_health 1 10 true`);
     cmds.push(`effect give ${cfg.bot} saturation 1 20 true`);
-    cmds.push(`time set ${t.time || 'day'}`);
-    cmds.push('weather clear');
+    if (cfg.shared_world) {
+        // Time and weather are everyone's: leave them. If he dies he comes back here, not at spawn.
+        cmds.push(`spawnpoint ${cfg.bot} ${t.points.start.join(' ')}`);
+    } else {
+        cmds.push(`time set ${t.time || 'day'}`);
+        cmds.push('weather clear');
+    }
     return cmds;
 }
 
@@ -142,6 +199,19 @@ async function runOne(t, ctx, run_index) {
     }
 
     if (!(await world.online())) throw new Error(`${cfg.bot} is not online`);
+    if (cfg.shared_world) {
+        // Never reset a course with someone standing in it or watching from next to it.
+        const waitUntil = Date.now() + (cfg.wait_for_players_s ?? 300) * 1000;
+        let near = /Test passed/i.test(await world.run(`execute if entity ${nearbySelector(t, cfg)}`));
+        while (near && Date.now() < waitUntil) {
+            await sleep(15000);
+            near = /Test passed/i.test(await world.run(`execute if entity ${nearbySelector(t, cfg)}`));
+        }
+        if (near) {
+            console.log(`SKIP ${t.id}: a player is at the course`);
+            return { test: t.id, tier: t.tier, label: args.label, run: run_index + 1, started: started.toISOString(), skipped: 'a player was at the course' };
+        }
+    }
     coach.say('!stop'); // stop whatever he was doing (a player's !command runs directly)
     await sleep(1500);
     for (const c of resetCommands(t, cfg)) await world.run(c);
@@ -200,7 +270,9 @@ function summary(rows) {
         by.get(r.test).push(r);
     }
     const lines = ['test                 pass   avg s   avg $    runs (s)'];
-    for (const [id, rs] of by) {
+    for (const [id, all] of by) {
+        const rs = all.filter((r) => !r.skipped);
+        if (!rs.length) { lines.push(`${id.padEnd(20)} skipped (${all[0].skipped})`); continue; }
         const passed = rs.filter((r) => r.pass).length;
         const avg = (k) => {
             const v = rs.map((r) => r[k]).filter((x) => typeof x === 'number');
@@ -212,14 +284,42 @@ function summary(rows) {
     return lines.join('\n');
 }
 
+// Copies each hand-built course to its spare spot, once, right after it's built and before any
+// test has run on it: every later run starts by copying the spare back over the course.
+async function savePristine(tests, cfg, args, deps) {
+    const todo = tests.filter((t) => t.absolute && t.pristine);
+    if (!args.only) throw new Error('--save-pristine overwrites the spare copies: name the courses with --only');
+    const p = (v) => v.join(' ');
+    const cmds = [];
+    for (const t of todo) {
+        const [pa, pb] = pristineBox(t);
+        const [a, b] = t.area;
+        cmds.push(`forceload add ${a[0]} ${a[2]} ${b[0]} ${b[2]}`, `forceload add ${pa[0]} ${pa[2]} ${pb[0]} ${pb[2]}`);
+        cmds.push(`clone ${p(a)} ${p(b)} ${p(pa)} replace force`);
+        cmds.push(`forceload remove ${a[0]} ${a[2]} ${b[0]} ${b[2]}`, `forceload remove ${pa[0]} ${pa[2]} ${pb[0]} ${pb[2]}`);
+    }
+    if (args.dry) { for (const c of cmds) console.log('  rcon>', c); return []; }
+    const rcon = await new deps.Rcon(cfg.rcon).connect();
+    try {
+        for (const c of cmds) console.log(`  ${c}\n    -> ${await rcon.run(c)}`);
+    } finally {
+        rcon.close();
+    }
+    return [];
+}
+
 export async function main(argv = process.argv.slice(2), deps = { Rcon, Coach }) {
     const args = parseArgs(argv);
+    if (args.save_pristine && !args.only) throw new Error('--save-pristine overwrites the spare copies: name the courses with --only');
     const cfg = loadConfig(args.config);
     let tests = loadTests(path.join(HERE, 'tests'));
     const slots = new Map(tests.map((t, i) => [t.id, i]));
     if (args.only) tests = tests.filter((t) => args.only.split(',').includes(t.id));
     if (args.tier) tests = tests.filter((t) => args.tier.split(',').map(Number).includes(t.tier));
     const resolved = tests.map((t) => resolveTest(t, cfg, slots.get(t.id)));
+    checkSharedWorld(cfg, resolved);
+
+    if (args.save_pristine) return savePristine(resolved, cfg, args, deps);
 
     const ctx = { cfg, args };
     if (!args.dry) {
@@ -246,6 +346,7 @@ export async function main(argv = process.argv.slice(2), deps = { Rcon, Coach })
                 if (!row) continue;
                 rows.push(row);
                 fs.appendFileSync(out, JSON.stringify(row) + '\n');
+                if (row.skipped) continue;
                 console.log(`${row.pass ? 'PASS' : 'FAIL'} ${row.test} in ${row.seconds}s` +
                     (row.cost_usd !== null ? `, $${row.cost_usd}` : '') +
                     (row.pass ? '' : `: ${JSON.stringify(row.checks)}`));
@@ -253,7 +354,13 @@ export async function main(argv = process.argv.slice(2), deps = { Rcon, Coach })
         }
     } finally {
         ctx.coach?.stop();
-        ctx.world?.rcon.close();
+        if (ctx.world) {
+            // Let the chunks go again (only the ones this run kept loaded).
+            for (const t of resolved) await ctx.world.run(`forceload remove ${t.area[0][0]} ${t.area[0][2]} ${t.area[1][0]} ${t.area[1][2]}`).catch(() => {});
+            const s = cfg.scratch;
+            if (s) await ctx.world.run(`forceload remove ${s[0]} ${s[2]} ${s[0] + 32} ${s[2] + 32}`).catch(() => {});
+            ctx.world.rcon.close();
+        }
     }
     if (rows.length) {
         console.log('\n' + summary(rows));

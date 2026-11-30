@@ -1,0 +1,16 @@
+{
+    "host": "your.server.address",
+    "port": 25565,
+    "minecraft_version": "1.21.11",
+    "rcon": { "host": "your.server.address", "port": 25575, "password": "set BENCH_RCON_PASSWORD instead" },
+    "bot": "YosiTest",
+    "coach": "Coach",
+    "shared_world": true,
+    "region": [[3000, 3000], [3600, 3100]],
+    "never_test": ["Yosi"],
+    "wait_for_players_s": 300,
+    "scratch": [3550, -40, 3050],
+    "spend_dir": "../bots/spend",
+    "poll_s": 3,
+    "settle_ms": 3000
+}

@@ -1,5 +1,6 @@
 {
     "name": "Yosi",
+    "ignore_players": ["Coach", "YosiTest"],
     "model": {
         "api": "anthropic",
         "model": "claude-haiku-5-5",

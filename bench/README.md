@@ -60,3 +60,28 @@ block, for builds: put the finished build somewhere as `ref`).
 For areas built by hand in a custom world, set `"absolute": true` (coordinates are then world
 coordinates), `"area": [[x1,y1,z1],[x2,y2,z2]]`, and `"pristine": [x,y,z]`, the corner of an
 untouched copy of the area. The runner `/clone`s the copy over the area before every run.
+
+## Courses in the main world
+
+Courses can be built in the world Yosi lives in, far from anything else. In `config.json`:
+
+- `"shared_world": true`. The runner then never changes the time or weather (they're everyone's),
+  sets the tester's respawn point at each course, waits (up to `wait_for_players_s`, default
+  300) while any other player is within 24 blocks of a course, and unloads the chunks it loaded.
+- `"region": [[x1, z1], [x2, z2]]`: the course strip. Every course area, spare copy, point and
+  the `scratch` corner must be inside it, or the runner refuses to start. It never changes a
+  block outside it.
+- `"never_test": ["Yosi", "<player names>"]`: the runner clears the tested bot's inventory, so
+  it refuses to test these. Test a separate bot (`"bot": "YosiTest"`).
+- The real Yosi ignores the `Coach` and `YosiTest` accounts (`ignore_players` in
+  `profiles/companion.json`), so their chat and `!stop` never reach him.
+
+Each hand-built course is a test with `"absolute": true`, an `area` of at most 32,768 blocks
+(32x32x32, the most one copy can reset), and `pristine`: the corner of its spare copy, inside
+the region and not overlapping the course. Once a course is built, and before any test runs on
+it, save the spare copy:
+
+    node bench/run.js --save-pristine --only parkour-1,bridge-1
+
+Every run then starts by copying the spare over the course. On a peaceful server there are no
+hostile mobs, so fighting tests can't pass there.

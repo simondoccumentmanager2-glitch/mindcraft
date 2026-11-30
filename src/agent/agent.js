@@ -188,6 +188,10 @@ export class Agent {
             if (message === "") return;
             if (username === this.name) return;
             if (settings.only_chat_with.length > 0 && !settings.only_chat_with.includes(username)) return;
+            // Accounts to never listen to, from the profile: the test course's coach and test bot
+            // talk in public chat, and their "!stop" must not stop the real Yosi.
+            const ignored = this.prompter?.profile?.ignore_players;
+            if (Array.isArray(ignored) && ignored.some(n => String(n).toLowerCase() === String(username).toLowerCase())) return;
             try {
                 if (ignore_messages.some((m) => message.startsWith(m))) return;
 
