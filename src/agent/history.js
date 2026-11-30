@@ -12,6 +12,34 @@ export const MEMORY_CHARS = 1200;
 const MEMORY_SHORTEN_CHARS = 1400;
 // Only a memory still over this after shortening loses its end.
 const MEMORY_HARD_CHARS = 1600;
+// A memory of fewer facts than this (one long sentence) is rewritten shorter instead of losing facts.
+const MIN_FACTS_TO_PICK = 4;
+
+// The facts of a memory, in order: its sentences, or its lines. Each keeps the space or line break
+// after it, so what is left when some are dropped reads as before. A sentence ends at . ! or ? (a
+// closing quote or bracket may follow) and a space: "x-578..-570" and "bed(-575,64,-746) (goToBed
+// works)" stay whole, and "...before claiming arrival. goToCoordinates may stop short" is two facts.
+export function memoryFacts(text) {
+    const s = String(text ?? '');
+    const facts = [];
+    const re = /(?<=[.!?]["')\]]?)[ \t]+(?=\S)|\n+/g;
+    let start = 0, m;
+    while ((m = re.exec(s))) {
+        const end = m.index + m[0].length;
+        if (s.slice(start, end).trim()) facts.push(s.slice(start, end));
+        start = end;
+    }
+    if (s.slice(start).trim()) facts.push(s.slice(start));
+    return facts;
+}
+
+// The fact numbers in the AI's answer to promptMemFactsToDrop, most deletable first: the first line
+// that is only numbers ("12, 4, 20"), so the numbers in a coordinate or a quoted fact don't count.
+export function factNumbers(answer, count) {
+    const line = String(answer ?? '').split('\n').map(l => l.trim().replace(/^(delete|drop)[^:\d]*:\s*/i, ''))
+        .find(l => /^\d+(\s*[,;]?\s*(and\s+)?\d+)*\.?$/i.test(l)) || '';
+    return [...new Set((line.match(/\d+/g) || []).map(Number))].filter(n => n >= 1 && n <= count);
+}
 
 // What the memory prompt says about the room left ($MEMORY_ROOM). The AI can't count the characters
 // it writes, so it is told the real length of the old memory against the limit. Live on 30 Nov, told
@@ -87,19 +115,55 @@ export class History {
             console.log(`[memory] the new memory is ${summary.length} characters (the limit is ${MEMORY_CHARS}).`);
             return summary;
         }
-        let shorter = '';
-        try {
-            shorter = String(await this.agent.prompter.promptMemShortening(summary, MEMORY_CHARS) || '').trim();
-        } catch (err) {
-            console.warn('[memory] shortening the memory failed:', err?.message || err);
+        const facts = memoryFacts(summary);
+        if (facts.length >= MIN_FACTS_TO_PICK && this.agent.prompter.promptMemFactsToDrop) {
+            summary = await this.dropFacts(summary, facts);
+        } else {
+            let shorter = '';
+            try {
+                shorter = String(await this.agent.prompter.promptMemShortening(summary, MEMORY_CHARS) || '').trim();
+            } catch (err) {
+                console.warn('[memory] shortening the memory failed:', err?.message || err);
+            }
+            console.log(`[memory] the new memory was ${summary.length} characters, over ${MEMORY_SHORTEN_CHARS} (the limit is ${MEMORY_CHARS}), and the AI rewrote it to ${shorter ? shorter.length : '(no answer)'}.`);
+            if (shorter && shorter.length < summary.length) summary = shorter;
         }
-        console.log(`[memory] the new memory was ${summary.length} characters, over ${MEMORY_SHORTEN_CHARS}; shortened to ${shorter ? shorter.length : '(no answer)'} (the limit is ${MEMORY_CHARS}).`);
-        if (shorter && shorter.length < summary.length) summary = shorter;
         if (summary.length <= MEMORY_HARD_CHARS) return summary;
         const cut = summary.slice(0, MEMORY_HARD_CHARS);
         const end = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('; '), cut.lastIndexOf('.\n'));
         return (end > MEMORY_HARD_CHARS / 2 ? cut.slice(0, end + 1) : cut)
             + ` (Memory over ${MEMORY_HARD_CHARS} characters, so its end was cut.)`;
+    }
+
+    // Far over the limit: the AI names the facts that matter least, and they go, in its order, until
+    // the memory is a tenth under the limit (room for the next saves' new facts). The other facts stay
+    // word for word. With no usable answer the memory stays as it is (the hard limit still applies).
+    async dropFacts(summary, facts) {
+        const target = Math.round(MEMORY_CHARS * 0.9);
+        const need = summary.length - target;
+        let answer = '';
+        try {
+            answer = await this.agent.prompter.promptMemFactsToDrop(facts.map(f => f.trim()), MEMORY_CHARS, need, summary.length);
+        } catch (err) {
+            console.warn('[memory] asking which facts to drop failed:', err?.message || err);
+        }
+        const drop = new Set();
+        let freed = 0;
+        for (const n of factNumbers(answer, facts.length)) {
+            if (freed >= need) break;
+            drop.add(n - 1);
+            freed += facts[n - 1].length;
+        }
+        const head = `[memory] the new memory was ${summary.length} characters, over ${MEMORY_SHORTEN_CHARS} (the limit is ${MEMORY_CHARS})`;
+        if (!drop.size) {
+            console.log(`${head}; the AI named no facts to drop${String(answer ?? '').trim() ? ` (it said "${String(answer).trim().slice(0, 80)}")` : ''}, so it was kept.`);
+            return summary;
+        }
+        const left = facts.filter((_, i) => !drop.has(i)).join('').trim();
+        const cut = (t) => t.length > 70 ? t.slice(0, 67) + '...' : t;
+        console.log(`${head}; dropped ${drop.size} of its ${facts.length} facts the AI said matter least, so it is ${left.length} now: `
+            + [...drop].map(i => `"${cut(facts[i].trim())}"`).join(' '));
+        return left;
     }
 
     async summarizeMemories(turns) {
