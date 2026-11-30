@@ -10,6 +10,7 @@ export class ActionManager {
         this.resume_name = '';
         this.last_action_time = 0;
         this.recent_action_counter = 0;
+        this.stopTimeoutMs = 10000; // an action still running this long after a stop: restart the process
     }
 
     async resumeAction(actionFn, timeout) {
@@ -29,16 +30,45 @@ export class ActionManager {
         // Who asked for the stop ("mode:unstuck", or the next command), so the stopped action's
         // report can say what stopped it.
         if (by) this.stopper = by;
+        const label = this.currentActionLabel;
         const timeout = setTimeout(() => {
-            this.agent.cleanKill('Code execution refused stop after 10 seconds. Killing process.');
-        }, 10000);
+            this.agent.cleanKill(this._refusedStopNote(label, by));
+        }, this.stopTimeoutMs);
+        // A walk normally stops at its next step. When it is still going after 1.5 s it is made to
+        // stop at once, and again every 1.5 s, so that the process isn't restarted over a walk
+        // (live on 30 Nov, 15:30-15:32: three restarts in a row while swimming in a flooded cave).
+        const started = Date.now();
+        let forced = 0;
         while (this.executing) {
             this.agent.requestInterrupt();
+            if (Date.now() - started >= 1500 * (forced + 1) && this.agent.forceStopMoving) {
+                forced++;
+                console.log(`forcing the pathfinder to stop (${label} is still running)`);
+                this.agent.forceStopMoving();
+            }
             console.log('waiting for code to finish executing...');
             await new Promise(resolve => setTimeout(resolve, 300));
         }
         clearTimeout(timeout);
-    } 
+    }
+
+    // What the AI reads after a restart because an action didn't stop: which command it was, who
+    // stopped it and where it hung, so it doesn't just send the same command again.
+    _refusedStopNote(label, by) {
+        const name = (l) => !l ? null : l.startsWith('mode:') ? `the ${l.slice(5)} mode`
+            : l.startsWith('action:') ? `!${l.slice(7)}` : l;
+        const cmd = this.currentCommand && this.currentCommand.label === label ? this.currentCommand.text : name(label) || 'The running action';
+        let where = '';
+        try {
+            const bot = this.agent.bot;
+            const p = bot.entity.position;
+            where = ` You were at (${Math.floor(p.x)}, ${Math.floor(p.y)}, ${Math.floor(p.z)})`
+                + (bot.entity.isInWater ? ', in water' : bot.entity.isInLava ? ', in lava' : '')
+                + (typeof bot.oxygenLevel === 'number' && bot.oxygenLevel < 20 ? `, air ${bot.oxygenLevel} of 20` : '') + '.';
+        } catch (err) { /* no position */ }
+        return `${cmd} did not stop within ${Math.round(this.stopTimeoutMs / 1000)} seconds when ${by ? name(by) : 'a stop'} tried to stop it, `
+            + `so your process was restarted (code refused to stop). ${cmd} hung there and did not finish.${where}`;
+    }
 
     cancelResume() {
         this.resume_func = null;

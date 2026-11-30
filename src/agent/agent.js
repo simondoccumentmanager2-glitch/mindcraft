@@ -283,6 +283,14 @@ export class Agent {
         this.bot.pvp.stop();
     }
 
+    // pathfinder.stop() above lets a walk end at the next step of its path. That step can be
+    // missed for good (swimming, or waiting to dig or place), and the walk never ends. Dropping
+    // the goal ends it at once.
+    forceStopMoving() {
+        try { this.bot.pathfinder.setGoal(null); } catch (err) { /* not moving */ }
+        try { this.bot.clearControlStates(); } catch (err) { /* not in the game */ }
+    }
+
     clearBotLogs() {
         this.bot.output = '';
         ledger.reset(this.bot); // result ledger and the world-changes watch
@@ -644,6 +652,9 @@ export class Agent {
     
 
     cleanKill(msg='Killing agent process...', code=1) {
+        // The reason goes into the log too, not only into the AI's history: restarts that were
+        // asked for (smelting, for one) looked unexplained in the logs.
+        console.log(`Ending the agent process on purpose (code ${code}): ${msg}`);
         this.history.add('system', msg);
         this.bot.chat(code > 1 ? 'Restarting.': 'Exiting.');
         this.history.save();

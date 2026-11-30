@@ -101,6 +101,8 @@ export const actionsList = [
             }
             let result = "";
             const actionFn = async () => {
+                // The command as written, like the other commands record it (a restart note names it).
+                agent.actions.currentCommand = { label: 'action:newAction', text: `!newAction(${JSON.stringify(clip(prompt, 120))})` };
                 try {
                     result = await agent.coder.generateCode(agent.history);
                 } catch (e) {

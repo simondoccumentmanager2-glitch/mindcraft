@@ -1464,6 +1464,8 @@ export async function goToGoal(bot, goal) {
     } catch (err) {
         clearInterval(doorCheckInterval);
         // we need to catch so we can clean up the door check interval, then rethrow the error
+        // A stop ends the walk with the pathfinder's "goal was changed" or "path was stopped".
+        if (bot.interrupt_code) throw new Error('you were told to stop');
         throw err;
     }
 }
