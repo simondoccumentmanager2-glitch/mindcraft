@@ -575,9 +575,10 @@ for (const [ok, msg] of results) check(ok, msg);
 // at the end. Live on 30 Nov every save from 15:09 to 15:42 was cut, and the enchanting table he
 // built at 15:21 went from memory at 15:29. A memory a little over the limit is kept, and the next
 // save is told how long it is: from 17:59 to 18:07 every save (1421-1658 characters) took a second
-// call that cut only 1-4%, as its prompt said to keep every fact.
+// call that cut only 1-4%, as its prompt said to keep every fact. From 19:11 to 19:18, told how much
+// to cut, it still cut only 3-11%: now the AI names facts to drop and the code drops them.
 {
-    const { History, MEMORY_CHARS, memoryRoomText } = await import('../src/agent/history.js');
+    const { History, MEMORY_CHARS, memoryRoomText, memoryFacts, factNumbers } = await import('../src/agent/history.js');
     const { Prompter, SHORTENING_MEMORY } = await import('../src/models/prompter.js');
     const { rmSync } = await import('fs');
     const name = '_unit_fit_' + Math.random().toString(36).slice(2, 7);
@@ -586,7 +587,12 @@ for (const [ok, msg] of results) check(ok, msg);
     const long = live.replace(' Enchanting table built', ' Backcraft_ wants a moat round the cottage, 3 wide, water from the farm pond. Iron farm planned east of the dock, near (-560,64,-739). Sheep pen north of the farm. Enchanting table built');
     const short = 'Base farm x-646..-638,z-781..-773. Cottage x-578..-570,z-748..-742. Backcraft_=friend, wants diamond gear enchanted. Enchanting table (-609,64,-762).';
     let asked = [], answer = short;
-    const agent = { name, prompter: { promptMemShortening: async (memory, limit) => { asked.push([memory, limit]); if (answer instanceof Error) throw answer; return answer; } } };
+    // As live: a prompter that is asked which facts to drop. The rewrite is only for a memory of a few long sentences.
+    let picked = [], pick = '';
+    const agent = { name, prompter: {
+        promptMemShortening: async (memory, limit) => { asked.push([memory, limit]); if (answer instanceof Error) throw answer; return answer; },
+        promptMemFactsToDrop: async (facts, limit, cut, length) => { picked.push({ facts, limit, cut, length }); if (pick instanceof Error) throw pick; return typeof pick === 'function' ? pick(facts) : pick; },
+    } };
     const log = console.log, warn = console.warn; console.log = () => {}; console.warn = () => {};
     const check = (c, m) => { log((c ? "ok   " : "BAD  ") + m); if (!c) bad++; };
     try {
@@ -595,19 +601,69 @@ for (const [ok, msg] of results) check(ok, msg);
             `the live summary is a little over the limit (${live.length} characters), the longer one far over (${long.length})`);
         check(await h.fitMemory('short memory') === 'short memory' && asked.length === 0, 'a memory within the limit is kept as it is, with no extra call');
         check(await h.fitMemory(live) === live && asked.length === 0, 'a memory a little over the limit is kept too, with no extra call: the next save is told it is over');
+        // Its facts: sentences, each with the space after it, so they join back exactly.
+        const facts = memoryFacts(long);
+        check(facts.length === 25 && facts.join('') === long && facts[0].startsWith('Yosi memory: Base farm') && facts.at(-1) === 'Enchanting table built at midpoint (-609,64,-762), halfway farm-cottage.'
+            && facts.includes('Cottage x-578..-570,z-748..-742, bed(-575,64,-746). ') && facts.includes('"pause"=hold still until "go". ')
+            && facts.includes('goToCoordinates range>0 may stop short; use range 0 for exact spots. '),
+            `a memory splits into its sentences, ranges and coordinates whole (${facts.length} facts)`);
+        check(memoryFacts('Farm here.\nBed there (it works).\n\nChest at (1,2,3).').length === 3 && memoryFacts('one long fact with no end').length === 1 && memoryFacts('').length === 0,
+            'lines are facts too; a memory of one sentence is one fact');
+        check(JSON.stringify(factNumbers('12, 4, 20', 30)) === '[12,4,20]' && JSON.stringify(factNumbers('Delete: 4, 9 and 12.', 30)) === '[4,9,12]'
+            && factNumbers('4 (the furnace at -577,64,-747)', 30).length === 0 && JSON.stringify(factNumbers('Thinking about it.\n3;5;77;0;3', 30)) === '[3,5]' && factNumbers('', 30).length === 0,
+            'the AI\'s answer is read from its line of numbers only: no numbers from coordinates, none out of range, no repeats');
+
+        // Far over: the AI names facts, most deletable first; they go in its order until the memory is a tenth under the limit.
+        const need = long.length - 1080;
+        const lens = facts.map(f => f.length);
+        const byLength = facts.map((f, i) => i).filter(i => i < facts.length - 1).sort((a, b) => lens[b] - lens[a]);
+        let enough = 0, k = 0;
+        while (enough < need) enough += lens[byLength[k++]];
+        pick = byLength.map(i => i + 1).join(', ') + ', ' + facts.length; // more than enough, the newest fact named last
         let m = await h.fitMemory(long);
-        check(m === short && asked.length === 1 && asked[0][0] === long && asked[0][1] === 1200, 'far over the limit, the AI is asked for a version under the limit, and that is the new memory');
-        answer = '';
-        m = await h.fitMemory(long);
-        check(m === long && m.includes('Enchanting table built at midpoint (-609,64,-762)'), 'with no answer, a memory under 1600 characters is kept whole: its newest fact stays');
-        answer = long + ' And more.';
-        check(await h.fitMemory(long) === long, 'a "shorter" version that is longer is not used');
-        answer = new Error('overloaded');
+        const kept = facts.filter((_, i) => !byLength.slice(0, k).includes(i)).join('').trim();
+        check(picked.length === 1 && asked.length === 0 && picked[0].limit === 1200 && picked[0].cut === need && picked[0].length === long.length && picked[0].facts.length === facts.length && picked[0].facts[3] === facts[3].trim(),
+            `far over the limit, the AI is asked which facts to drop, to free ${need} characters (no rewrite)`);
+        check(m === kept && m.length <= 1080 && m.length > 1080 - lens[byLength[k - 1]] - 1, `only as many as needed are dropped, in the AI's order (${k} facts, ${long.length} to ${m.length} characters)`);
+        check(m.includes('Enchanting table built at midpoint (-609,64,-762)') && m.includes('"pause"=hold still until "go".'), 'what it did not need to drop stays word for word, the newest fact too');
+        picked = [];
+        pick = '4 (the furnace at -577,64,-747)';
+        check(await h.fitMemory(long) === long, 'an answer with no list of numbers drops nothing: under 1600 characters the memory is kept whole');
+        pick = new Error('overloaded');
         check(await h.fitMemory(long) === long, 'a failed call keeps the memory as it is');
+        pick = '2';
+        m = await h.fitMemory(long);
+        check(m === facts.filter((_, i) => i !== 1).join('').trim() && m.length > 1080, 'too few named: those go, and the rest stays (it is under 1600)');
+        pick = (fs) => fs.map((_, i) => i + 1).reverse().join(', ');
+        m = await h.fitMemory(long);
+        check(m.length <= 1080 && !m.includes('Enchanting table built') && asked.length === 0, 'the AI can drop the newest fact too if it names it first: its order is followed');
+
+        // A memory of a few long sentences can't be picked from: the AI rewrites it shorter, as before.
+        const oneLong = long.replace(/\. (?=[A-Z"])/g, '; ');
+        check(memoryFacts(oneLong).length < 4, `a memory of one long sentence has fewer than 4 facts (${memoryFacts(oneLong).length})`);
+        picked = []; asked = []; answer = short;
+        m = await h.fitMemory(oneLong);
+        check(m === short && asked.length === 1 && asked[0][0] === oneLong && asked[0][1] === 1200 && picked.length === 0, 'with too few facts, the AI is asked for a version under the limit, and that is the new memory');
+        answer = '';
+        m = await h.fitMemory(oneLong);
+        check(m === oneLong && m.includes('Enchanting table built at midpoint (-609,64,-762)'), 'with no answer, a memory under 1600 characters is kept whole: its newest fact stays');
+        answer = oneLong + ' And more.';
+        check(await h.fitMemory(oneLong) === oneLong, 'a "shorter" version that is longer is not used');
+        answer = new Error('overloaded');
+        check(await h.fitMemory(oneLong) === oneLong, 'a failed rewrite keeps the memory as it is');
         const huge = live + ' ' + live;
-        answer = huge.slice(0, 1700) + '.';
+        pick = '';
         m = await h.fitMemory(huge);
         check(m.length < 1700 && /\.\s\(Memory over 1600 characters, so its end was cut\.\)$/.test(m), `still far over after shortening, it is cut at the end of a sentence (${m.length} characters)`);
+
+        // The question as the AI gets it: numbered facts with their lengths, how much must go, numbers only back.
+        const pp = Object.create(Prompter.prototype);
+        let question = '';
+        Object.assign(pp, { agent: { name: 'Yosi' }, profile: {}, checkCooldown: async () => {}, _saveLog: async () => {}, _memoryRequest: async (q) => { question = q; return '3, 1'; } });
+        const back = await pp.promptMemFactsToDrop(['Farm at (1,2,3).', 'Price $5 and $& stay.', 'Bed (-575,64,-746).'], 1200, 300, 1500);
+        check(back === '3, 1' && question.includes('Your memory is 1500 characters, over its limit of 1200') && question.includes('add up to at least 300 characters')
+            && question.includes('1. [16] Farm at (1,2,3).\n2. [21] Price $5 and $& stay.\n3. [19] Bed (-575,64,-746).') && question.includes('Respond only with the numbers') && !question.includes('$FACTS') && !question.includes('$NAME'),
+            'the question numbers the facts with their lengths, says how much must go, and asks for numbers only');
 
         // What the save prompt says about the room left, from the old memory's real length.
         check(memoryRoomText('') === '' && memoryRoomText(null) === '', 'no old memory: nothing is said');

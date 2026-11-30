@@ -34,6 +34,20 @@ export const SHORTENING_MEMORY = "You are a minecraft bot named $NAME. Your memo
     + "itself shows is no longer true, then the facts that matter least, until it fits. Respond only with the new memory text.\n"
     + "Memory: '$LONG_MEMORY'";
 
+// For a new memory far over its limit, split into its facts (History.fitMemory); a profile's
+// "dropping_memory_facts" replaces it. The AI picks facts to drop by number and the code drops them,
+// instead of the AI rewriting the memory shorter: live on 30 Nov from 19:11 to 19:18 every save took
+// such a rewrite, told to cut 17-30%, and it cut 3-11% (1444 to 1406 characters, 1498 to 1444) for
+// about 0.85 cents each, a tenth of all the spend. Picking from a numbered list it does well, the
+// answer is a few tokens, and what it picks comes out exactly.
+export const DROPPING_MEMORY_FACTS = "You are a minecraft bot named $NAME. Your memory is $LENGTH characters, over its limit of $LIMIT. "
+    + "Below are its facts, numbered, each with its length in characters. Choose facts to delete that add up to at least $CUT characters. "
+    + "Delete first what the memory itself shows is no longer true and what another fact already says, then the facts that matter least. "
+    + "Keep, most important first: what your friends want from you and how they want you to act; places and what is built where; "
+    + "the newest facts, which are usually the last ones. Name a few more than enough: they are deleted in your order, only as many as needed. "
+    + "Respond only with the numbers of the facts to delete, the most deletable first, separated by commas, like: 12, 4, 20\n"
+    + "Facts:\n$FACTS";
+
 export class Prompter {
     constructor(agent, profile) {
         this.agent = agent;
@@ -465,6 +479,25 @@ export class Prompter {
             .replaceAll('$CUT', String(cut))
             .replaceAll('$PERCENT', String(Math.ceil(cut / Math.max(1, memory.length) * 100)))
             .replaceAll('$LONG_MEMORY', () => memory);
+        let resp = await this._memoryRequest(prompt);
+        await this._saveLog(prompt, [], resp, 'memSaving');
+        if (resp?.includes('</think>'))
+            resp = resp.split('</think>')[1];
+        return resp;
+    }
+
+    // Which facts of a memory far over its limit to drop (History.fitMemory): facts are the memory's
+    // sentences, cut is how many characters must go. Answers the AI's text (numbers, most deletable
+    // first), on the same model as the memory save.
+    async promptMemFactsToDrop(facts, limit, cut, length = facts.join(' ').length) {
+        await this.checkCooldown();
+        const list = facts.map((f, i) => `${i + 1}. [${f.length}] ${f}`).join('\n');
+        const prompt = (this.profile.dropping_memory_facts || DROPPING_MEMORY_FACTS)
+            .replaceAll('$NAME', this.agent.name)
+            .replaceAll('$LENGTH', String(length))
+            .replaceAll('$LIMIT', String(limit))
+            .replaceAll('$CUT', String(cut))
+            .replaceAll('$FACTS', () => list);
         let resp = await this._memoryRequest(prompt);
         await this._saveLog(prompt, [], resp, 'memSaving');
         if (resp?.includes('</think>'))
