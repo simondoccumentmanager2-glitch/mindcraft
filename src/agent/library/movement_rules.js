@@ -26,6 +26,17 @@ export function safeMovements(bot) {
         }
         return 0;
     });
+    // Walking over items picks them up, so paths go around what he dropped on purpose in the last
+    // 5 minutes (15:29: unstuck walked him back onto 14 dirt he had just discarded).
+    m.exclusionAreasStep.push((b) => {
+        const piles = bot.discard_piles;
+        if (!piles?.length || !b?.position) return 0;
+        const now = Date.now();
+        for (const p of piles)
+            if (now - (p.t || 0) < 5 * 60000 && Math.abs(p.x - (b.position.x + 0.5)) < 1.5
+                && Math.abs(p.z - (b.position.z + 0.5)) < 1.5 && Math.abs(p.y - b.position.y) < 2) return 20;
+        return 0;
+    });
     m.exclusionAreasStep.push((b) => {
         if (!b || !b.position) return 0;
         if (FARM.has(b.name)) return KEEP_OFF_FARM;

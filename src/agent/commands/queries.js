@@ -1,5 +1,6 @@
 import * as world from '../library/world.js';
 import * as mc from '../../utils/mcdata.js';
+import * as sightings from '../library/sightings.js';
 import { getCommandDocs } from './index.js';
 import convoManager from '../conversation.js';
 import { checkLevelBlueprint, checkBlueprint } from '../tasks/construction_tasks.js';
@@ -126,6 +127,16 @@ export const queryList = [
                 res += '\nAll block types within 8: ' + [...names].join(', ');
             res += `\nFirst solid block above head: ${world.getFirstBlockAboveHead(bot, null, 32)}`;
             return pad(res);
+        }
+    },
+    {
+        name: "!whereSeen",
+        description: "Where you have seen a block, creature, biome, \"village\" or \"cave\" before, nearest first. Covers everything that loaded around you, underground too.",
+        params: {
+            'name': { type: 'string', description: 'What to look up, such as "lava", "iron_ore", "villager", "village", "cave" or "desert".' }
+        },
+        perform: function (agent, name) {
+            return pad(sightings.describeFind(agent.bot, name));
         }
     },
     {

@@ -11,6 +11,7 @@ import { initBot } from '../utils/mcdata.js';
 import { containsCommand, commandExists, executeCommand, truncCommandMessage, isAction, blacklistCommands } from './commands/index.js';
 import { ActionManager } from './action_manager.js';
 import * as ledger from './library/ledger.js';
+import * as sightings from './library/sightings.js';
 import { NPCContoller } from './npc/controller.js';
 import { MemoryBank } from './memory_bank.js';
 import { SelfPrompter } from './self_prompter.js';
@@ -117,6 +118,7 @@ export class Agent {
         });
 
         initModes(this);
+        sightings.init(this.bot, this.name); // the memory of places: what loaded around him
 
         this.bot.on('login', () => {
             console.log(this.name, 'logged in!');

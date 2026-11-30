@@ -3,6 +3,7 @@ import { craftConfirmed, canConfirmClicks, resyncInventory } from './crafting.js
 import * as mc from "../../utils/mcdata.js";
 import * as world from "./world.js";
 import * as ledger from "./ledger.js";
+import * as sightings from "./sightings.js";
 import pf from 'mineflayer-pathfinder';
 import { safeMovements } from './movement_rules.js';
 import Vec3 from 'vec3';
@@ -1592,6 +1593,15 @@ async function goToPositionRaw(bot, x, y, z, min_distance=2) {
     }
 }
 
+// When a search finds nothing in range, the memory of places may still know one farther away.
+function seenBeforeNote(bot, what) {
+    try {
+        const list = sightings.find(bot, what);
+        if (!list.length) return '';
+        return ` You have seen ${what} before: ${sightings.describeOne(list[0])}. (!whereSeen("${what}") lists more.)`;
+    } catch (err) { return ''; }
+}
+
 export async function goToNearestBlock(bot, blockType,  min_distance=2, range=64) {
     /**
      * Navigate to the nearest block of the given type.
@@ -1621,12 +1631,107 @@ export async function goToNearestBlock(bot, blockType,  min_distance=2, range=64
         block = world.getNearestBlock(bot, blockType, range);
     }
     if (!block) {
-        log(bot, `Could not find any ${blockType} in ${range} blocks.`);
+        log(bot, `Could not find any ${blockType} in ${range} blocks.` + seenBeforeNote(bot, blockType));
         return false;
     }
     log(bot, `Found ${blockType} at ${block.position}. Navigating...`);
     await goToPosition(bot, block.position.x, block.position.y, block.position.z, min_distance);
     return true;
+}
+
+function compassName(dx, dz) {
+    const deg = (Math.atan2(dz, dx) * 180 / Math.PI + 360) % 360; // 0 = east (+x), 90 = south (+z)
+    return ['east', 'southeast', 'south', 'southwest', 'west', 'northwest', 'north', 'northeast'][Math.round(deg / 45) % 8];
+}
+
+export async function explore(bot, lookFor = 'anything', distance = 200) {
+    /**
+     * Walk out into places not seen yet, on foot only (no digging, no placing), and remember what
+     * comes into view: kinds of blocks, creatures, biomes and caves, with coordinates.
+     * Stops early once lookFor is seen: a block, creature or biome name, or "village" or "cave".
+     * Use "anything" to just explore.
+     * @param {MinecraftBot} bot, reference to the minecraft bot.
+     * @param {string} lookFor, what to look for, or "anything".
+     * @param {number} distance, how far to walk in total, in blocks.
+     * @returns {Promise<boolean>} true if lookFor was found (or nothing was asked for and it explored).
+     **/
+    const target = String(lookFor || '').trim().toLowerCase();
+    const wants = target && !['anything', 'nothing', 'none', 'everything', 'any'].includes(target);
+    if (!bot.sightings) {
+        log(bot, 'The memory of places is not running, so there is nothing to explore with.');
+        return false;
+    }
+    await sightings.catchUp(bot, 5000);
+    if (wants) {
+        const known = sightings.find(bot, target).filter(o => o.dist <= Math.max(distance, 64));
+        if (known.length) {
+            log(bot, `Not exploring: you have already seen ${target} within ${Math.max(distance, 64)} blocks. Nearest: ${sightings.describeOne(known[0])}. (!whereSeen("${target}") lists more.)`);
+            return true;
+        }
+    }
+    const start = bot.entity.position.clone();
+    const t0 = Date.now();
+    const chunksBefore = sightings.rememberedCount(bot);
+    const LEG = 40;
+    let walked = 0, heading = null, fails = 0, legs = 0, found = null;
+    const blockedUntil = new Map();
+    while (walked < distance && fails < 3 && !bot.interrupt_code) {
+        const me = bot.entity.position.clone();
+        let best = null;
+        for (let h = 0; h < 16; h++) {
+            if ((blockedUntil.get(h) || 0) > legs) continue;
+            const a = h * Math.PI / 8;
+            // Unseen chunks ahead in that direction, near and far, so it heads for new ground even
+            // when everything within view is already known.
+            let score = 0;
+            for (const d of [64, 128, 192, 256]) score += sightings.unseenAround(bot, me.x + Math.cos(a) * d, me.z + Math.sin(a) * d, 2);
+            if (heading !== null) score += 6 * Math.cos(a - heading * Math.PI / 8); // keep going roughly straight
+            const awayX = me.x + Math.cos(a) * LEG - start.x, awayZ = me.z + Math.sin(a) * LEG - start.z;
+            score += 0.02 * Math.hypot(awayX, awayZ); // and away from where it started
+            if (!best || score > best.score) best = { h, a, score };
+        }
+        if (!best) break;
+        const tx = Math.round(me.x + Math.cos(best.a) * LEG), tz = Math.round(me.z + Math.sin(best.a) * LEG);
+        await walkToGoal(bot, new pf.goals.GoalNearXZ(tx, tz, 3), 60000);
+        const moved = Math.hypot(bot.entity.position.x - me.x, bot.entity.position.z - me.z);
+        walked += moved;
+        legs++;
+        if (moved < 8) { fails++; blockedUntil.set(best.h, legs + 4); }
+        else { fails = 0; heading = best.h; }
+        await sightings.catchUp(bot, 3000);
+        if (wants) {
+            const seen = sightings.find(bot, target, { since: t0 });
+            if (seen.length) { found = seen[0]; break; }
+        }
+    }
+    const end = bot.entity.position;
+    const fmt = (p) => `(${Math.floor(p.x)}, ${Math.floor(p.y)}, ${Math.floor(p.z)})`;
+    const dx = end.x - start.x, dz = end.z - start.z;
+    const newChunks = sightings.rememberedCount(bot) - chunksBefore;
+    let text = `Walked ${Math.round(walked)} blocks in ${Math.round((Date.now() - t0) / 1000)} s, from ${fmt(start)} to ${fmt(end)}`
+        + (Math.hypot(dx, dz) >= 10 ? ` (${Math.round(Math.hypot(dx, dz))} blocks ${compassName(dx, dz)} of the start)` : '')
+        + `; ${newChunks} new chunk${newChunks === 1 ? '' : 's'} came into view.`;
+    if (fails >= 3) text += ' It stopped because it could not walk any further from there on foot (it does not dig or place blocks).';
+    log(bot, text);
+    if (wants && found) {
+        log(bot, `Found ${target}: ${sightings.describeOne(found)}.`);
+        return true;
+    }
+    if (wants) log(bot, `Did not see any ${target}.`);
+    // What showed up that was not seen anywhere before.
+    const oldKinds = new Set(), fresh = new Map();
+    for (const rec of bot.sightings.chunks.values()) {
+        const isNew = (rec.t || 0) >= t0;
+        for (const k of Object.keys(rec.k || {})) if (!isNew) oldKinds.add(k);
+    }
+    for (const rec of bot.sightings.chunks.values()) {
+        if ((rec.t || 0) < t0) continue;
+        for (const k of Object.keys(rec.k || {})) if (!oldKinds.has(k) && !fresh.has(k)) fresh.set(k, true);
+        if (rec.b && !fresh.has(rec.b + ' biome')) fresh.set(rec.b + ' biome', true);
+    }
+    const firsts = [...fresh.keys()].filter(k => !k.endsWith(' biome') || ![...bot.sightings.chunks.values()].some(r => (r.t || 0) < t0 && r.b + ' biome' === k));
+    if (firsts.length) log(bot, `Seen for the first time: ${firsts.slice(0, 20).join(', ')}${firsts.length > 20 ? ` and ${firsts.length - 20} more` : ''}. (!whereSeen gives where.)`);
+    return !wants;
 }
 
 export async function goToNearestEntity(bot, entityType, min_distance=2, range=64) {
@@ -1640,7 +1745,7 @@ export async function goToNearestEntity(bot, entityType, min_distance=2, range=6
      **/
     let entity = world.getNearestEntityWhere(bot, entity => entity.name === entityType, range);
     if (!entity) {
-        log(bot, `Could not find any ${entityType} in ${range} blocks.`);
+        log(bot, `Could not find any ${entityType} in ${range} blocks.` + seenBeforeNote(bot, entityType));
         return false;
     }
     let distance = bot.entity.position.distanceTo(entity.position);

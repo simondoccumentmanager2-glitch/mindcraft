@@ -226,6 +226,17 @@ export const actionsList = [
         })
     },
     {
+        name: '!explore',
+        description: 'Walk on foot (no digging) into places you have not seen, remembering what comes into view. Stops once it sees lookFor: a block, creature or biome name, "village" or "cave"; or use "anything". Try !whereSeen first.',
+        params: {
+            'lookFor': { type: 'string', description: 'What to look for, such as "lava", "village", "birch_log" or "desert", or "anything".' },
+            'distance': { type: 'int', description: 'How far to walk in total, in blocks.', domain: [16, 2000] }
+        },
+        perform: runAsAction(async (agent, lookFor, distance) => {
+            await skills.explore(agent.bot, lookFor, distance);
+        }, false, 15) // 15 minute timeout
+    },
+    {
         name: '!moveAway',
         description: 'Move away from the current location in any direction by a given distance.',
         params: {'distance': { type: 'float', description: 'The distance to move away.', domain: [0, Infinity] }},
@@ -367,7 +378,9 @@ export const actionsList = [
             const pile = drops.length ? drops.map(e => e.position).sort((p, q) => p.distanceTo(me) - q.distanceTo(me))[0] : null;
             if (pile) {
                 skills.log(bot, `The dropped ${item_name} lie at ${fmt(pile)}.`);
-                bot.discard_piles = [...(bot.discard_piles || []), pile.clone()].slice(-20);
+                const mark = pile.clone();
+                mark.t = Date.now(); // paths avoid it for 5 minutes
+                bot.discard_piles = [...(bot.discard_piles || []), mark].slice(-20);
             }
             let back = count() - (had - tossed);
             if (moved && back <= 0) {
