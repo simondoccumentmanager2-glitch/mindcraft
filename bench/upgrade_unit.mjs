@@ -656,6 +656,15 @@ for (const [ok, msg] of results) check(ok, msg);
         m = await h.fitMemory(huge);
         check(m.length < 1700 && /\.\s\(Memory over 1600 characters, so its end was cut\.\)$/.test(m), `still far over after shortening, it is cut at the end of a sentence (${m.length} characters)`);
 
+        // The per-turn part of the chat prompt is paid in full on every request: its sizes are logged now and then.
+        const lp = Object.create(Prompter.prototype);
+        const logged = [];
+        console.log = (...a) => logged.push(a.join(' '));
+        for (let i = 0; i < 51; i++) lp._logTurnSizes({ 'turn notes': 120, stats: 900, entities: 80, surroundings: 2500, inventory: 700, goal: 400 });
+        console.log = () => {};
+        check(logged.length === 2 && logged[0] === '[prompt] the part that changes every turn is 4700 characters: turn notes 120, stats 900, entities 80, surroundings 2500, inventory 700, goal 400 (logged every 50 requests)',
+            `the sizes of the per-turn parts are logged on the 1st request and the 51st (${logged.length}: ${logged[0]})`);
+
         // The question as the AI gets it: numbered facts with their lengths, how much must go, numbers only back.
         const pp = Object.create(Prompter.prototype);
         let question = '';

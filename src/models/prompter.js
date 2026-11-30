@@ -16,6 +16,8 @@ import { MEMORY_CHARS, memoryRoomText } from '../agent/history.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+// How often the sizes of the chat prompt's per-turn parts are logged (_logTurnSizes): the 1st request, the 51st, ...
+const TURN_SIZES_EVERY = 50;
 // How long a reply to a player waits for the player's next line (see promptConvo).
 export const SETTLE_MS = 1200;
 // How long a reply dropped for a newer message is shown to him in the next replies (see turnNotes).
@@ -253,24 +255,41 @@ export class Prompter {
         return notes.length ? '\n' + notes.join('\n') : '';
     }
 
+    // Logs now and then how big each part of the chat prompt that changes every turn is. That part
+    // comes after the cached conversation, so every request pays full price for it: live on 30 Nov
+    // from 18:10 to 19:18 it was about 2,200 tokens a request, some 40% of all the spend.
+    _logTurnSizes(sizes) {
+        this.turn_prompts = (this.turn_prompts || 0) + 1;
+        if (this.turn_prompts % TURN_SIZES_EVERY !== 1) return;
+        const total = Object.values(sizes).reduce((a, b) => a + b, 0);
+        console.log(`[prompt] the part that changes every turn is ${total} characters: `
+            + Object.entries(sizes).map(([k, v]) => `${k} ${v}`).join(', ') + ` (logged every ${TURN_SIZES_EVERY} requests)`);
+    }
+
     async replaceStrings(prompt, messages, examples=null, to_summarize=[], last_goals=null) {
         prompt = prompt.replaceAll('$NAME', this.agent.name);
-        if (prompt.includes('$TURN_NOTES'))
-            prompt = prompt.replaceAll('$TURN_NOTES', () => this.turnNotes(messages));
+        const sizes = {}; // the per-turn parts of a chat prompt, for _logTurnSizes
+        if (prompt.includes('$TURN_NOTES')) {
+            const notes = this.turnNotes(messages);
+            sizes['turn notes'] = notes.length;
+            prompt = prompt.replaceAll('$TURN_NOTES', () => notes);
+        }
         if (prompt.includes('$STEADY_EXAMPLES') || prompt.includes('$STEADY_LESSONS')) {
             const steady = await this.steadyPicks(messages, examples);
             prompt = prompt.replaceAll('$STEADY_EXAMPLES', () => steady.examples).replaceAll('$STEADY_LESSONS', () => steady.lessons);
         }
 
         if (prompt.includes('$STATS')) {
-            let stats = await getCommand('!stats').perform(this.agent) + '\n';
-            stats += await getCommand('!entities').perform(this.agent) + '\n';
-            stats += await getCommand('!nearbyBlocks').perform(this.agent);
-            prompt = prompt.replaceAll('$STATS', stats);
+            const parts = [await getCommand('!stats').perform(this.agent), await getCommand('!entities').perform(this.agent),
+                await getCommand('!nearbyBlocks').perform(this.agent)].map(t => String(t ?? ''));
+            [sizes.stats, sizes.entities, sizes.surroundings] = parts.map(t => t.length);
+            const stats = parts.join('\n');
+            prompt = prompt.replaceAll('$STATS', () => stats);
         }
         if (prompt.includes('$INVENTORY')) {
-            let inventory = await getCommand('!inventory').perform(this.agent);
-            prompt = prompt.replaceAll('$INVENTORY', inventory);
+            const inventory = String(await getCommand('!inventory').perform(this.agent) ?? '');
+            sizes.inventory = inventory.length;
+            prompt = prompt.replaceAll('$INVENTORY', () => inventory);
         }
         if (prompt.includes('$ACTION')) {
             prompt = prompt.replaceAll('$ACTION', this.agent.actions.currentActionLabel);
@@ -321,6 +340,7 @@ export class Prompter {
         if (prompt.includes('$SELF_PROMPT')) {
             // if active or paused, show the current goal
             let self_prompt = !this.agent.self_prompter.isStopped() ? `YOUR CURRENT ASSIGNED GOAL: "${this.agent.self_prompter.prompt}"\n` : '';
+            sizes.goal = self_prompt.length;
             prompt = prompt.replaceAll('$SELF_PROMPT', () => self_prompt);
         }
         if (prompt.includes('$LAST_GOALS')) {
@@ -347,6 +367,8 @@ export class Prompter {
         // ones that don't change every turn); for any other model the splits are just removed.
         if (prompt.includes('$CACHE_SPLIT'))
             prompt = prompt.replaceAll('$CACHE_SPLIT', this.chat_model?.supportsCacheSplit ? CACHE_SPLIT : '');
+
+        if (sizes.stats !== undefined) this._logTurnSizes(sizes);
 
         // check if there are any remaining placeholders with syntax $<word>
         let remaining = prompt.match(/\$[A-Z_]+/g);
