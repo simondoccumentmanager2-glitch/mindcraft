@@ -374,7 +374,7 @@ export const actionsList = [
     },
     {
         name: '!fillBox',
-        description: 'Fill EVERY empty spot of a SOLID box with one block type, and check the result. For floors, flat layers, single blocks (same corner twice), clearing (air), trenches (air), water, tilling (farmland) and planting (wheat, carrots, potatoes or beetroots at the y above the farmland). Spots that already hold another block are left alone (to remove only certain types, such as leaves, use !clearBlocks). Never use it across a roof or a wall top: it makes a flat slab. For walls use !fillWalls; for a single gap use the same corner twice. Run again to continue a job that stopped.',
+        description: 'Fill EVERY empty spot of a SOLID box with one block type, and check the result. For floors, flat layers, single blocks (same corner twice), clearing (air), trenches (air), water, tilling (farmland) and planting (wheat, carrots, potatoes or beetroots at the y above the farmland). Spots that already hold another block are left alone (to remove only certain types, such as leaves, use !clearBlocks). The result is always a solid box or flat layer. For walls use !fillWalls; for a single gap use the same corner twice. Run again to continue a job that stopped.',
         params: {
             'block': { type: 'string', description: 'Block for every spot: a block name, air, water or farmland.' },
             'x1': { type: 'int', description: 'First corner x.', domain: [-Infinity, Infinity] },
@@ -388,15 +388,15 @@ export const actionsList = [
             const plan = skills.planBox(x1, y1, z1, x2, y2, z2, block);
             const gap = skills.gapBelow(agent.bot, plan);
             if (gap !== 0) {
-                const what = gap < 0 ? 'nothing within 8 blocks below it' : `a gap of ${gap} empty block${gap === 1 ? '' : 's'} between it and the blocks below`;
-                skills.log(agent.bot, `Note: this layer floats, with ${what}. If it is meant to sit on walls or a floor, the lowest y should be one above them.`);
+                const what = gap < 0 ? 'nothing within 8 blocks below it' : `${gap} empty level${gap === 1 ? '' : 's'} between it and the nearest blocks below`;
+                skills.log(agent.bot, `Note: the lowest layer of this box (y${Math.min(y1, y2)}) has ${what}.`);
             }
             await skills.buildPlan(agent.bot, plan, 600, true);
         })
     },
     {
         name: '!clearBlocks',
-        description: 'Remove only the listed block types inside a box (for example leaves, logs or dirt in a wall line), leaving every other block alone, and check the result. Safer than !fillBox air, which removes everything.',
+        description: 'Remove only the listed block types inside a box (for example leaves, logs or dirt), leaving every other block alone, and check the result. !fillBox with air removes every block in the box.',
         params: {
             'blockTypes': { type: 'string', description: 'Block types to remove, separated by commas, for example "birch_leaves,birch_log".' },
             'x1': { type: 'int', description: 'First corner x.', domain: [-Infinity, Infinity] },
@@ -611,7 +611,7 @@ export const actionsList = [
     },
     {
         name: '!goToSurface',
-        description: 'Moves the bot to the highest block above it (usually the surface).',
+        description: 'Go up to open ground: the nearest spot nearby where you stand under the open sky. From a cave, a hole or a shaft under a building, this is the ground outside.',
         params: {},
         perform: runAsAction(async (agent) => {
             await skills.goToSurface(agent.bot);

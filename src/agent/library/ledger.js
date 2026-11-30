@@ -21,6 +21,88 @@ function entries(bot) {
 
 export function reset(bot) {
     bot.ledger = [];
+    bot._changes = new Map();
+    watchChanges(bot);
+}
+
+// World changes near Yosi during an action, read from the server's block updates. The output then
+// says what really changed, whichever skill or generated code changed it, including what he did
+// not mean to change. No rules here: only what happened.
+export const CHANGE_REACH = 6;
+const FLOWING = new Set(['air', 'cave_air', 'void_air', 'water', 'lava', 'bubble_column']);
+const PLACED_MAX = 20000;
+
+function watchChanges(bot) {
+    if (bot._changes_watch || typeof bot.on !== 'function') return;
+    bot._changes_watch = true;
+    bot.on('blockUpdate', (oldBlock, newBlock) => {
+        try { noteChange(bot, oldBlock, newBlock); } catch { /* must never break the bot */ }
+    });
+}
+
+export function noteChange(bot, oldBlock, newBlock) {
+    if (!oldBlock || !newBlock?.position || !bot._changes || !bot.entity?.position) return;
+    const from = oldBlock.name, to = newBlock.name;
+    if (from === to || (FLOWING.has(from) && FLOWING.has(to))) return; // growth, door states, flowing water
+    const p = newBlock.position;
+    if (bot.entity.position.distanceTo(new Vec3(p.x + 0.5, p.y + 0.5, p.z + 0.5)) > CHANGE_REACH) return;
+    const key = `${p.x},${p.y},${p.z}`;
+    const c = bot._changes.get(key);
+    if (c) c.to = to;
+    else bot._changes.set(key, { x: p.x, y: p.y, z: p.z, from, to });
+}
+
+function extent(list) {
+    const span = (k) => { const v = list.map(p => p[k]); const a = Math.min(...v), b = Math.max(...v); return a === b ? `${k}${a}` : `${k}${a}..${b}`; };
+    return `${span('x')} ${span('y')} ${span('z')}`;
+}
+
+// "WORLD CHANGES ..." line(s) for the summary; also remembers what appeared, so a later action
+// that removes it can say so.
+function changesText(bot) {
+    const ch = [...(bot._changes?.values() || [])].filter(c => c.from !== c.to);
+    if (ch.length === 0) return '';
+    if (!bot.placed_by_me) bot.placed_by_me = new Map();
+    const empty = (n) => EMPTY.has(n);
+    const groups = new Map(); // label -> list
+    const add = (label, c) => { if (!groups.has(label)) groups.set(label, []); groups.get(label).push(c); };
+    const mine = new Map();
+    for (const c of ch) {
+        if (empty(c.from)) add(`new|${c.to}`, c);
+        else if (empty(c.to)) add(`gone|${c.from}`, c);
+        else add(`changed|${c.from} to ${c.to}`, c);
+        const key = `${c.x},${c.y},${c.z}`;
+        if (!empty(c.from) && bot.placed_by_me.get(key) === c.from) {
+            if (!mine.has(c.from)) mine.set(c.from, []);
+            mine.get(c.from).push(c);
+        }
+    }
+    for (const c of ch) {
+        const key = `${c.x},${c.y},${c.z}`;
+        bot.placed_by_me.delete(key);
+        if (!empty(c.to)) bot.placed_by_me.set(key, c.to);
+    }
+    while (bot.placed_by_me.size > PLACED_MAX) bot.placed_by_me.delete(bot.placed_by_me.keys().next().value);
+
+    const at = (list, few) => list.length <= few ? 'at ' + [...list].sort((a, b) => a.y - b.y || a.x - b.x || a.z - b.z).map(p => `(${p.x},${p.y},${p.z})`).join(' ') : `in ${extent(list)}`;
+    const render = (few) => {
+        const order = [...groups.entries()].sort((a, b) => b[1].length - a[1].length);
+        const parts = order.slice(0, 8).map(([label, list]) => {
+            const [verb, name] = label.split('|');
+            return `${verb} ${list.length} ${name} ${at(list, few)}`;
+        });
+        if (order.length > 8) parts.push(`and ${order.length - 8} more kinds`);
+        return parts.join('; ');
+    };
+    let body = render(MAX_LISTED);
+    if (body.length > 500) body = render(2);
+    let out = `\nWORLD CHANGES within ${CHANGE_REACH} blocks of you during this action (from the server): ${body}.`;
+    if (mine.size) {
+        const n = [...mine.values()].reduce((a, l) => a + l.length, 0);
+        out += `\n${n} of the blocks that are gone or changed had appeared during your own earlier actions: `
+            + [...mine.entries()].map(([name, list]) => `${list.length} ${name} ${at(list, MAX_LISTED)}`).join('; ') + '.';
+    }
+    return out;
 }
 
 function fmtPos(pos) {
@@ -116,7 +198,8 @@ export function placedNameMatches(itemName, blockName) {
 // The text printed under an action's output. Empty when nothing was recorded.
 export function summary(bot) {
     const list = entries(bot);
-    if (list.length === 0) return '';
+    const changes = changesText(bot);
+    if (list.length === 0) return changes;
     const c = counts(bot);
     const actions = c.ok + c.already + c.failed;
     let out = '\nRESULT CHECK (read from the world, not from the messages above):';
@@ -142,6 +225,7 @@ export function summary(bot) {
             }
         }
     }
+    out += changes;
     const checks = list.filter(e => e.check);
     for (const e of checks)
         out += `\nGOAL CHECK ${e.status === 'pass' ? 'PASS' : 'FAIL'}: ${e.what}${e.reason ? ' (' + e.reason + ')' : ''}`;
