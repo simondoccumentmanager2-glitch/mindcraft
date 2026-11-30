@@ -1,4 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk';
+import { CACHE_SPLIT } from './cache_split.js';
 import { strictFormat } from '../utils/text.js';
 import { getKey } from '../utils/keys.js';
 import { SpendTracker } from './spend_tracker.js';
@@ -62,6 +63,7 @@ export class Claude {
         config.apiKey = getKey('ANTHROPIC_API_KEY');
 
         this.anthropic = new Anthropic(config);
+        this.supportsCacheSplit = true; // see _system()
     }
 
     // This month's cap: a by_month entry for the current UTC month wins over monthly_usd.
@@ -137,6 +139,8 @@ export class Claude {
             const r = this.tracker.record(model, used_advisor ? this.advisor.model : null, usage);
             const m = r.month;
             let line = `[spend] ${model} $${r.executor_usd.toFixed(5)}`;
+            if (usage.cache_read_input_tokens || usage.cache_creation_input_tokens)
+                line += ` (cache read ${usage.cache_read_input_tokens || 0}, write ${usage.cache_creation_input_tokens || 0}, uncached ${usage.input_tokens || 0})`;
             if (r.advisor_calls > 0)
                 line += ` + advisor x${r.advisor_calls} $${r.advisor_usd.toFixed(5)}`;
             line += ` | ${m.month}: $${m.total_usd.toFixed(4)}`;
@@ -170,6 +174,18 @@ export class Claude {
         if (texts.length === 0)
             texts = content.filter(c => c?.type === 'text').map(c => c.text);
         return texts.length ? texts.join(' ').trim() : null;
+    }
+
+    // A system prompt with a cache split goes as two blocks: the unchanging start, cached (cache reads
+    // cost a tenth of the input price on Haiku 5.5, a twentieth on Sonnet and Opus 5.5), and the
+    // part that changes every turn (memory, stats, inventory, examples). Without a split, as before.
+    _system(text) {
+        const i = typeof text === 'string' ? text.indexOf(CACHE_SPLIT) : -1;
+        if (i < 0) return text;
+        const stable = text.slice(0, i), rest = text.slice(i + CACHE_SPLIT.length);
+        const blocks = [{ type: 'text', text: stable, cache_control: { type: 'ephemeral' } }];
+        if (rest.trim()) blocks.push({ type: 'text', text: rest });
+        return blocks;
     }
 
     async sendRequest(turns, systemMessage) {
@@ -207,9 +223,9 @@ export class Claude {
         const buildBody = (with_advisor) => {
             const body = {
                 model,
-                system: with_advisor
+                system: this._system(with_advisor
                     ? `${systemMessage}\n\n${this.advisor.instructions || DEFAULT_ADVISOR_INSTRUCTIONS}`
-                    : systemMessage,
+                    : systemMessage),
                 messages: messages,
                 ...(params || {})
             };

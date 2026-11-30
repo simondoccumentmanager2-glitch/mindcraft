@@ -9,6 +9,7 @@ import { promises as fs } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { selectAPI, createModel } from './_model_map.js';
+import { CACHE_SPLIT } from './cache_split.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -199,6 +200,11 @@ export class Prompter {
                 prompt = prompt.replaceAll('$BLUEPRINTS', blueprints.slice(0, -2));
             }
         }
+
+        // Everything before $CACHE_SPLIT is the same on every request, so a model that supports it
+        // caches it (claude.js); for any other model the split is just removed.
+        if (prompt.includes('$CACHE_SPLIT'))
+            prompt = prompt.replaceAll('$CACHE_SPLIT', this.chat_model?.supportsCacheSplit ? CACHE_SPLIT : '');
 
         // check if there are any remaining placeholders with syntax $<word>
         let remaining = prompt.match(/\$[A-Z_]+/g);

@@ -1,6 +1,7 @@
 // Checks the budget-pace model upgrade in src/models/claude.js without calling any API.
 //   node bench/upgrade_unit.mjs
 import { Claude } from '../src/models/claude.js';
+import { CACHE_SPLIT } from '../src/models/cache_split.js';
 
 process.env.ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY || 'test-key';
 let bad = 0;
@@ -138,6 +139,22 @@ try {
     calls = fakeApi(c, { 'claude-sonnet-5-5': (b, fail) => fail(400, 'You have reached your specified API usage limits') });
     r = await c.sendRequest(turns, 'sys');
     results.push([r === 'out of money' && calls.length === 1, `spend limit: budget reply, no retry (got "${r}")`]);
+
+    // 9. Prompt caching: the unchanging start of the chat prompt goes as its own cached block.
+    c = new Claude('claude-haiku-5-5', null, { budget: { monthly_usd: 80 } });
+    calls = fakeApi(c);
+    r = await c.sendRequest(turns, `static intro and docs${CACHE_SPLIT}memory, stats, inventory`);
+    const sys = calls[0]?.system;
+    results.push([Array.isArray(sys) && sys.length === 2 && sys[0].text === 'static intro and docs' && sys[0].cache_control?.type === 'ephemeral'
+        && sys[1].text === 'memory, stats, inventory' && !sys[1].cache_control, `cache split: two system blocks, only the first cached (${JSON.stringify(sys)})`]);
+    calls.length = 0;
+    await c.sendRequest([], 'save memory');
+    results.push([calls[0]?.system === 'save memory', 'no cache split: the system prompt is sent as before']);
+    // Everything before $CACHE_SPLIT in the real profile must be the same on every request.
+    const head = profile.conversing.split('$CACHE_SPLIT')[0];
+    const placeholders = [...new Set(head.match(/\$[A-Z_]+/g) || [])].sort().join(' ');
+    results.push([profile.conversing.includes('$CACHE_SPLIT') && placeholders === '$COMMAND_DOCS $NAME',
+        `profile: only unchanging parts before the cache split (found: ${placeholders})`]);
 } finally {
     console.warn = quiet; console.log = log;
 }
