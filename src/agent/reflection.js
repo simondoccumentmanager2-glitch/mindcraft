@@ -7,6 +7,7 @@ import { existsSync, readFileSync, writeFileSync, renameSync, mkdirSync } from '
 //   - skills that keep failing, with what goes wrong (badly failing ones get hidden)
 //   - what to practise next (kept for the curriculum)
 //   - what players corrected, word for word
+//   - facts in his memory notes that turned out wrong (cut out word for word)
 // It only uses what the log shows. It runs at most MAX_PER_DAY times a day, and only when
 // enough new play has happened, so it costs a few Sonnet calls a day.
 
@@ -19,9 +20,10 @@ const MAX_PER_DAY = 8;
 const MAX_INPUT_CHARS = 30000;
 const MAX_NEW_LESSONS = 5;
 const MAX_FORGET = 2;
+const MAX_MEMORY_FIXES = 3;
 
 const SYSTEM = `You are the reflection step of a Minecraft bot that learns from its own play.
-You get the bot's experience log since its last reflection (player messages, what it said, the commands it ran with results, and each code attempt with its result), its current lessons (numbered) and its saved skills with use/fail counts.
+You get the bot's experience log since its last reflection (player messages, what it said, the commands it ran with results, and each code attempt with its result), its current lessons (numbered), its saved skills with use/fail counts, and its memory notes (a summary it keeps between restarts).
 
 Work out what the bot should learn. Only use what the log shows; never invent events.
 - new_lessons: general, reusable lessons (each under 180 characters) from failures that later worked, mistakes that repeated, or things a player had to correct. No coordinates, no player names, no story. Skip anything already covered by a current lesson. Prefer few, strong lessons over many weak ones.
@@ -29,10 +31,11 @@ Work out what the bot should learn. Only use what the log shows; never invent ev
 - skills: saved skills that failed in the log, with what went wrong. action is "keep" (worked overall), "fix" (useful but has a bug, describe it), or "hide" (keeps failing, should not be offered).
 - practice: up to 3 short goals the bot should practise, based on what it failed at or was slow at.
 - corrections: things players told the bot it got wrong, quoted word for word.
+- wrong_memory: parts of the memory notes that are wrong or out of date: a player said so, the log shows otherwise (a job the notes call done that the log shows unfinished), or a current lesson learned from a failure contradicts it. Copy each part exactly as it is written in the notes, the shortest part that holds the wrong fact, and give the evidence. Leave out anything the log doesn't show is wrong.
 - summary: 2-3 plain sentences on how the session went.
 
 Reply with ONLY a JSON object:
-{"summary":"...","new_lessons":["..."],"wrong_lessons":[{"num":1,"evidence":"..."}],"skills":[{"name":"...","action":"keep|fix|hide","problem":"..."}],"practice":["..."],"corrections":["..."]}`;
+{"summary":"...","new_lessons":["..."],"wrong_lessons":[{"num":1,"evidence":"..."}],"skills":[{"name":"...","action":"keep|fix|hide","problem":"..."}],"practice":["..."],"corrections":["..."],"wrong_memory":[{"text":"...","evidence":"..."}]}`;
 
 function readLines(file) {
     if (!existsSync(file)) return [];
@@ -59,6 +62,22 @@ export function describe(e) {
     }
 }
 
+// Cuts one phrase out of the memory notes, keeping the text around it readable. Returns the new
+// notes, or null if the phrase isn't there word for word (then nothing changes).
+export function dropFromMemory(memory, phrase) {
+    const m = String(memory || ''), p = String(phrase || '').trim();
+    if (p.length < 4) return null;
+    const i = m.indexOf(p);
+    if (i < 0) return null;
+    let left = m.slice(0, i).replace(/\s+$/, '');
+    const after = m.slice(i + p.length);
+    const sep = after.match(/^\s*([.,;])?/)[1];
+    const right = after.replace(/^\s*[.,;]?\s*/, '');
+    if (sep === '.' && /[,;]$/.test(left)) left = left.slice(0, -1) + '.';
+    if (!left || !right) return (left || right).trim();
+    return `${left}${/[.,;:]$/.test(left) ? '' : '.'} ${right}`.trim();
+}
+
 export function parseReflection(text) {
     const s = String(text || '');
     const a = s.indexOf('{'), b = s.lastIndexOf('}');
@@ -72,6 +91,7 @@ export function parseReflection(text) {
             skills: Array.isArray(r.skills) ? r.skills.filter(x => typeof x?.name === 'string') : [],
             practice: Array.isArray(r.practice) ? r.practice.filter(x => typeof x === 'string').slice(0, 3) : [],
             corrections: Array.isArray(r.corrections) ? r.corrections.filter(x => typeof x === 'string') : [],
+            wrong_memory: Array.isArray(r.wrong_memory) ? r.wrong_memory.filter(x => typeof x?.text === 'string') : [],
         };
     } catch {
         return null;
@@ -150,7 +170,8 @@ export class Reflection {
             const s = L.skills[n];
             return `${n}: ${cut(s.description, 120)} (uses ${s.uses || 0}, fails ${s.fails || 0}${s.hidden ? ', hidden' : ''})`;
         }).join('\n') || '(none)';
-        return `CURRENT LESSONS:\n${lessons}\n\nSAVED SKILLS:\n${skills}\n\nEXPERIENCE LOG:\n${log}`;
+        const memory = this.agent.history?.memory || '(none)';
+        return `CURRENT LESSONS:\n${lessons}\n\nSAVED SKILLS:\n${skills}\n\nMEMORY NOTES:\n${memory}\n\nEXPERIENCE LOG:\n${log}`;
     }
 
     // Runs one reflection now. Returns what it changed, or a reason it didn't run.
@@ -180,7 +201,12 @@ export class Reflection {
             this.state.corrections = [...this.state.corrections, ...r.corrections.map(text => ({ t: upto, text }))].slice(-100);
             this._save();
             exp?.record('reflection', { why, lines: lines.length, cost_usd: cost, summary: r.summary, ...changes, practice: r.practice });
-            console.log(`[reflection] ${lines.length} lines: +${changes.added.length} lessons, -${changes.forgot.length}, ${changes.hidden.length} skills hidden. ${r.summary}`);
+            console.log(`[reflection] ${lines.length} lines: +${changes.added.length} lessons, -${changes.forgot.length}, ${changes.hidden.length} skills hidden, ${changes.unremembered.length} memory facts dropped. ${r.summary}`);
+            // Each change on its own line, so the log can be checked for wrong causes.
+            for (const t of changes.added) console.log(`[reflection] + lesson: ${t}`);
+            for (const f of changes.forgot) console.log(`[reflection] - lesson: ${f.text} (evidence: ${f.evidence || 'none given'})`);
+            for (const u of changes.unremembered) console.log(`[reflection] - memory: "${u.text}" (evidence: ${u.evidence || 'none given'})`);
+            for (const n of changes.flagged) console.log(`[reflection] skill ${n}: ${this.agent.learning?.skills?.[n]?.problem || ''}`);
             const note = this.noteFor(r, changes);
             if (note) this.agent.history?.add('system', note);
             return { ...changes, summary: r.summary, practice: r.practice };
@@ -191,8 +217,22 @@ export class Reflection {
 
     apply(r) {
         const L = this.agent.learning;
-        const added = [], forgot = [], hidden = [], flagged = [];
-        if (!L) return { added, forgot, hidden, flagged };
+        const added = [], forgot = [], hidden = [], flagged = [], unremembered = [];
+        // Wrong facts come out of the memory notes word for word (a phrase that isn't there is skipped).
+        const H = this.agent.history;
+        if (H && typeof H.memory === 'string') {
+            for (const w of r.wrong_memory.slice(0, MAX_MEMORY_FIXES)) {
+                const next = dropFromMemory(H.memory, w.text);
+                if (next === null) continue;
+                H.memory = next;
+                unremembered.push({ text: cut(w.text.trim(), 200), evidence: cut(w.evidence, 300) });
+            }
+            if (unremembered.length) {
+                console.log('[reflection] memory now:', H.memory);
+                Promise.resolve(H.save?.()).catch(e => console.warn('[reflection] could not save memory:', e?.message));
+            }
+        }
+        if (!L) return { added, forgot, hidden, flagged, unremembered };
         // forget first (numbers refer to the list the model saw), highest number first
         const nums = [...new Set(r.wrong_lessons.map(w => w.num))].sort((a, b) => b - a).slice(0, MAX_FORGET);
         for (const n of nums) {
@@ -217,7 +257,7 @@ export class Reflection {
             }
         }
         if (flagged.length) L._saveSkills();
-        return { added, forgot, hidden, flagged };
+        return { added, forgot, hidden, flagged, unremembered };
     }
 
     noteFor(r, c) {
@@ -225,6 +265,7 @@ export class Reflection {
         if (c.added.length) parts.push(`new lessons: ${c.added.join(' | ')}`);
         if (c.forgot.length) parts.push(`dropped wrong lessons: ${c.forgot.map(f => f.text).join(' | ')}`);
         if (c.hidden.length) parts.push(`stopped offering skills that keep failing: ${c.hidden.join(', ')}`);
+        if (c.unremembered?.length) parts.push(`removed from your memory notes because they were wrong: ${c.unremembered.map(u => `"${u.text}"`).join(', ')}`);
         if (r.practice.length) parts.push(`worth practising: ${r.practice.join('; ')}`);
         if (!parts.length) return null;
         return `You thought back over your recent play. ${r.summary} ${parts.join('. ')}.`;
