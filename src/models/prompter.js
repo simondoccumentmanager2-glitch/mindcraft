@@ -26,6 +26,9 @@ export const DROPPED_REPLY_MS = 2 * 60 * 1000;
 export const GOAL_REPLACED_MS = 5 * 60 * 1000;
 // How long a friend's words said after his goal or plan was set are shown to him with them (see turnNotes).
 export const FRIEND_SAID_MS = 10 * 60 * 1000;
+// A player's question about what he did ("did you kill the cows?") gets his own log of this long (see turnNotes).
+export const OWN_LOG_MS = 30 * 60 * 1000;
+const PAST_QUESTION = /\b(did|didn'?t|have|haven'?t|had|were|was|wasn'?t)\s+(you|u|ya)\b/i;
 const clock = (t) => new Date(t).toISOString().slice(11, 16);
 const quote = (t, n) => { t = String(t || '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n) + '...' : t; };
 
@@ -261,6 +264,22 @@ export class Prompter {
                 const lines = words.slice(-2).map(m => `${m.from} said "${quote(m.text, 200)}" (${ago(m.time)})`);
                 notes.push(`Since you ${before.join(' and ')}, ${lines.join(', and ')}. What a friend says now wins over your goal and plan: `
                     + 'if it changes what they want, change the goal with !goal (in their words) or !think again before you go on.');
+            }
+        }
+        // A question about what he did is answered from his own log, not from what the conversation
+        // still holds. Live on 30 Nov at 20:24:16 Simon asked "did you kill the cows here?" and he said
+        // "Not yet", though at 20:17:40 he had ("Successfully killed cow.", +1 leather); the turns
+        // with it had gone into a memory summary that kept nothing about it.
+        const asked = messages?.[messages.length - 1];
+        if (asked && asked.role === 'user' && PAST_QUESTION.test(String(asked.content || ''))) {
+            const done = (this.agent.experience?.recent || []).filter(e => now - Date.parse(e.t) < OWN_LOG_MS);
+            if (done.length) {
+                const first = (out) => String(out || '').split('\n').map(l => l.trim()).find(l => l && !/^Action output/.test(l)) || '';
+                const what = (e) => e.label === 'newAction' ? `!newAction("${quote(e.command, 70)}")` : quote(e.command || '!' + e.label, 90);
+                const lines = done.slice(-20).map(e => `${String(e.t).slice(11, 16)} ${what(e)} -> `
+                    + `${e.interrupted ? 'stopped' : e.ok ? 'ok' : 'FAILED'}${first(e.output) ? ': ' + quote(first(e.output), 110) : ''}`);
+                notes.push(`A player is asking about what you did. Answer from your own log of the last ${Math.round(OWN_LOG_MS / 60000)} minutes`
+                    + ` (UTC, oldest first), not from memory, and say so if it isn't in there:\n${lines.join('\n')}`);
             }
         }
         // Replies from the cheaper model for the rest of the day (the model's _noteModel), so he can

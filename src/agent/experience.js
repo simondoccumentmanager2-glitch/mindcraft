@@ -23,6 +23,7 @@ export class Experience {
         this.file = `${this.dir}/experience.jsonl`;
         this.session = SESSION;
         this.failed_once = false;
+        this.recent = []; // his last commands (code runs are one too: !newAction), to answer a question about what he did (Prompter.turnNotes)
     }
 
     // Total API spend this month so far, from the models' spend trackers (shared folder).
@@ -38,6 +39,10 @@ export class Experience {
 
     record(kind, data = {}) {
         const line = { t: new Date().toISOString(), session: this.session, kind, ...data };
+        if (kind === 'command') {
+            this.recent.push(line);
+            if (this.recent.length > 60) this.recent.shift();
+        }
         try {
             mkdirSync(this.dir, { recursive: true });
             if (existsSync(this.file) && statSync(this.file).size > MAX_BYTES)

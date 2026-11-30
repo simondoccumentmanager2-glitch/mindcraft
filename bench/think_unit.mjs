@@ -336,6 +336,21 @@ ok(describe({ t: '2026-11-30T19:10:00Z', kind: 'plan', why: 'asked', model: 'cla
     ok(!Prompter.prototype.turnNotes.call(pa, [goal], T0 + 11 * 60000).includes('What a friend says now'), 'notes: after 10 minutes the words are no longer shown');
     pa.agent.self_prompter.isStopped = () => true;
     ok(!Prompter.prototype.turnNotes.call(pa, [goal], T0).includes('What a friend says now'), 'notes: no goal and no plan, nothing to weigh their words against');
+    // A question about what he did: his own log comes with it (live 20:24:16 "did you kill the cows here?" -> "Not yet").
+    const { Experience } = await import('../src/agent/experience.js');
+    const exp = new Experience({ name: 'T', prompter: {} }, dir());
+    const rec = (iso, kind, data) => { exp.record(kind, data); if (kind === 'command') exp.recent.at(-1).t = iso; };
+    rec('2026-11-30T19:40:00.000Z', 'command', { label: 'stay', command: '!stay(5)', ok: true, output: 'Action output:\nStayed.' });
+    rec('2026-11-30T20:17:40.000Z', 'command', { label: 'attack', command: '!attack("cow")', ok: true, output: 'Action output:\nSuccessfully killed cow.\nINVENTORY CHANGES during this action: +1 leather, +2 beef.' });
+    rec('2026-11-30T20:19:00.000Z', 'command', { label: 'newAction', command: 'Build the cow pen fence around x-634..-629', ok: false, output: 'Code finished, but 3 fence spots failed.' });
+    rec('2026-11-30T20:20:00.000Z', 'player', { from: 'Backcraft_', text: 'hi' });
+    const asks = { agent: { ...pa.agent, experience: exp, self_prompter: { isStopped: () => true }, thinker: null } };
+    const past = Prompter.prototype.turnNotes.call(asks, [{ role: 'user', content: 'Backcraft_: did you kill the cows here?' }], Date.parse('2026-11-30T20:24:16Z'));
+    ok(past.includes('A player is asking about what you did. Answer from your own log of the last 30 minutes (UTC, oldest first), not from memory')
+        && past.includes('20:17 !attack("cow") -> ok: Successfully killed cow.') && past.includes('20:19 !newAction("Build the cow pen fence around x-634..-629") -> FAILED: Code finished, but 3 fence spots failed.')
+        && !past.includes('!stay(5)') && exp.recent.length === 3, `notes: a question about what he did comes with his own log of the last 30 minutes, commands only (${JSON.stringify(past)})`);
+    ok(!Prompter.prototype.turnNotes.call(asks, [{ role: 'user', content: 'Backcraft_: can you kill the cows here?' }], Date.parse('2026-11-30T20:24:16Z')).includes('your own log'),
+        'notes: a request about what to do next does not get the log');
     pa.chat_model = { on_base_since: Date.parse('2026-11-30T20:27:43Z'), upgrade_off_reason: null };
     const cheap = Prompter.prototype.turnNotes.call(pa, [goal], Date.parse('2026-11-30T20:37:28Z'));
     ok(cheap.includes("Since 20:27 UTC your replies come from a cheaper, weaker model, because today's share of the budget for the stronger one is used up; it is back tomorrow (UTC).")
