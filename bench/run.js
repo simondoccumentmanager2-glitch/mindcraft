@@ -97,7 +97,7 @@ export function resetCommands(t, cfg) {
     const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
     cmds.push(`kill @e[type=item,x=${a[0]},y=${a[1]},z=${a[2]},dx=${dx},dy=${dy},dz=${dz}]`);
     cmds.push(`tp ${cfg.bot} ${t.points.start[0] + 0.5} ${t.points.start[1]} ${t.points.start[2] + 0.5}`);
-    cmds.push(`gamemode survival ${cfg.bot}`);
+    cmds.push(`gamemode ${t.gamemode || 'survival'} ${cfg.bot}`); // "adventure" = he can't break or place blocks
     cmds.push(`clear ${cfg.bot}`);
     cmds.push(`effect clear ${cfg.bot}`);
     cmds.push(`effect give ${cfg.bot} instant_health 1 10 true`);
