@@ -59,13 +59,19 @@ export class Learning {
                 added++;
             }
         }
-        for (const name of RETIRED_STARTERS) {
-            const s = this.skills[name];
-            if (!s || !s.starter) continue;
-            const usedBy = this.skillNames().filter(n => n !== name && (this.skills[n].code || '').includes('learned.' + name));
-            if (usedBy.length) { if (!s.retired) { s.retired = true; added++; } }
-            else { delete this.skills[name]; added++; }
-        }
+        // Repeat until nothing more goes: a retired starter used only by another retired starter
+        // (placeAt calls placeRow) goes in the same start, not one restart later.
+        let removed;
+        do {
+            removed = 0;
+            for (const name of RETIRED_STARTERS) {
+                const s = this.skills[name];
+                if (!s || !s.starter) continue;
+                const usedBy = this.skillNames().filter(n => n !== name && (this.skills[n].code || '').includes('learned.' + name));
+                if (usedBy.length) { if (!s.retired) { s.retired = true; added++; } }
+                else { delete this.skills[name]; added++; removed++; }
+            }
+        } while (removed);
         if (added) this._saveSkills();
         this.lesson_times = [];
         this.success_history = []; // recent code that worked, to spot jobs done twice
