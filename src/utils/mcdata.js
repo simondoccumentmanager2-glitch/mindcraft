@@ -7,6 +7,7 @@ import { plugin as pvp } from 'mineflayer-pvp';
 import { plugin as collectblock } from 'mineflayer-collectblock';
 import { plugin as autoEat } from 'mineflayer-auto-eat';
 import plugin from 'mineflayer-armor-manager';
+import { pathDigTool } from '../agent/library/movement_rules.js';
 const armorManager = plugin;
 let mc_version = settings.minecraft_version;
 let mcdata = null;
@@ -135,6 +136,9 @@ export function initBot(username) {
     };
 
     bot.loadPlugin(pathfinder);
+    // Digs on a walk spare enchanted and nearly worn-out tools (see pathDigTool). Plugins are put in
+    // when the bot is ready, in the order loaded, so this runs right after the pathfinder's.
+    bot.loadPlugin((b) => { b.pathfinder.bestHarvestTool = (block) => pathDigTool(b, block); });
     bot.loadPlugin(pvp);
     bot.loadPlugin(collectblock);
     bot.loadPlugin(autoEat);

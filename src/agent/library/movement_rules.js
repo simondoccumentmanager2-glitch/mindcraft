@@ -12,6 +12,42 @@ const PLACED = /^(enchanting_table|crafting_table|furnace|blast_furnace|smoker|c
 const FORBIDDEN = 100;    // the pathfinder never breaks or places where the cost is 100 or more
 const KEEP_OFF_FARM = 10; // walking on farmland still possible when there is no other way
 
+// A tool with its last uses (10%, at least 3) left: a walk never digs with it.
+export function nearlyBroken(item) {
+    if (!item?.maxDurability) return false;
+    const left = item.maxDurability - (item.durabilityUsed || 0);
+    return left <= Math.max(3, Math.ceil(item.maxDurability * 0.1));
+}
+
+function enchanted(item) {
+    try { return Array.isArray(item?.enchants) && item.enchants.length > 0; } catch { return false; }
+}
+
+// What to dig with on a walk (the pathfinder's bestHarvestTool, used for its dig costs too): the
+// fastest plain tool that gets the block, or the bare hand when that is as quick; an enchanted tool
+// only when no plain one gets the block; never a tool's last uses. With nothing fitting, something
+// that is not a tool goes in the hand, so the dig does not wear the tool held. (Walks through hills
+// wore out his enchanted diamond pickaxe and his iron one within 3 minutes, 2026-11-30.)
+export function pathDigTool(bot, block) {
+    if (!block) return null;
+    const items = bot.inventory.items();
+    const time = (it) => block.digTime(it ? it.type : null, false, false, false, [], bot.entity.effects);
+    const notTool = items.find(it => !it.maxDurability) ?? null;
+    const usable = items.filter(it => it.maxDurability && !nearlyBroken(it) && block.canHarvest(it.type));
+    const fastest = (list, best = null, bestTime = Infinity) => {
+        for (const it of list) {
+            const t = time(it);
+            if (t < bestTime) { best = it; bestTime = t; }
+        }
+        return [best, bestTime];
+    };
+    const [plain, plainTime] = fastest(usable.filter(it => !enchanted(it)));
+    if (block.canHarvest(null) && time(null) <= plainTime) return notTool;
+    if (plain) return plain;
+    const [ench] = fastest(usable.filter(enchanted));
+    return ench ?? notTool;
+}
+
 export function safeMovements(bot) {
     const m = new pf.Movements(bot);
     m.canOpenDoors = true; // walk in through doors instead of digging through walls
