@@ -847,7 +847,15 @@ async function placeBlockRaw(bot, blockType, x, y, z, placeOn='bottom', dontChea
         else {
             await bot.equip(block_item, 'hand');
             await bot.lookAt(buildOffBlock.position.offset(0.5, 0.5, 0.5));
-            await bot.placeBlock(buildOffBlock, faceVec);
+            // Clicking a crafting table, chest, furnace, door... opens or toggles it instead of
+            // placing against it, unless the player sneaks (seen live at the cottage).
+            const interactable = /crafting_table|chest|barrel|furnace|smoker|anvil|table|door|gate|trapdoor|bed|lever|button|shulker|hopper|dispenser|dropper|loom|grindstone|stonecutter|cartography|smithing|enchanting|brewing|beacon|note_block|repeater|comparator|bell|cake|composter|lectern/.test(buildOffBlock.name);
+            if (interactable) bot.setControlState('sneak', true);
+            try {
+                await bot.placeBlock(buildOffBlock, faceVec);
+            } finally {
+                if (interactable) bot.setControlState('sneak', false);
+            }
             log(bot, `Placed ${blockType} at ${target_dest}.`);
             await new Promise(resolve => setTimeout(resolve, 200));
             return true;
