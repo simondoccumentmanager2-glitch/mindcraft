@@ -2389,9 +2389,11 @@ function stringifyItem(bot, item) {
             text += ` enchanted with ${(ench || StoredEnchantments).value.value.map((e) => {
                 const lvl = e.lvl.value;
                 const id = e.id.value;
-                return bot.registry.enchantments[id].displayName + ' ' + lvl;
+                return (mc.enchantmentName(bot, id) ?? id) + ' ' + lvl;
             }).join(' ')}`;
         }
+    } else if (mc.describeEnchants(item)) { // 1.20.5+: enchantments are an item component
+        text += ` enchanted with ${mc.describeEnchants(item)}`;
     }
     return text;
 }

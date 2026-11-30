@@ -130,6 +130,7 @@ export class ActionManager {
             this.executing = true;
             this.currentActionLabel = actionLabel;
             this.currentActionFn = actionFn;
+            this._trackProgress();
 
             // timeout in minutes
             if (timeout > 0) {
@@ -230,6 +231,42 @@ export class ActionManager {
         ledger.reset(bot);
         bot.output = '';
         return output;
+    }
+
+    _trackProgress() {
+        // When the running action started, and when it last did something you could see: moved a
+        // block, broke a block, or changed the inventory. "Current Action" in the stats shows both,
+        // so a job that hangs (a walk retrying the same failing dig) doesn't read as "still running".
+        const bot = this.agent.bot;
+        this.actionStartedAt = Date.now();
+        this.lastProgressAt = this.actionStartedAt;
+        this._progressAnchor = bot?.entity?.position?.clone?.() ?? null;
+        if (this._progressHooked || !bot) return;
+        this._progressHooked = true;
+        const mark = () => { this.lastProgressAt = Date.now(); };
+        bot.on('move', () => {
+            const p = bot.entity?.position;
+            if (!p) return;
+            if (!this._progressAnchor || p.distanceTo(this._progressAnchor) >= 1) {
+                this._progressAnchor = p.clone();
+                mark();
+            }
+        });
+        bot.on('diggingCompleted', mark);
+        // mineflayer drops every diggingCompleted listener when the bot dies; hook it again
+        bot.on('spawn', () => { if (!bot.listeners('diggingCompleted').includes(mark)) bot.on('diggingCompleted', mark); });
+        bot.inventory?.on?.('updateSlot', mark);
+    }
+
+    describeProgress() {
+        // " (running 4m 47s; ... nothing for 4m 30s)" for the stats line, '' when nothing is running.
+        if (!this.executing || !this.actionStartedAt) return '';
+        const now = Date.now();
+        const span = (ms) => { const s = Math.round(ms / 1000); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`; };
+        let text = ` (running ${span(now - this.actionStartedAt)}`;
+        const still = now - (this.lastProgressAt || this.actionStartedAt);
+        if (still >= 30000) text += `; in the last ${span(still)} you have not moved a block, broken a block or gained or lost an item`;
+        return text + ')';
     }
 
     _startTimeout(TIMEOUT_MINS = 10) {

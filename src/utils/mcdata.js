@@ -67,6 +67,18 @@ export function initBot(username) {
 
     const bot = createBot(options);
 
+    // 1.20.5+: an item's enchantments (and the enchanting table's hints) are ids in the server's own
+    // enchantment registry, sent once at login. Keep its order so ids map to the right names
+    // (prismarine-item's item.enchants and enchantmentName below read it).
+    bot._client.on('registry_data', (packet) => {
+        try {
+            if (String(packet?.id).replace('minecraft:', '') !== 'enchantment' || !Array.isArray(packet.entries)) return;
+            const names = packet.entries.map(e => String(e.key).replace('minecraft:', ''));
+            if (bot.registry) bot.registry.enchantmentNamesById = names;
+            bot._enchantmentNamesById = names; // kept in case the registry object is replaced later
+        } catch (e) { /* the static table is the fallback */ }
+    });
+
     // Throttle position packets to avoid kicks on Paper/Spigot servers
     // Paper enforces stricter packet rate limits than vanilla, causing ECONNRESET
     // when mineflayer sends position updates faster than 50ms apart
@@ -167,6 +179,22 @@ export function getItemName(itemId) {
         return item.name;
     }
     return null;
+}
+
+export function enchantmentName(bot, id) {
+    // The name of an enchantment id from an item or the enchanting table: the server's registry order
+    // when it sent one, otherwise minecraft-data's table for this version.
+    if (typeof id === 'string') return id.replace('minecraft:', '');
+    const names = bot?.registry?.enchantmentNamesById ?? bot?._enchantmentNamesById;
+    return names?.[id] ?? bot?.registry?.enchantments?.[id]?.name ?? mcdata.enchantments?.[id]?.name ?? null;
+}
+
+export function describeEnchants(item) {
+    // "efficiency 2, unbreaking 1", or '' for an item without enchantments.
+    let list = [];
+    try { list = item?.enchants ?? []; } catch (e) { return ''; }
+    if (!Array.isArray(list)) return '';
+    return list.map(e => `${e.name ?? 'unknown'} ${e.lvl ?? 1}`).join(', ');
 }
 
 export function getBlockId(blockName) {

@@ -39,6 +39,10 @@ export const queryList = [
             // light properties are bugged, they are not accurate
 
 
+            const xp = bot.experience;
+            if (xp && Number.isFinite(xp.level))
+                res += `\n- XP: level ${xp.level} (${xp.points ?? 0} points in all, ${Math.round((xp.progress ?? 0) * 100)}% of the way to level ${xp.level + 1})`;
+
             if (bot.time.timeOfDay < 6000) {
                 res += '\n- Time: Morning';
             } else if (bot.time.timeOfDay < 12000) {
@@ -54,6 +58,7 @@ export const queryList = [
                 action = 'Idle';
             else if (command && command.label === action)
                 action = command.text;
+            if (!agent.isIdle()) action += agent.actions.describeProgress();
             res += `\n- Current Action: ${action}`;
 
 
@@ -75,14 +80,19 @@ export const queryList = [
             let bot = agent.bot;
             let inventory = world.getInventoryCounts(bot);
             const uses = {}; // tools and armor wear out; show how many uses each has left
+            const enchanted = {}; // enchantments by name, one entry per item of that kind
             try {
-                for (const it of bot.inventory.items())
+                for (const it of bot.inventory.items()) {
                     if (it?.maxDurability) (uses[it.name] ??= []).push(it.maxDurability - (it.durabilityUsed || 0));
+                    (enchanted[it.name] ??= []).push(mc.describeEnchants(it) || 'none');
+                }
             } catch (e) { /* durability unknown */ }
+            for (const name in enchanted) if (enchanted[name].every(e => e === 'none')) delete enchanted[name];
             let res = 'INVENTORY';
             for (const item in inventory) {
                 if (inventory[item] && inventory[item] > 0)
-                    res += `\n- ${item}: ${inventory[item]}` + (uses[item] ? ` (uses left: ${uses[item].join(', ')})` : '');
+                    res += `\n- ${item}: ${inventory[item]}` + (uses[item] ? ` (uses left: ${uses[item].join(', ')})` : '')
+                        + (enchanted[item] ? ` (enchanted: ${enchanted[item].join('; ')})` : '');
             }
             if (res === 'INVENTORY') {
                 res += ': Nothing';
@@ -96,14 +106,15 @@ export const queryList = [
             let leggings = bot.inventory.slots[7];
             let boots = bot.inventory.slots[8];
             res += '\nWEARING: ';
+            const worn = (it) => it.name + (mc.describeEnchants(it) ? ` (enchanted: ${mc.describeEnchants(it)})` : '');
             if (helmet)
-                res += `\nHead: ${helmet.name}`;
+                res += `\nHead: ${worn(helmet)}`;
             if (chestplate)
-                res += `\nTorso: ${chestplate.name}`;
+                res += `\nTorso: ${worn(chestplate)}`;
             if (leggings)
-                res += `\nLegs: ${leggings.name}`;
+                res += `\nLegs: ${worn(leggings)}`;
             if (boots)
-                res += `\nFeet: ${boots.name}`;
+                res += `\nFeet: ${worn(boots)}`;
             if (!helmet && !chestplate && !leggings && !boots)
                 res += 'Nothing';
 
