@@ -4,7 +4,7 @@ import pf from 'mineflayer-pathfinder';
 import Vec3 from 'vec3';
 import settings from '../settings.js';
 import convoManager from '../conversation.js';
-import { looksFailed } from '../learning.js';
+import { looksFailed, repeatNote } from '../learning.js';
 import { clip } from '../experience.js';
 
 
@@ -71,7 +71,11 @@ function runAsAction (actionFn, resume = false, timeout = -1) {
         // Feeds the lesson check in !saveLesson: did this command fail or work?
         if (actionLabel !== 'runSkill')
             agent.coder?.noteRun(!looksFailed(code_return.message), actionLabel, `Command: ${command}\n${code_return.message}`);
-        return code_return.message;
+        // The same command failing the same way again and again is said plainly (!runSkill notes its
+        // own run, so only a run from this command counts).
+        const runs = agent.coder?.recent_runs || [];
+        const again = runs.length && runs[runs.length - 1].time >= started ? repeatNote(runs) : '';
+        return again ? (code_return.message || '') + again : code_return.message;
     }
 
     return wrappedAction;

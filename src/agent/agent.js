@@ -474,6 +474,9 @@ export class Agent {
 
     async routeResponse(to_player, message) {
         if (this.shut_up) return;
+        // What the player has seen lately, so a follow-up reply doesn't say it again (Prompter.turnNotes).
+        if (String(message || '').trim())
+            this.recent_said = [...(this.recent_said || []).slice(-3), { text: String(message).trim(), time: Date.now() }];
         let self_prompt = to_player === 'system' || to_player === this.name;
         if (self_prompt && this.last_sender) {
             // this is for when the agent is prompted by system while still in conversation

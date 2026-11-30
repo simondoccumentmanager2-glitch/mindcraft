@@ -191,8 +191,8 @@ try {
         `profile: only unchanging parts before the first cache split (found: ${names(parts[0])})`]);
     results.push([names(parts[1] || '') === '$MEMORY $SELF_PROMPT $SKILLS_AND_AREAS $STEADY_EXAMPLES $STEADY_LESSONS',
         `profile: goal, memory, skills, and the examples and lessons picked when those change, between the splits (found: ${names(parts[1] || '')})`]);
-    results.push([names(parts[2] || '') === '$INVENTORY $STATS',
-        `profile: only his stats, surroundings and inventory change every turn (found: ${names(parts[2] || '')})`]);
+    results.push([names(parts[2] || '') === '$INVENTORY $STATS $TURN_NOTES',
+        `profile: only his stats, surroundings, inventory and notes about the moment change every turn (found: ${names(parts[2] || '')})`]);
     for (const k of ['model', 'code_model']) {
         const b = profile[k].params.budget;
         results.push([b.monthly_usd === 85 && b.by_month['2026-11'] === 35 && b.play_days_per_month === 8,
@@ -302,24 +302,86 @@ try {
     await Prompter.prototype.steadyPicks.call(me, [{ role: 'user', content: 'simon: now there' }], ex);
     results.push([picks === 3, 'steady picks: picked again when a lesson is added or forgotten']);
 
-    // 14. A turn that overlaps a running command: the model is told the result isn't back yet.
+    // 14. Notes about this moment go at the end of the prompt, after the cached conversation.
+    const t = Date.parse('2026-11-30T14:45:58Z');
+    const tp = { agent: { actions: { executing: true, currentActionLabel: 'action:discard', currentCommand: { label: 'action:discard', text: '!discard("granite", 10)' } },
+        recent_said: [{ text: "Ready when you are. What's the harder goal? I'm just standing here, so pitch it.", time: t - 2000 }, { text: 'old line', time: t - 120000 }] } };
+    const n1 = Prompter.prototype.turnNotes.call(tp, [{ role: 'user', content: 'Backcraft_: nice job' }], t);
+    results.push([n1.includes('Your command !discard("granite", 10) is still running') && n1.includes('Answer them without saying that again') && !n1.includes('only if you have something new'),
+        `a reply to a player while his command runs: it is still running (by its full text), and what the player already saw isn't said again (${JSON.stringify(n1)})`]);
+    tp.agent.actions.executing = false;
+    const n2 = Prompter.prototype.turnNotes.call(tp, [{ role: 'user', content: 'Backcraft_: harder goal coming' }, { role: 'assistant', content: 'Ready when you are. !stay(0)' }, { role: 'system', content: 'Stayed for 0 seconds.' }], t);
+    results.push([n2.includes("already seen your last chat line: \"Ready when you are. What's the harder goal?") && n2.includes('(2 s ago)') && !n2.includes('old line') && !n2.includes('still running'),
+        `after a command's result he is shown what the player saw in the last 90 s (${JSON.stringify(n2)})`]);
+    tp.agent.actions = { executing: true, currentActionLabel: 'mode:self_defense', currentCommand: { label: 'action:discard', text: '!discard("granite", 10)' } };
+    tp.agent.recent_said = [];
+    results.push([Prompter.prototype.turnNotes.call(tp, [{ role: 'user', content: 'Backcraft_: hi' }], t) === '', 'nothing to note on a player\'s message while a mode acts and he has said nothing lately']);
+    // The notes are in the prompt's last part, so the turns go out as they are (the cache mark stays on the last turn).
     const sent = [];
     const fakePrompter = {
-        agent: { actions: { executing: true, currentActionLabel: 'action:discard' } },
-        profile: { conversing: 'sys' }, convo_examples: null, cooldown: 0, last_prompt_time: 0,
+        agent: tp.agent, profile: { conversing: 'sys' }, convo_examples: null, cooldown: 0, last_prompt_time: 0,
         checkCooldown: async () => {}, replaceStrings: async (p) => p, _saveLog: async () => {},
         chat_model: { sendRequest: async (m) => { sent.push(m); return 'ok'; } },
     };
+    tp.agent.actions = { executing: true, currentActionLabel: 'action:discard' };
     await Prompter.prototype.promptConvo.call(fakePrompter, [{ role: 'user', content: 'simon: drop it' }, { role: 'assistant', content: 'Dropping it. !discard("cobblestone", 128)' }]);
-    results.push([sent[0]?.at(-1)?.role === 'system' && sent[0].at(-1).content.includes('still running (action:discard)'),
-        `a turn while his command still runs says its result isn't back yet (${JSON.stringify(sent[0]?.at(-1))})`]);
-    fakePrompter.agent.actions.executing = false;
-    await Prompter.prototype.promptConvo.call(fakePrompter, [{ role: 'user', content: 'simon: hi' }, { role: 'assistant', content: 'Hey!' }]);
-    results.push([sent[1]?.at(-1)?.role === 'assistant', 'with nothing running, the turns are sent as they are']);
+    results.push([sent[0]?.at(-1)?.role === 'assistant', 'the turns are sent as they are, with nothing added after the last one']);
+    const realP = Object.create(Prompter.prototype);
+    Object.assign(realP, { agent: { name: 'Yosi', actions: { executing: true, currentActionLabel: 'action:discard' }, recent_said: [] } });
+    const filled = await realP.replaceStrings('A$CACHE_SPLITB$TURN_NOTES', [{ role: 'user', content: 'x' }]);
+    results.push([filled.endsWith("B\nYour command !discard is still running and its result is not back yet: don't say how it went, and don't send it again.") && !filled.includes('$TURN_NOTES'),
+        `$TURN_NOTES is filled in the prompt's last part (${JSON.stringify(filled.slice(-60))})`]);
 } finally {
     console.warn = quiet; console.log = log;
 }
 for (const [ok, msg] of results) check(ok, msg);
+
+
+// Memory saves: the summarized turns leave the conversation together with the memory change, and
+// only one save runs at a time (adds are mostly not awaited, so replies are asked for meanwhile).
+{
+    const { History } = await import('../src/agent/history.js');
+    const { setSettings } = await import('../src/agent/settings.js');
+    setSettings({ ...(await import('../settings.js')).default }); // as the agent process gets them
+    const { rmSync } = await import('fs');
+    const name = '_unit_hist_' + Math.random().toString(36).slice(2, 7);
+    let calls = 0, release;
+    const agent = { name, prompter: { promptMemSaving: async (turns) => { calls++; await new Promise(r => { release = r; }); return `memory of ${turns.length} turns`; } } };
+    const log = console.log, warn = console.warn; console.log = () => {};
+    const check = (c, m) => { log((c ? "ok   " : "BAD  ") + m); if (!c) bad++; };
+    try {
+        const h = new History(agent);
+        check(h.max_messages === 30 && h.summary_chunk_size === 20, `30 turns are kept, 20 are saved at a time (${h.max_messages}, ${h.summary_chunk_size})`);
+        h.memory = 'old memory';
+        for (let i = 0; i < 29; i++) await h.add(i % 2 ? name : 'system', 'turn ' + i);
+        const saving = h.add('system', 'turn 29');
+        h.add(name, 'turn 30');
+        h.add('system', 'turn 31');
+        await new Promise(r => setTimeout(r, 10));
+        check(h.turns.length === 32 && h.memory === 'old memory' && calls === 1,
+            `while the summary is written, the conversation only grows and the memory stays (${h.turns.length} turns, ${calls} save)`);
+        release();
+        await saving;
+        check(h.turns.length === 12 && h.turns[0].content === 'turn 20' && h.turns[0].role === 'system' && h.memory === 'memory of 20 turns',
+            `then both change in one step, and what stays starts on a system turn (${h.turns.length} left, first "${h.turns[0].content}", "${h.memory}")`);
+        for (let i = 32; h.turns.length < 29; i++) await h.add(i % 2 ? name : 'system', 'turn ' + i);
+        const second = h.add(name, 'one more');
+        await new Promise(r => setTimeout(r, 10));
+        h.clear();
+        release();
+        await second;
+        check(h.turns.length === 0 && h.memory === '', 'a history cleared while a summary is written stays cleared');
+        for (let i = 0; h.turns.length < 29; i++) await h.add(i % 2 ? 'system' : name, 'turn ' + i);
+        const third = h.add(name, 'one more');
+        await new Promise(r => setTimeout(r, 10));
+        release();
+        await third;
+        check(h.turns[0].role === 'system' && h.memory === 'memory of 21 turns', `when turn 21 is his own, it goes with the summarized ones (${h.turns[0].content}, "${h.memory}")`);
+    } finally {
+        console.log = log; console.warn = warn;
+        rmSync(`./bots/${name}`, { recursive: true, force: true });
+    }
+}
 
 console.log(bad ? `\n${bad} problem(s)` : '\nAll upgrade checks passed');
 process.exit(bad ? 1 : 0);

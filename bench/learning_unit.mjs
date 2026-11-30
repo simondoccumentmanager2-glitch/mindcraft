@@ -1,12 +1,12 @@
 // Checks learning fixes without any API: no twin skills for the same job, lessons that see both
 // commands, and the "done" self-check on real messages.   node bench/learning_unit.mjs
-import { rmSync } from 'fs';
+import { rmSync, mkdirSync, writeFileSync, readFileSync } from 'fs';
 import path from 'path';
 
 // Runs from the repo (skill checks lint with its eslint config); test bots live in bots/_unit_*.
 const repo = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 process.chdir(repo);
-const { Learning, lessonNames, isDoneClaim, normalizeWhen, whenText, lessonApplies, isTwinLesson } = await import(path.join(repo, 'src/agent/learning.js'));
+const { Learning, lessonNames, isDoneClaim, normalizeWhen, whenText, lessonApplies, isTwinLesson, repeatedFailures, repeatNote, looksFailed } = await import(path.join(repo, 'src/agent/learning.js'));
 const { Reflection, parseReflection } = await import(path.join(repo, 'src/agent/reflection.js'));
 const made = [];
 process.on('exit', () => { for (const n of made) rmSync(`./bots/${n}`, { recursive: true, force: true }); });
@@ -166,10 +166,57 @@ try {
             'the two live discard lessons are twins; the live lessons about crafting with a full bag and collecting with a full bag are not');
         check(!isTwinLesson('Check the ground before building.', 'Check the ground with inspectArea before building, the top layer is grass at y63.'),
             'a short lesson is not swallowed by a longer, more specific one');
+        // Twins saved before they were recognized are folded together when the lessons load.
+        const { agent: ta } = makeAgent();
+        mkdirSync(`./bots/${ta.name}/learned`, { recursive: true });
+        writeFileSync(`./bots/${ta.name}/learned/lessons.json`, JSON.stringify([
+            { text: d1, confirmed: 1, created: '2026-11-30T14:26:22Z', when: ['discard'] },
+            { text: c1, confirmed: 1, created: '2026-11-30T14:27:00Z' },
+            { text: d2, confirmed: 2, created: '2026-11-30T14:29:31Z' },
+            { text: c2, confirmed: 1, created: '2026-11-30T14:30:00Z' }]));
+        const TL = new Learning(ta);
+        const saved = JSON.parse(readFileSync(`./bots/${ta.name}/learned/lessons.json`, 'utf8'));
+        check(TL.lessons.length === 3 && TL.lessons[0].text === d2 && TL.lessons[0].confirmed === 3 && TL.lessons[1].text === c1 && TL.lessons[2].text === c2 && saved.length === 3,
+            `twin lessons saved earlier are folded into the more confirmed one, in the older one's place (${TL.lessons.map(l => l.text.slice(0, 30) + ' x' + l.confirmed).join(' | ')})`);
     }
     check(lessonApplies({ when: ['fillBox air'] }, ['fillBox'], '!fillBox("air", 1, 2, 3, 4, 5, 6)') && !lessonApplies({ when: ['fillBox air'] }, ['fillBox'], '!fillBox("farmland", 1, 2, 3, 4, 5, 6)')
         && lessonApplies({ when: ['placeHere plank'] }, ['placeHere'], '!placeHere("oak_planks")') && !lessonApplies({ when: ['fillBox air'] }, ['fillBox'], '!fillBox("stairs", 1, 2, 3, 4, 5, 6)'),
         'a narrowed lesson comes up only for commands with its words (air, not farmland or stairs)');
+    {
+        // The live hoe loop (14:33 to 14:35, 30 Nov): discards in between, the same craft failing the same way.
+        const t0 = Date.parse('2026-11-30T14:33:00Z');
+        const craft = 'Command: !craftRecipe("diamond_hoe", 1)\n';
+        const noRoom = 'Crafting diamond_hoe failed because my inventory has no room for the diamond_hoe. You have 0 diamond_hoe.\n- craft diamond_hoe: inventory still has 0 diamond_hoe.';
+        const runs = [];
+        const run = (ok, kind, output, s) => runs.push({ ok, kind, output, time: t0 + s * 1000 });
+        run(false, 'craftRecipe', craft + noRoom, 0);
+        run(false, 'discard', 'Command: !discard("salmon", 1)\nYour inventory is full (0 free slots).', 10);
+        run(false, 'craftRecipe', craft + noRoom + '\nINVENTORY CHANGES during this action: -1 salmon.', 20);
+        check(repeatedFailures(runs, t0 + 20000).n === 2 && repeatNote(runs, t0 + 20000) === '', 'a second identical failure is left alone (a retry can be fair)');
+        run(true, 'craftRecipe', 'Command: !craftRecipe("stick", 4)\nSuccessfully crafted stick, you now have 9 stick.', 30);
+        run(false, 'craftRecipe', craft + noRoom, 95);
+        const note = repeatNote(runs, t0 + 95000);
+        check(repeatedFailures(runs, t0 + 95000).n === 3 && note.includes('this exact command has now failed the same way 3 times in a row in 2 minutes'),
+            `the third, with other commands and other crafts in between, is said plainly (${JSON.stringify(note)})`);
+        run(false, 'craftRecipe', craft + 'Crafting diamond_hoe failed: no crafting table within 16 blocks.', 100);
+        check(repeatedFailures(runs, t0 + 100000).n === 1, 'a different failure starts a new count');
+        run(false, 'craftRecipe', craft + noRoom, 110);
+        run(true, 'craftRecipe', craft + 'Successfully crafted diamond_hoe, you now have 1 diamond_hoe.', 120);
+        check(repeatedFailures(runs, t0 + 120000).n === 0 && repeatNote(runs, t0 + 120000) === '', 'a success says nothing');
+        // The shaft by the lava (14:51-14:56): every !discard, whatever the item, came back.
+        const drops = [];
+        const drop = (item, n, s) => drops.push({ ok: !looksFailed(`${n} of the ${n} ${item} came back into your inventory.`), kind: 'discard',
+            output: `Command: !discard("${item}", ${n})\nDropped ${n} ${item} at (-650, 17, -800).\n${n} of the ${n} ${item} came back into your inventory.`, time: t0 + s * 1000 });
+        drop('granite', 10, 0); drop('iron_helmet', 1, 60); drop('wooden_pickaxe', 1, 90);
+        const dnote = repeatNote(drops, t0 + 90000);
+        check(drops.every(d => !d.ok) && dnote.includes('!discard has now failed the same way, with other settings, 3 times in a row in 2 minutes'),
+            `drops that all came back are failures, and the third with other items is said too (${JSON.stringify(dnote)})`);
+        drops.push({ ok: true, kind: 'discard', output: 'Command: !discard("dirt", 5)\nDropped 5 dirt at (-640, 64, -790).', time: t0 + 120000 });
+        drop('gravel', 7, 150);
+        check(repeatNote(drops, t0 + 150000) === '', 'a drop that worked in between starts the count again');
+        const old = [0, 60, 17 * 60].map(s => ({ ok: false, kind: 'craftRecipe', output: craft + noRoom, time: t0 + s * 1000 }));
+        check(repeatedFailures(old, t0 + 17 * 60000).n === 1, 'failures from over 15 minutes ago don\'t count');
+    }
     check(isDoneClaim('The eave is closed up now, all oak planks around y68, with the birch gone') && !isDoneClaim('Got 36 of the 63 floor spots placed.'),
         'a "closed up" message is a done claim; an honest partial count is not');
 

@@ -155,8 +155,41 @@ export class Prompter {
         return this._steady;
     }
 
+    // Notes about this moment, for the end of the chat prompt: that part is sent after the cached
+    // conversation, so they cost no cache. (Added to the conversation itself, a note on most replies
+    // would move the cache mark onto text the next reply doesn't have, and the conversation would be
+    // written again every time.)
+    turnNotes(messages, now = Date.now()) {
+        const notes = [];
+        // A player's message can be answered while his last command still runs. Seen live on 30 Nov:
+        // at 14:17:13 he said the !discard had worked before its result came back, and at 14:49:55 he
+        // sent the running !discard again in his answer to praise.
+        const acts = this.agent.actions;
+        const label = acts?.executing ? String(acts.currentActionLabel || '') : '';
+        if (label.startsWith('action:')) {
+            const cmd = acts.currentCommand?.label === label && acts.currentCommand.text ? acts.currentCommand.text : '!' + label.slice(7);
+            notes.push(`Your command ${cmd} is still running and its result is not back yet: don't say how it went, and don't send it again.`);
+        }
+        // After a command's result or a goal reminder he restated what he had just told the player:
+        // at 14:45:56 he asked "What's the harder goal?" twice in a row, and at 14:43:55-14:44:05
+        // four lines said he was back at the cottage with the set.
+        // Answering a player, his goal loop had often just said the same thing seconds before.
+        const last = messages?.[messages.length - 1];
+        const said = (this.agent.recent_said || []).filter(x => now - x.time < 90 * 1000);
+        if (last && said.length) {
+            const lines = said.map(x => `"${x.text.length > 200 ? x.text.slice(0, 200) + '...' : x.text}" (${Math.max(1, Math.round((now - x.time) / 1000))} s ago)`);
+            notes.push(`The player has already seen your last chat ${said.length === 1 ? 'line' : 'lines'}: ${lines.join(', ')}. ` +
+                (last.role === 'system'
+                    ? "Write chat text only if you have something new to tell them; otherwise give just your next command, or reply with just a tab."
+                    : "Answer them without saying that again, unless they ask for it."));
+        }
+        return notes.length ? '\n' + notes.join('\n') : '';
+    }
+
     async replaceStrings(prompt, messages, examples=null, to_summarize=[], last_goals=null) {
         prompt = prompt.replaceAll('$NAME', this.agent.name);
+        if (prompt.includes('$TURN_NOTES'))
+            prompt = prompt.replaceAll('$TURN_NOTES', this.turnNotes(messages));
         if (prompt.includes('$STEADY_EXAMPLES') || prompt.includes('$STEADY_LESSONS')) {
             const steady = await this.steadyPicks(messages, examples);
             prompt = prompt.replaceAll('$STEADY_EXAMPLES', steady.examples).replaceAll('$STEADY_LESSONS', steady.lessons);
@@ -253,13 +286,6 @@ export class Prompter {
     async promptConvo(messages) {
         this.most_recent_msg_time = Date.now();
         let current_msg_time = this.most_recent_msg_time;
-        // Two turns can overlap: a player's message is answered while his last command is still
-        // running, and the history ends on that command with no result yet. Seen live at 14:17:13
-        // on 30 Nov: he told the player the !discard had worked before its result came back. Say
-        // what is true there, instead of leaving it to the model (or a bare "Continue.") to guess.
-        const acts = this.agent.actions;
-        if (messages?.length && messages[messages.length - 1].role === 'assistant' && acts?.executing)
-            messages = [...messages, { role: 'system', content: `Your command is still running (${acts.currentActionLabel || 'an action'}); its result is not back yet, so don't say how it went.` }];
 
         for (let i = 0; i < 3; i++) { // try 3 times to avoid hallucinations
             await this.checkCooldown();

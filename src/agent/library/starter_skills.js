@@ -19,8 +19,12 @@ await bot.equip(item, 'hand');
 const startY = Math.floor(bot.entity.position.y + 0.01);
 for (let i = 0; i < height + 2 && Math.floor(bot.entity.position.y + 0.01) < startY + height; i++) {
     const base = Math.floor(bot.entity.position.y + 0.01);
-    const ref = bot.blockAt(new Vec3(Math.floor(bot.entity.position.x), base - 1, Math.floor(bot.entity.position.z)));
+    const fx = Math.floor(bot.entity.position.x), fz = Math.floor(bot.entity.position.z);
+    const ref = bot.blockAt(new Vec3(fx, base - 1, fz));
     if (!ref || ref.boundingBox !== 'block') { log(bot, 'pillarUp: nothing solid under me at y' + (base - 1)); break; }
+    // Rising one block needs the block over the head free: the head goes there.
+    const over = bot.blockAt(new Vec3(fx, base + 2, fz));
+    if (over && over.boundingBox === 'block') { log(bot, 'pillarUp: (' + fx + ',' + (base + 2) + ',' + fz + ') above your head is ' + over.name + ', so there is no room to rise.'); break; }
     await bot.lookAt(ref.position.offset(0.5, 1, 0.5), true);
     bot.setControlState('jump', true);
     for (let k = 0; k < 20 && bot.entity.position.y < base + 1.0; k++) await skills.wait(bot, 30);

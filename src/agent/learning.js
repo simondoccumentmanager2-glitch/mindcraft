@@ -27,10 +27,11 @@ const MAX_SHOWN = 5;                  // lessons shown at one hold: every due le
 const NAME_RE = /^[a-zA-Z][a-zA-Z0-9]{1,39}$/;
 const PARAM_RE = /^[a-zA-Z][a-zA-Z0-9_]{0,29}$/;
 
-// Rough check of an action's output for signs it did not work. Used only to decide whether a
-// lesson is backed by a failure and a later success, so a few false alarms do little harm.
+// Rough check of an action's output for signs it did not work. Used to decide whether a lesson is
+// backed by a failure and a later success, and to notice the same failure coming back (repeatNote),
+// so a few false alarms do little harm. Dropped items that came back were not dropped.
 export function looksFailed(output) {
-    return /\b(fail(ed|s|ure)?|error|exception|timed? ?out|refused|cannot|can't|couldn't|could not|did not|unable|not enough|missing|no path)\b/i.test(String(output || ''))
+    return /\b(fail(ed|s|ure)?|error|exception|timed? ?out|refused|cannot|can't|couldn't|could not|did not|unable|not enough|missing|no path|came back into your inventory)\b/i.test(String(output || ''))
         && !/\bfail(ed|ures?)?:? (none|0)\b/i.test(String(output || ''));
 }
 
@@ -108,6 +109,64 @@ export function isDoneClaim(message) {
     return /\b(done|finished|complete|completed|built|all set|in place|ready|it's up|tilled|planted|placed|closed|sealed|filled|cleared|removed|fixed)\b/.test(m);
 }
 
+// What a failed command's output says went wrong, for telling one failure from another: without
+// the lines about what changed during it, with the command's own settings (item and block names)
+// masked, and with numbers left out (positions, counts). So "10 of the 10 granite came back" and
+// "7 of the 7 gravel came back" are the same failure of !discard.
+function failureGist(output, command = '') {
+    let t = String(output || '').split('\n')
+        .filter(l => !/^\s*(INVENTORY CHANGES|WORLD CHANGES|BLOCK CHANGES)\b/i.test(l))
+        .join(' ');
+    const args = [...String(command).matchAll(/"([^"]{2,60})"/g)].map(m => m[1]).sort((a, b) => b.length - a.length);
+    for (const a of args) t = t.split(a).join('<arg>');
+    return t.replace(/-?\d+(\.\d+)?/g, '#').replace(/\s+/g, ' ').trim().slice(0, 400);
+}
+
+// How many times in a row the newest run's command has now failed the same way, counting back over
+// the runs of the last 15 minutes (as Coder.noteRun keeps them: {ok, kind, output: "Command: ...\n
+// result", time}). Counted two ways, and the longer run wins: the exact same command (other
+// commands, and this one with other settings, in between don't end it), and this command with any
+// settings (other commands in between don't end it). A success or a different failure ends a run.
+// n is 0 when the newest run worked; same says whether the run is of the exact same command.
+export function repeatedFailures(runs, now = Date.now()) {
+    const none = { n: 0, since: now, same: true };
+    const last = runs?.[runs.length - 1];
+    if (!last || last.ok) return none;
+    const split = (r) => { const t = String(r.output || ''); const i = t.indexOf('\n'); return i < 0 ? [t, ''] : [t.slice(0, i), t.slice(i + 1)]; };
+    const [cmd, body] = split(last);
+    if (!cmd.startsWith('Command: ')) return none;
+    const gist = failureGist(body, cmd);
+    const count = (exact) => {
+        let n = 0, since = last.time;
+        for (let i = runs.length - 1; i >= 0; i--) {
+            const r = runs[i];
+            if (now - r.time > 15 * 60 * 1000) break;
+            if (r.kind !== last.kind) continue;
+            const [c, b] = split(r);
+            if (exact && c !== cmd) continue;
+            if (r.ok || failureGist(b, c) !== gist) break;
+            n++; since = r.time;
+        }
+        return { n, since };
+    };
+    const exact = count(true), any = count(false);
+    return exact.n >= any.n ? { ...exact, same: true } : { ...any, same: false };
+}
+
+// Said after a command's result from the third failure of the same kind in a row on. Live on 30 Nov
+// he ran !craftRecipe("diamond_hoe", 1) 13 times in 4 minutes, each failing with "no room", and at
+// 14:51-14:56 ran !discard 14 times in a shaft where everything he dropped came back; each time he
+// expected it to work now, and nothing told him he was going round in a circle.
+export function repeatNote(runs, now = Date.now()) {
+    const { n, since, same } = repeatedFailures(runs, now);
+    if (n < 3) return '';
+    const mins = Math.max(1, Math.round((now - since) / 60000));
+    const name = (String(runs[runs.length - 1].output).match(/^Command: (![A-Za-z]+)/) || [])[1] || 'this command';
+    const what = same ? 'this exact command has now failed the same way' : `${name} has now failed the same way, with other settings,`;
+    return `\nREPEATED FAILURE: ${what} ${n} times in a row in ${mins} minute${mins === 1 ? '' : 's'}. ` +
+        'It will keep failing until something changes, so find out from the results why it fails before you try it again.';
+}
+
 // Whether two lessons say the same thing in other words. Seen live: "To free inventory slots,
 // discard whole stacks of your most plentiful junk item. Dropping part of a stack leaves the slot
 // occupied..." (14:26) and "...discard an item's entire stack or full count. Dropping only part of
@@ -136,6 +195,7 @@ export class Learning {
         mkdirSync(this.dir, { recursive: true });
         this.skills = this._load(this.skills_fp, {});
         this.lessons = this._load(this.lessons_fp, []);
+        this._mergeTwinLessons();
         this.protected_fp = `${this.dir}/protected.json`;
         this.protected = this._load(this.protected_fp, []);
         setProtectedAreas(this.protected);
@@ -197,6 +257,28 @@ export class Learning {
 
     _saveSkills() { this._write(this.skills_fp, this.skills); }
     _saveLessons() { this._write(this.lessons_fp, this.lessons); }
+
+    // Lessons saved before twins were recognized (isTwinLesson) can say the same thing two or three
+    // times; live on 30 Nov three "drop a whole stack" lessons each steered him back to discarding.
+    // They are folded together at start: the most confirmed one stays (the older one on a tie), in
+    // the older one's place, and the confirmations add up.
+    _mergeTwinLessons() {
+        if (!Array.isArray(this.lessons)) { this.lessons = []; return; }
+        let merged = 0;
+        for (let i = 0; i < this.lessons.length; i++) {
+            for (let j = this.lessons.length - 1; j > i; j--) {
+                const a = this.lessons[i], b = this.lessons[j];
+                if (!a?.text || !b?.text || !isTwinLesson(a.text, b.text)) continue;
+                const keep = (b.confirmed || 1) > (a.confirmed || 1) ? b : a;
+                keep.confirmed = (a.confirmed || 1) + (b.confirmed || 1);
+                this.lessons[i] = keep;
+                this.lessons.splice(j, 1);
+                merged++;
+                console.log(`[learning] merged twin lessons: kept "${keep.text}", dropped "${(keep === a ? b : a).text}"`);
+            }
+        }
+        if (merged) this._saveLessons();
+    }
 
     _deletedStarter(name) {
         return (this.skills._deleted_starters || []).includes(name);

@@ -26,7 +26,9 @@ export class History {
         // Number of messages to remove from current history and save into memory. Ten always stay.
         // Each save changes the start of the conversation and the memory, so the next request can't
         // read the conversation from the cache (claude.js); a bigger chunk means fewer such misses.
-        // Live on 30 Nov it was 5 of 15, which saved memory every 10-20 seconds in busy play.
+        // Live on 30 Nov it was 5 of 15, which saved memory every 10-20 seconds in busy play; at 10 of
+        // 20 it was every 20-60 seconds, about 1 reply in 4, each re-reading 2,700-3,400 tokens at
+        // write price. At 20 of 30 that halves, and the 10 extra turns are read from the cache.
         this.summary_chunk_size = Math.max(5, this.max_messages - 10);
         // chunking reduces expensive calls to promptMemSaving and appendFullHistory
         // and improves the quality of the memory summary
@@ -36,24 +38,27 @@ export class History {
         return JSON.parse(JSON.stringify(this.turns));
     }
 
-    async summarizeMemories(turns) {
+    // The new memory text for these turns, or null to keep the memory the bot has.
+    async newMemory(turns) {
         console.log("Storing memories...");
         const summary = await this.agent.prompter.promptMemSaving(turns);
         if (!summary || !summary.trim()) {
             // The AI could not answer (an API error, or a spend limit was reached): keep the
             // memory the bot has instead of replacing it with nothing.
             console.warn('Memory summary came back empty; keeping the previous memory.');
-            return;
+            return null;
         }
-        this.memory = summary;
-
         // 500 overflowed several times a minute once the base had a few places in it, and cutting
         // the end drops the newest facts. 1200 costs about 175 more tokens a request.
-        if (this.memory.length > MEMORY_CHARS) {
-            this.memory = this.memory.slice(0, MEMORY_CHARS);
-            this.memory += `...(Memory truncated to ${MEMORY_CHARS} chars. Compress it more next time)`;
-        }
+        if (summary.length > MEMORY_CHARS)
+            return summary.slice(0, MEMORY_CHARS) + `...(Memory truncated to ${MEMORY_CHARS} chars. Compress it more next time)`;
+        return summary;
+    }
 
+    async summarizeMemories(turns) {
+        const memory = await this.newMemory(turns);
+        if (memory === null) return;
+        this.memory = memory;
         console.log("Memory updated to: ", this.memory);
     }
 
@@ -84,12 +89,29 @@ export class History {
         }
         this.turns.push({role, content});
 
-        if (this.turns.length >= this.max_messages) {
-            let chunk = this.turns.splice(0, this.summary_chunk_size);
-            while (this.turns.length > 0 && this.turns[0].role === 'assistant')
-                chunk.push(this.turns.shift()); // remove until turns starts with system/user message
-
-            await this.summarizeMemories(chunk);
+        if (this.turns.length >= this.max_messages && !this.saving) {
+            // The turns being summarized stay in the conversation until their summary is back, then
+            // leave it in the same step as the memory changes. Both change the start of the chat
+            // prompt, and adds are mostly not awaited: apart, a reply asked for while the summary
+            // was being written re-read the conversation once for each (live on 30 Nov, 14:42:28
+            // and 14:42:31).
+            let n = Math.min(this.summary_chunk_size, this.turns.length);
+            while (n < this.turns.length && this.turns[n].role === 'assistant')
+                n++; // what stays starts with a system/user message
+            const chunk = this.turns.slice(0, n);
+            this.saving = true;
+            let memory = null;
+            try {
+                memory = await this.newMemory(chunk);
+            } finally {
+                this.saving = false;
+            }
+            if (this.turns[0] !== chunk[0]) return; // the history was cleared meanwhile
+            this.turns.splice(0, n);
+            if (memory !== null) {
+                this.memory = memory;
+                console.log("Memory updated to: ", this.memory);
+            }
             await this.appendFullHistory(chunk);
         }
     }
