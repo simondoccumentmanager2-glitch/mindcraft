@@ -350,6 +350,16 @@ Reply with only a JSON object, no other text:
 Param types are number, string or boolean. Use at most 10 params.`;
         const user = (name ? `Skill name: ${name}\nWhat it does: ${description}\n` : `Existing skill names (do not reuse): ${this.skillNames().join(', ') || 'none'}\n`)
             + `Task it was written for: ${last.task}\nCode that worked:\n${last.code}`;
+        this.saving_tasks = [...(this.saving_tasks || []), last.task || ''];
+        try {
+            return await this._generalize(last, name, description, system, user);
+        } finally {
+            const i = this.saving_tasks.indexOf(last.task || '');
+            if (i !== -1) this.saving_tasks.splice(i, 1);
+        }
+    }
+
+    async _generalize(last, name, description, system, user) {
         let error = null;
         for (let attempt = 0; attempt < 2; attempt++) {
             const turns = [{ role: 'user', content: error ? `${user}\n\nYour last answer had a problem: ${error}\nFix it.` : user }];
@@ -393,8 +403,27 @@ Param types are number, string or boolean. Use at most 10 params.`;
         if (this.success_history.length > 20) this.success_history.shift();
         if (twin) {
             twin.saved = true;
+            const covered = this.coveringSkill(last.task);
+            if (covered) {
+                last.saved = true;
+                console.log(`[learning] not auto-saving: ${covered} already does this kind of job`);
+                return;
+            }
             this.autoSave(last, 'the same kind of job worked twice');
         }
+    }
+
+    // The saved (or being saved) skill that was made for the same kind of job, if any. Seen live:
+    // huntWheatSeeds was saved by hand and 7 s later huntGrassForSeeds was auto-saved for the
+    // same job, so the skill list filled up with twins.
+    coveringSkill(task) {
+        if (!task) return null;
+        for (const name of this.skillNames()) {
+            const sk = this.skills[name];
+            if (wordOverlapScore(sk.task || '', task) >= 0.3 || wordOverlapScore(sk.description || '', task) >= 0.3) return name;
+        }
+        const pending = (this.saving_tasks || []).find(t => wordOverlapScore(t, task) >= 0.3);
+        return pending ? '(a skill being saved now)' : null;
     }
 
     // A failure followed by a success at the same kind of thing: ask the chat model, once, what
@@ -407,10 +436,14 @@ Param types are number, string or boolean. Use at most 10 params.`;
         this.lesson_times.push(now);
         const system = `You help a Minecraft bot learn from its own mistakes. It tried something, it failed, then a later try worked.
 Write ONE general lesson (under 180 characters) about what made the difference, useful next time in a different place.
-No coordinates, no names of players, no story. If the difference was just luck or nothing general can be learned, reply exactly NONE.`;
+Compare the two commands first: if only their settings differ (a height, a position, a count, a block), the lesson is
+about how to choose that setting, said generally (for example: give the y of the ground block, not the air above it).
+Only name a cause the two tries show. No coordinates, no names of players, no story.
+If the difference was just luck or nothing general can be learned, reply exactly NONE.`;
         const clip = (t) => String(t || '').slice(0, 1500);
         const user = `Kind of action: ${kind}\n\nFAILED TRY:\n${clip(failed)}\n\nTRY THAT WORKED:\n${clip(worked)}`;
-        this.agent.prompter.chat_model.sendRequest([{ role: 'user', content: user }], system).then(res => {
+        // The code model: lessons are rare and a wrong one misleads him for days, so this is worth the stronger model.
+        this.agent.prompter.code_model.sendRequest([{ role: 'user', content: user }], system).then(res => {
             const text = String(res || '').replace(/<\/?think>[\s\S]*?(<\/think>)?/g, '').trim().split('\n')[0].trim();
             if (!text || /^none\b/i.test(text) || text.length < 12) { console.log('[learning] no lesson from', kind); return; }
             const err = this.addLesson(text);

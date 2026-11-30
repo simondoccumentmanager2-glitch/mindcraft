@@ -60,7 +60,7 @@ function runAsAction (actionFn, resume = false, timeout = -1) {
             return;
         // Feeds the lesson check in !saveLesson: did this command fail or work?
         if (actionLabel !== 'runSkill')
-            agent.coder?.noteRun(!looksFailed(code_return.message), actionLabel, code_return.message);
+            agent.coder?.noteRun(!looksFailed(code_return.message), actionLabel, `Command: ${command}\n${code_return.message}`);
         return code_return.message;
     }
 
@@ -593,10 +593,11 @@ export const actionsList = [
             }
             try {
                 await learning.callable()[skill_name](agent.bot, args);
-                agent.coder.noteRun(!looksFailed(agent.bot.output), 'skill ' + skill_name, agent.bot.output);
+                const ran = `Command: !runSkill(${JSON.stringify(skill_name)}, ${JSON.stringify(settings_text || '')})\n`;
+                agent.coder.noteRun(!looksFailed(agent.bot.output), 'skill ' + skill_name, ran + agent.bot.output);
                 agent.coder.last_action = { type: 'skill', name: skill_name, time: Date.now() };
             } catch (e) {
-                agent.coder.noteRun(false, 'skill ' + skill_name, agent.bot.output + '\n' + e);
+                agent.coder.noteRun(false, 'skill ' + skill_name, `Command: !runSkill(${JSON.stringify(skill_name)}, ${JSON.stringify(settings_text || '')})\n` + agent.bot.output + '\n' + e);
                 throw e;
             }
         })
