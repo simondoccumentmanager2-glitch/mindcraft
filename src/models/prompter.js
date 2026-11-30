@@ -360,7 +360,8 @@ export class Prompter {
         }
         this.awaiting_coding = true;
         await this.checkCooldown();
-        let prompt = this.profile.coding;
+        // The code model decides whether the cache splits stay (replaceStrings asks the chat model).
+        let prompt = this.profile.coding.replaceAll('$CACHE_SPLIT', this.code_model?.supportsCacheSplit ? CACHE_SPLIT : '');
         prompt = await this.replaceStrings(prompt, messages, this.coding_examples);
 
         let resp = await this.code_model.sendRequest(messages, prompt);

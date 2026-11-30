@@ -200,7 +200,8 @@ try {
     }
 
     // 10. Three parts: the conversation is cached too, and what changes every turn goes after it.
-    const three = `static intro and docs${CACHE_SPLIT}goal, memory, skills${CACHE_SPLIT}lessons now, stats, inventory`;
+    const intro = 'static intro and docs ' + 'about commands and the world. '.repeat(45); // long enough to be cached on its own
+    const three = `${intro}${CACHE_SPLIT}goal, memory, skills${CACHE_SPLIT}lessons now, stats, inventory`;
     const strip = (msgs) => JSON.parse(JSON.stringify(msgs, (k, v) => k === 'cache_control' ? undefined : v));
     const marks = (body) => JSON.stringify(body).split('"cache_control"').length - 1;
     const convo = [
@@ -247,6 +248,36 @@ try {
     const b4 = calls[0], t4 = b4.messages[b4.messages.length - 2];
     results.push([t4.role === 'user' && t4.content[0].text === 'SYSTEM: Continue.' && t4.content[0].cache_control,
         'history ending on an assistant turn: a "Continue." user turn is added and marked']);
+
+    // A long conversation also gets an anchor mark at a fixed block (the last multiple of 16), so a
+    // request many turns later, such as the next code job after a minute of chat, still finds the
+    // cache of this one: the API looks back at most 20 blocks from each mark.
+    const talk = (n, end = []) => [...Array.from({ length: n }, (_, i) => i % 2
+        ? { role: 'assistant', content: `reply ${i}` } : { role: i % 4 ? 'system' : 'user', content: i % 4 ? `result ${i}` : `simon: line ${i}` }), ...end];
+    const flat = (b) => b.messages.filter(m => m.role !== 'system').flatMap(m => m.content);
+    const markedAt = (b) => flat(b).map((x, i) => (x.cache_control ? i : -1)).filter(i => i >= 0);
+    const codeEnd = [{ role: 'system', content: 'Code generation started. Write code in codeblock in your response.' }];
+    calls.length = 0;
+    for (const n of [31, 41, 57]) await c.sendRequest(talk(n, codeEnd), three);
+    const [k1, k2, k3] = calls;
+    results.push([markedAt(k1).join() === '16,31' && markedAt(k2).join() === '32,41' && markedAt(k3).join() === '48,57' && [k1, k2, k3].every(b => marks(b) === 4),
+        `chat prompt: its two system marks, the newest turn and one anchor make the API's 4 (marked ${markedAt(k1)} / ${markedAt(k2)} / ${markedAt(k3)})`]);
+    results.push([JSON.stringify(strip(flat(k2).slice(0, 17))) === JSON.stringify(strip(flat(k1).slice(0, 17)))
+        && JSON.stringify(strip(flat(k3).slice(0, 33))) === JSON.stringify(strip(flat(k2).slice(0, 33))),
+        'each anchor ends a prefix the next request sends exactly as before, block for block, 16 blocks back from its own anchor']);
+    // The code prompt's start is too short to be cached alone: no mark there, a second anchor instead.
+    const codeThree = `You are an intelligent mineflayer bot that writes code.${CACHE_SPLIT}goal and memory ${'m'.repeat(1300)}${CACHE_SPLIT}docs, examples, stats`;
+    calls.length = 0;
+    for (const n of [31, 57]) await c.sendRequest(talk(n, codeEnd), codeThree);
+    const [q1, q2] = calls;
+    results.push([!q1.system[0].cache_control && q1.system[1].cache_control && markedAt(q1).join() === '16,31' && marks(q1) === 3,
+        `code prompt, 31 turns: no mark on its short start; an anchor at 16 and the newest turn (${markedAt(q1)}, ${marks(q1)} marks)`]);
+    results.push([markedAt(q2).join() === '32,48,57' && marks(q2) === 4,
+        `code prompt, 26 turns later: anchors at 32 and 48, and 32 reaches back to the earlier job's anchor at 16 (${markedAt(q2)})`]);
+    // Turns sent without parts (2-part or 1-part prompts) are laid out as before: no anchors.
+    calls.length = 0;
+    await c.sendRequest(talk(41), `start${CACHE_SPLIT}rest`);
+    results.push([marks(calls[0]) === 1, `a prompt with one split: one mark, as before (found ${marks(calls[0])})`]);
 
     // 11. A model that refuses system messages: the same request goes again with the end inside the
     // last turn, after the cache mark; the upgrade stays on and later requests skip the refused form.
@@ -345,6 +376,22 @@ try {
     const filled = await realP.replaceStrings('A$CACHE_SPLITB$TURN_NOTES', [{ role: 'user', content: 'x' }]);
     results.push([filled.endsWith("B\nYour command !discard is still running and its result is not back yet: don't say how it went, and don't send it again.") && !filled.includes('$TURN_NOTES'),
         `$TURN_NOTES is filled in the prompt's last part (${JSON.stringify(filled.slice(-60))})`]);
+    // The code prompt has the same three parts: the code job's docs, examples, stats and inventory
+    // go after the conversation, so the conversation is read from the cache by every code request.
+    const { readFileSync } = await import('fs');
+    const companion = JSON.parse(readFileSync('./profiles/companion.json', 'utf8'));
+    const defaults = JSON.parse(readFileSync('./profiles/defaults/_default.json', 'utf8'));
+    const codeSent = [];
+    const coder = (cacheSplit) => ({ profile: { coding: companion.coding }, coding_examples: null, awaiting_coding: false,
+        checkCooldown: async () => {}, replaceStrings: async (p) => p, _saveLog: async () => {},
+        code_model: { supportsCacheSplit: cacheSplit, sendRequest: async (m, p) => { codeSent.push(p); return '```await skills.wait(bot, 1);```'; } } });
+    await Prompter.prototype.promptCoding.call(coder(true), [{ role: 'user', content: 'simon: build' }]);
+    await Prompter.prototype.promptCoding.call(coder(undefined), [{ role: 'user', content: 'simon: build' }]);
+    const [cp0, cp1, cp2] = codeSent[0].split(CACHE_SPLIT);
+    results.push([codeSent[0].split(CACHE_SPLIT).length === 3 && cp0.startsWith(defaults.coding.split('\n$SELF_PROMPT')[0].trim()) && !/\$[A-Z]/.test(cp0.replace('$NAME', ''))
+        && cp1.includes('$SELF_PROMPT') && cp1.includes('$MEMORY') && ['$CODE_DOCS', '$EXAMPLES', '$STATS', '$INVENTORY'].every(k => cp2.includes(k) && !cp0.includes(k) && !cp1.includes(k)),
+        'code prompt: the default instructions word for word, then goal and memory, and after the conversation the docs, examples, stats and inventory']);
+    results.push([!codeSent[1].includes(CACHE_SPLIT) && !codeSent[1].includes('$CACHE_SPLIT'), 'a code model without cache splits gets the code prompt without them']);
 } finally {
     console.warn = quiet; console.log = log;
 }
