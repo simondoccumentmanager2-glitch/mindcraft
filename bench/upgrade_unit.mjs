@@ -547,15 +547,19 @@ for (const [ok, msg] of results) check(ok, msg);
     }
 }
 
-// A new memory over the limit is shortened by the AI, not cut: the summary adds the newest facts
+// A new memory far over the limit is shortened by the AI, not cut: the summary adds the newest facts
 // at the end. Live on 30 Nov every save from 15:09 to 15:42 was cut, and the enchanting table he
-// built at 15:21 went from memory at 15:29.
+// built at 15:21 went from memory at 15:29. A memory a little over the limit is kept, and the next
+// save is told how long it is: from 17:59 to 18:07 every save (1421-1658 characters) took a second
+// call that cut only 1-4%, as its prompt said to keep every fact.
 {
-    const { History } = await import('../src/agent/history.js');
+    const { History, MEMORY_CHARS, memoryRoomText } = await import('../src/agent/history.js');
     const { Prompter, SHORTENING_MEMORY } = await import('../src/models/prompter.js');
     const { rmSync } = await import('fs');
     const name = '_unit_fit_' + Math.random().toString(36).slice(2, 7);
     const live = "Yosi memory: Base farm x-646..-638,z-781..-773 wheat; water(-642,63,-777). Furnace(-577,64,-747). Cottage x-578..-570,z-748..-742, bed(-575,64,-746). Chests(-571,64,-747). Dock(-575,62,-739). Crafting(-572,66,-739). Eave y68 x-579..-569 z-749..-741 oak_planks; never clear. Clear interiors only, keep furniture. Scan ≤600 blocks; scan before fillBox; confirm coords; verify position before claiming arrival. goToCoordinates range>0 may stop short; use range 0 for exact spots. Lesson: pass exact needed block to placeHere. Backcraft_=friend, teases, praised farm/roof/diamond gear, wants fabulous cottage, wants diamond gear enchanted best possible. Peaceful server. Backcraft_ shouts when upset; come when called; stop immediately when told; obey \"go back up\" fast; never return toward cottage when told to stay away. Hand over items only when told; keep diamonds/book/gear for enchanting. Backcraft_ must be adjacent to pick up dropped stacks; give fails within ~5 blocks. Diamond run: stay 100+ blocks from base, no digging near base. Backcraft_ upset over mining; stop mining when asked. \"pause\"=hold still until \"go\". Field furnace (-648,19,-799). Lava pool near (-650,-53,-808) now obsidian. Enchanting table built at midpoint (-609,64,-762), halfway farm-cottage.";
+    // Like the saves at 17:59-18:07: over 1400, under 1600, the newest fact at the end.
+    const long = live.replace(' Enchanting table built', ' Backcraft_ wants a moat round the cottage, 3 wide, water from the farm pond. Iron farm planned east of the dock, near (-560,64,-739). Sheep pen north of the farm. Enchanting table built');
     const short = 'Base farm x-646..-638,z-781..-773. Cottage x-578..-570,z-748..-742. Backcraft_=friend, wants diamond gear enchanted. Enchanting table (-609,64,-762).';
     let asked = [], answer = short;
     const agent = { name, prompter: { promptMemShortening: async (memory, limit) => { asked.push([memory, limit]); if (answer instanceof Error) throw answer; return answer; } } };
@@ -563,30 +567,59 @@ for (const [ok, msg] of results) check(ok, msg);
     const check = (c, m) => { log((c ? "ok   " : "BAD  ") + m); if (!c) bad++; };
     try {
         const h = new History(agent);
-        check(live.length > 1200 && live.length <= 1600, `the live summary is over the limit (${live.length} characters)`);
+        check(MEMORY_CHARS === 1200 && live.length > 1200 && live.length <= 1400 && long.length > 1400 && long.length <= 1600,
+            `the live summary is a little over the limit (${live.length} characters), the longer one far over (${long.length})`);
         check(await h.fitMemory('short memory') === 'short memory' && asked.length === 0, 'a memory within the limit is kept as it is, with no extra call');
-        let m = await h.fitMemory(live);
-        check(m === short && asked.length === 1 && asked[0][0] === live && asked[0][1] === 1200, 'over the limit, the AI is asked for a shorter version, and that is the new memory');
+        check(await h.fitMemory(live) === live && asked.length === 0, 'a memory a little over the limit is kept too, with no extra call: the next save is told it is over');
+        let m = await h.fitMemory(long);
+        check(m === short && asked.length === 1 && asked[0][0] === long && asked[0][1] === 1200, 'far over the limit, the AI is asked for a version under the limit, and that is the new memory');
         answer = '';
-        m = await h.fitMemory(live);
-        check(m === live && m.includes('Enchanting table built at midpoint (-609,64,-762)'), 'with no answer, a memory under 1600 characters is kept whole: its newest fact stays');
-        answer = live + ' And more.';
-        check(await h.fitMemory(live) === live, 'a "shorter" version that is longer is not used');
+        m = await h.fitMemory(long);
+        check(m === long && m.includes('Enchanting table built at midpoint (-609,64,-762)'), 'with no answer, a memory under 1600 characters is kept whole: its newest fact stays');
+        answer = long + ' And more.';
+        check(await h.fitMemory(long) === long, 'a "shorter" version that is longer is not used');
         answer = new Error('overloaded');
-        check(await h.fitMemory(live) === live, 'a failed call keeps the memory as it is');
+        check(await h.fitMemory(long) === long, 'a failed call keeps the memory as it is');
         const huge = live + ' ' + live;
         answer = huge.slice(0, 1700) + '.';
         m = await h.fitMemory(huge);
-        check(m.length < 1700 && m.includes('its end was cut') && /\.\s\(Memory over 1200/.test(m), `still far over after shortening, it is cut at the end of a sentence (${m.length} characters)`);
-        // The prompt the cheap model gets: the memory as it is (no $-pattern damage), its size and the limit.
+        check(m.length < 1700 && /\.\s\(Memory over 1600 characters, so its end was cut\.\)$/.test(m), `still far over after shortening, it is cut at the end of a sentence (${m.length} characters)`);
+
+        // What the save prompt says about the room left, from the old memory's real length.
+        check(memoryRoomText('') === '' && memoryRoomText(null) === '', 'no old memory: nothing is said');
+        check(memoryRoomText('x'.repeat(900)) === 'Your old memory below is 900 characters, so about 300 are left for new facts.', `room left: ${memoryRoomText('x'.repeat(900))}`);
+        check(memoryRoomText('x'.repeat(1150)).includes('1150 characters, near the limit: to add new facts, merge facts and drop the ones that matter least'), 'near the limit: make room');
+        const r1440 = memoryRoomText('x'.repeat(1440));
+        check(r1440.includes('1440 characters, 240 over the limit') && r1440.includes('at least 240 characters (17%) shorter than the old one, with the new facts in it'), `over the limit: ${r1440}`);
+
+        // The save prompt as the profile has it: the limit, the room and the memory filled in, and
+        // text from players or the AI kept as it is ($MEMORY starts $MEMORY_ROOM and $MEMORY_LIMIT).
+        const { readFileSync } = await import('fs');
+        const companion = JSON.parse(readFileSync('./profiles/companion.json', 'utf8'));
+        const sp = Object.create(Prompter.prototype);
+        const memory = long + " Price: $5 and $& and $' stay.";
+        Object.assign(sp, { agent: { name: 'Yosi', history: { memory } } });
+        const turns = [{ role: 'user', content: "Backcraft_: build it with $' and $& please" }];
+        const filled = await sp.replaceStrings(companion.saving_memory, null, null, turns);
+        check(companion.saving_memory.includes('limited to $MEMORY_LIMIT characters') && companion.saving_memory.includes('$MEMORY_ROOM')
+            && filled.includes("You're limited to 1200 characters") && filled.includes(`Your old memory below is ${memory.length} characters, ${memory.length - 1200} over the limit`)
+            && filled.includes(`Old Memory: '${memory}'`) && filled.includes("build it with $' and $& please") && !filled.includes('$MEMORY'),
+            'the save prompt gets the limit, the room left and the memory and turns exactly as they are');
+
+        // The prompt for a memory far over: the memory as it is (no $-pattern damage), its size, the
+        // limit, a target under it, and how much to cut; it may drop what matters least.
         let sent = null;
         const p = Object.create(Prompter.prototype);
         Object.assign(p, { agent: { name: 'Yosi' }, profile: {}, cooldown: 0, last_prompt_time: 0,
             chat_model: { sendRequest: async (turns, prompt) => { sent = { turns, prompt }; return 'shorter'; } }, _saveLog: async () => {} });
-        const odd = live + " Price: $5 and $& and $' stay.";
+        const odd = long + " Price: $5 and $& and $' stay.";
+        const cut = odd.length - 1080;
         check(await p.promptMemShortening(odd, 1200) === 'shorter' && sent.turns.length === 0, 'it is a utility prompt, sent with no turns');
         check(sent.prompt.includes(odd) && sent.prompt.includes(`is ${odd.length} characters, over its limit of 1200`) && sent.prompt.includes('under 1080 characters')
-            && sent.prompt.startsWith('You are a minecraft bot named Yosi.') && SHORTENING_MEMORY.includes('newest facts'), 'the prompt has the memory exactly as it was, its size, the limit and a target under it');
+            && sent.prompt.includes(`at least ${cut} characters (${Math.ceil(cut / odd.length * 100)}%) shorter`)
+            && sent.prompt.startsWith('You are a minecraft bot named Yosi.') && SHORTENING_MEMORY.includes('newest facts')
+            && SHORTENING_MEMORY.includes('the facts that matter least') && !/keep every fact/i.test(SHORTENING_MEMORY) && !/\$[A-Z_]{3,}/.test(sent.prompt.replace(odd, '')),
+            `the prompt has the memory exactly as it was, its size, the limit, a target under it and the cut (${sent.prompt.slice(0, 160)}...)`);
     } finally {
         console.log = log; console.warn = warn;
         rmSync(`./bots/${name}`, { recursive: true, force: true });

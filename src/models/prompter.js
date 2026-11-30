@@ -11,6 +11,7 @@ import { fileURLToPath } from 'url';
 import { selectAPI, createModel } from './_model_map.js';
 import { CACHE_SPLIT } from './cache_split.js';
 import { isNoReply } from '../agent/chat_safety.js';
+import { MEMORY_CHARS, memoryRoomText } from '../agent/history.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -20,12 +21,15 @@ export const SETTLE_MS = 1200;
 // How long a reply dropped for a newer message is shown to him in the next replies (see turnNotes).
 export const DROPPED_REPLY_MS = 2 * 60 * 1000;
 
-// For a new memory over its limit (promptMemShortening); a profile's "shortening_memory" replaces it.
-// The summary adds the newest facts at the end, which a cut used to drop.
+// For a new memory far over its limit (promptMemShortening); a profile's "shortening_memory" replaces it.
+// The summary adds the newest facts at the end, which a cut used to drop. It may drop the facts that
+// matter least: live on 30 Nov, told to keep every fact, it cut 1-4% (1564 to 1555 characters, 1658
+// to 1644) and the memory stayed over.
 export const SHORTENING_MEMORY = "You are a minecraft bot named $NAME. Your memory below is $LENGTH characters, over its limit of $LIMIT. "
-    + "Rewrite it in under $TARGET characters. Keep every fact: places and what is built where (with coordinates), what the players want "
-    + "and how they want you to act, and the newest facts, which are usually at the end. Merge facts that overlap, use short forms and "
-    + "the fewest words, and drop only what the memory itself shows is no longer true. Respond only with the new memory text.\n"
+    + "Rewrite it at least $CUT characters ($PERCENT%) shorter, so it is under $TARGET characters. What to keep, most important first: "
+    + "what your friends want from you and how they want you to act; places and what is built where (with coordinates); the newest "
+    + "facts, which are usually at the end. Merge facts that overlap, use short forms and the fewest words, and drop what the memory "
+    + "itself shows is no longer true, then the facts that matter least, until it fits. Respond only with the new memory text.\n"
     + "Memory: '$LONG_MEMORY'";
 
 export class Prompter {
@@ -229,7 +233,7 @@ export class Prompter {
             prompt = prompt.replaceAll('$TURN_NOTES', this.turnNotes(messages));
         if (prompt.includes('$STEADY_EXAMPLES') || prompt.includes('$STEADY_LESSONS')) {
             const steady = await this.steadyPicks(messages, examples);
-            prompt = prompt.replaceAll('$STEADY_EXAMPLES', steady.examples).replaceAll('$STEADY_LESSONS', steady.lessons);
+            prompt = prompt.replaceAll('$STEADY_EXAMPLES', () => steady.examples).replaceAll('$STEADY_LESSONS', () => steady.lessons);
         }
 
         if (prompt.includes('$STATS')) {
@@ -269,21 +273,27 @@ export class Prompter {
         if (prompt.includes('$LEARNED') || prompt.includes('$LESSONS_NOW')) {
             const recent = (messages || []).slice(-3).map(m => m.content).join(' ');
             const L = this.agent.learning;
-            prompt = prompt.replaceAll('$LEARNED', L ? L.conversingPromptText(recent) : '');
-            prompt = prompt.replaceAll('$LESSONS_NOW', L ? L.lessonsPromptText(recent) : ''); // changes every turn
+            prompt = prompt.replaceAll('$LEARNED', () => L ? L.conversingPromptText(recent) : '');
+            prompt = prompt.replaceAll('$LESSONS_NOW', () => L ? L.lessonsPromptText(recent) : ''); // changes every turn
         }
         if (prompt.includes('$SKILLS_AND_AREAS')) // changes only now and then
-            prompt = prompt.replaceAll('$SKILLS_AND_AREAS', this.agent.learning ? this.agent.learning.knownPromptText() : '');
+            prompt = prompt.replaceAll('$SKILLS_AND_AREAS', () => this.agent.learning ? this.agent.learning.knownPromptText() : '');
+        // $MEMORY_LIMIT and $MEMORY_ROOM before $MEMORY, which starts them both. Text from the
+        // players and the AI goes in through a function, so a "$&" or "$'" in it stays as it is.
+        if (prompt.includes('$MEMORY_LIMIT'))
+            prompt = prompt.replaceAll('$MEMORY_LIMIT', String(MEMORY_CHARS));
+        if (prompt.includes('$MEMORY_ROOM'))
+            prompt = prompt.replaceAll('$MEMORY_ROOM', () => memoryRoomText(this.agent.history.memory));
         if (prompt.includes('$MEMORY'))
-            prompt = prompt.replaceAll('$MEMORY', this.agent.history.memory);
+            prompt = prompt.replaceAll('$MEMORY', () => this.agent.history.memory);
         if (prompt.includes('$TO_SUMMARIZE'))
-            prompt = prompt.replaceAll('$TO_SUMMARIZE', stringifyTurns(to_summarize));
+            prompt = prompt.replaceAll('$TO_SUMMARIZE', () => stringifyTurns(to_summarize));
         if (prompt.includes('$CONVO'))
-            prompt = prompt.replaceAll('$CONVO', 'Recent conversation:\n' + stringifyTurns(messages));
+            prompt = prompt.replaceAll('$CONVO', () => 'Recent conversation:\n' + stringifyTurns(messages));
         if (prompt.includes('$SELF_PROMPT')) {
             // if active or paused, show the current goal
             let self_prompt = !this.agent.self_prompter.isStopped() ? `YOUR CURRENT ASSIGNED GOAL: "${this.agent.self_prompter.prompt}"\n` : '';
-            prompt = prompt.replaceAll('$SELF_PROMPT', self_prompt);
+            prompt = prompt.replaceAll('$SELF_PROMPT', () => self_prompt);
         }
         if (prompt.includes('$LAST_GOALS')) {
             let goal_text = '';
@@ -426,15 +436,20 @@ export class Prompter {
         return resp;
     }
 
-    // A new memory over its limit, rewritten shorter (History.fitMemory). Sent with no turns, so the
-    // chat model's base model answers. The memory goes in as it is, not through replaceStrings.
+    // A new memory far over its limit, rewritten shorter (History.fitMemory). Sent with no turns, on
+    // the same model as the memory save (_memoryRequest). The memory goes in as it is, not through
+    // replaceStrings. It aims a tenth under the limit, so the next save has room for new facts.
     async promptMemShortening(memory, limit) {
         await this.checkCooldown();
+        const target = Math.round(limit * 0.9);
+        const cut = Math.max(0, memory.length - target);
         const prompt = (this.profile.shortening_memory || SHORTENING_MEMORY)
             .replaceAll('$NAME', this.agent.name)
             .replaceAll('$LENGTH', String(memory.length))
             .replaceAll('$LIMIT', String(limit))
-            .replaceAll('$TARGET', String(Math.round(limit * 0.9)))
+            .replaceAll('$TARGET', String(target))
+            .replaceAll('$CUT', String(cut))
+            .replaceAll('$PERCENT', String(Math.ceil(cut / Math.max(1, memory.length) * 100)))
             .replaceAll('$LONG_MEMORY', () => memory);
         let resp = await this._memoryRequest(prompt);
         await this._saveLog(prompt, [], resp, 'memSaving');

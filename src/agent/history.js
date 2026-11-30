@@ -2,10 +2,32 @@ import { writeFileSync, readFileSync, mkdirSync, existsSync } from 'fs';
 import { NPCData } from './npc/data.js';
 import settings from './settings.js';
 
-const MEMORY_CHARS = 1200; // keep in step with "limited to N characters" in the profile's saving_memory prompt
-// A new memory over MEMORY_CHARS is shortened by the AI instead of cut (fitMemory). Only one still
-// over this after that loses its end.
+// The limit the memory prompt asks for ($MEMORY_LIMIT in the profile's saving_memory prompt), and
+// what a shortened memory aims under.
+export const MEMORY_CHARS = 1200;
+// A new memory up to this is kept as it is: the next save is told that the old memory is over the
+// limit ($MEMORY_ROOM) and makes it shorter in the call it makes anyway. Over it, the AI writes a
+// shorter version first (fitMemory). Live on 30 Nov, shortening everything over 1200 took a second
+// call at every save from 17:59 to 18:07 (1421 to 1658 characters), about 1 cent each.
+const MEMORY_SHORTEN_CHARS = 1400;
+// Only a memory still over this after shortening loses its end.
 const MEMORY_HARD_CHARS = 1600;
+
+// What the memory prompt says about the room left ($MEMORY_ROOM). The AI can't count the characters
+// it writes, so it is told the real length of the old memory against the limit. Live on 30 Nov, told
+// only "limited to 1200 characters", it kept writing 1421-1658, as the old memory was already that long.
+export function memoryRoomText(memory, limit = MEMORY_CHARS) {
+    const len = String(memory ?? '').length;
+    if (len === 0) return '';
+    if (len > limit) {
+        const over = len - limit;
+        return `Your old memory below is ${len} characters, ${over} over the limit: the new memory must be at least ${over} characters `
+            + `(${Math.ceil(over / len * 100)}%) shorter than the old one, with the new facts in it, so merge facts and drop the ones that matter least.`;
+    }
+    if (len > limit * 0.9)
+        return `Your old memory below is ${len} characters, near the limit: to add new facts, merge facts and drop the ones that matter least.`;
+    return `Your old memory below is ${len} characters, so about ${limit - len} are left for new facts.`;
+}
 
 
 export class History {
@@ -57,24 +79,27 @@ export class History {
     // A new memory within the limit, without losing its newest facts. The summary adds what just
     // happened at the end, so cutting the end lost exactly that: live on 30 Nov every save from
     // 15:09 to 15:42 was over 1200 characters and cut, the enchanting table he built at 15:21 was
-    // cut from it at 15:29, and at 15:33 he told the player he had no table. Over the limit, the AI
-    // writes a shorter version (a utility call on the cheap model); the end is cut, at the end of
-    // a sentence, only if that version is still far over.
+    // cut from it at 15:29, and at 15:33 he told the player he had no table. Far over the limit,
+    // the AI writes a shorter version (promptMemShortening); the end is cut, at the end of a
+    // sentence, only if that version is still too long.
     async fitMemory(summary) {
-        if (summary.length <= MEMORY_CHARS) return summary;
+        if (summary.length <= MEMORY_SHORTEN_CHARS) {
+            console.log(`[memory] the new memory is ${summary.length} characters (the limit is ${MEMORY_CHARS}).`);
+            return summary;
+        }
         let shorter = '';
         try {
             shorter = String(await this.agent.prompter.promptMemShortening(summary, MEMORY_CHARS) || '').trim();
         } catch (err) {
             console.warn('[memory] shortening the memory failed:', err?.message || err);
         }
-        console.log(`[memory] the new memory was ${summary.length} characters, over ${MEMORY_CHARS}; shortened to ${shorter ? shorter.length : '(no answer)'}.`);
+        console.log(`[memory] the new memory was ${summary.length} characters, over ${MEMORY_SHORTEN_CHARS}; shortened to ${shorter ? shorter.length : '(no answer)'} (the limit is ${MEMORY_CHARS}).`);
         if (shorter && shorter.length < summary.length) summary = shorter;
         if (summary.length <= MEMORY_HARD_CHARS) return summary;
         const cut = summary.slice(0, MEMORY_HARD_CHARS);
         const end = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('; '), cut.lastIndexOf('.\n'));
         return (end > MEMORY_HARD_CHARS / 2 ? cut.slice(0, end + 1) : cut)
-            + ` (Memory over ${MEMORY_CHARS} characters, so its end was cut. Compress it more next time.)`;
+            + ` (Memory over ${MEMORY_HARD_CHARS} characters, so its end was cut.)`;
     }
 
     async summarizeMemories(turns) {
