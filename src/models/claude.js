@@ -39,8 +39,11 @@ export class Claude {
         this.budget = this.params.budget || null;   // { monthly_usd, by_month: {"2026-11": 20}, message, dir }
         // A stronger model to use while this month's spend is below an even pace through the month
         // (cap x share of the month gone by), so budget left over buys better answers, and the
-        // cheaper base model takes over again once spending catches up: { model, pace }.
+        // cheaper base model takes over again once spending catches up: { model, pace, params }.
+        // upgrade.params replace the base params for the stronger model (each model accepts
+        // different settings: Sonnet 5.5 rejects thinking "disabled" and wants "between_tools").
         this.upgrade = this.params.upgrade || null;
+        this.upgrade_off_reason = null; // set when the stronger model refused a request; base model until restart
         const prices = this.params.prices || {};
         delete this.params.advisor;
         delete this.params.budget;
@@ -74,11 +77,15 @@ export class Claude {
         return this.tracker.current().total_usd >= cap;
     }
 
+    _baseModel() {
+        return this.model_name || "claude-sonnet-4-6";
+    }
+
     // The model for the next request: the upgrade while spending is under pace, else the base model.
     _pickModel(date = new Date()) {
-        const base = this.model_name || "claude-sonnet-4-6";
+        const base = this._baseModel();
         const cap = this._monthlyCap(date);
-        if (!this.upgrade?.model || !this.tracker || !cap) return base;
+        if (!this.upgrade?.model || this.upgrade_off_reason || !this.tracker || !cap) return base;
         const y = date.getUTCFullYear(), m = date.getUTCMonth();
         const start = Date.UTC(y, m, 1), end = Date.UTC(y, m + 1, 1);
         const share = (date.getTime() - start) / (end - start);
@@ -187,7 +194,11 @@ export class Claude {
             }
         }
 
-        const model = this._pickModel();
+        const base = this._baseModel();
+        let model = this._pickModel();
+        let upgraded = model !== base;
+        let params = upgraded ? { ...this.params, ...(this.upgrade.params || {}) } : this.params;
+        const toBase = () => { model = base; params = this.params; upgraded = false; };
         const buildBody = (with_advisor) => {
             const body = {
                 model,
@@ -195,7 +206,7 @@ export class Claude {
                     ? `${systemMessage}\n\n${this.advisor.instructions || DEFAULT_ADVISOR_INSTRUCTIONS}`
                     : systemMessage,
                 messages: messages,
-                ...(this.params || {})
+                ...(params || {})
             };
             if (with_advisor) {
                 const tool = {
@@ -214,13 +225,22 @@ export class Claude {
         // turns is one of Mindcraft's utility prompts (saving memories, deciding whether to answer
         // another bot), which are simple and must keep their exact answer format.
         let use_advisor = turns.length > 0 && this._advisorAllowed();
-        for (let attempt = 0; attempt < 2; attempt++) {
+        let dropped_upgrade = false, dropped_advisor = false;
+        // Up to three tries: the upgrade and the advisor can each be dropped once.
+        for (let attempt = 0; attempt < 3; attempt++) {
             try {
-                console.log(`Awaiting anthropic response from ${model}${model !== this.model_name ? ' (upgrade: under budget pace)' : ''}${use_advisor ? ` (advisor: ${this.advisor.model})` : ''}...`);
+                console.log(`Awaiting anthropic response from ${model}${upgraded ? ' (upgrade: under budget pace)' : ''}${use_advisor ? ` (advisor: ${this.advisor.model})` : ''}...`);
                 const options = use_advisor ? { headers: { 'anthropic-beta': ADVISOR_BETA } } : undefined;
                 const { content, stop_reason } = await this._create(buildBody(use_advisor), options, use_advisor);
 
                 console.log('Received.')
+                if (stop_reason === 'refusal' && upgraded) {
+                    // The stronger model's safety check declined this one (fighting talk can trip it):
+                    // ask the base model instead, and keep the upgrade for later requests.
+                    console.warn(`[upgrade] ${model} declined this request (stop_reason refusal); asking ${base} instead.`);
+                    toBase();
+                    continue;
+                }
                 if (stop_reason === 'pause_turn')
                     console.warn('Response was still paused after the maximum number of continues.');
                 const text = this._extractText(content);
@@ -238,16 +258,37 @@ export class Claude {
                     res = this._budgetReply(turns);
                     break;
                 }
+                if (upgraded) {
+                    // The stronger model failed: answer with the base model now, so the bot never goes
+                    // quiet because of the upgrade. A request it rejects (a setting it does not accept,
+                    // no access to the model) turns the upgrade off until restart; an overload or a
+                    // network error only skips it for this request.
+                    if ([400, 403, 404].includes(err?.status)) {
+                        this.upgrade_off_reason = err.message;
+                        dropped_upgrade = true;
+                        console.warn(`[upgrade] ${model} rejected the request (${err.status}: ${err.message}); retrying with ${base} and using ${base} until restart.`);
+                    } else {
+                        console.warn(`[upgrade] ${model} failed (${err?.status ?? 'no status'}: ${err?.message}); retrying this request with ${base}.`);
+                    }
+                    toBase();
+                    continue;
+                }
                 if (use_advisor && err?.status === 400) {
                     // The beta may have changed or the pairing may be invalid: keep playing without it.
                     this.advisor_off_reason = err.message;
+                    dropped_advisor = true;
                     console.warn(`[advisor] Request with the advisor failed (${err.message}); retrying without it and turning it off until restart.`);
                     use_advisor = false;
                     continue;
                 }
-                if (attempt > 0 && this.advisor_off_reason && err?.status === 400) {
-                    // It failed without the advisor too, so the advisor was not the problem.
-                    this.advisor_off_reason = null;
+                if (err?.status === 400) {
+                    // It failed on the base model without the advisor too, so whatever was dropped
+                    // above was not the problem: turn it back on.
+                    if (dropped_advisor) this.advisor_off_reason = null;
+                    if (dropped_upgrade) {
+                        this.upgrade_off_reason = null;
+                        console.warn('[upgrade] The base model rejected it too, so the upgrade was not the problem; it stays on.');
+                    }
                 }
                 if (turns.length === 0) {
                     // A utility prompt (such as saving memories): an error text must not become its answer.

@@ -13,7 +13,12 @@
                 "by_month": { "2026-11": 20 }
             },
             "upgrade": {
-                "model": "claude-sonnet-5-5"
+                "model": "claude-sonnet-5-5",
+                "params": {
+                    "thinking": {
+                        "type": "between_tools"
+                    }
+                }
             }
         }
     },
