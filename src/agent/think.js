@@ -1,0 +1,277 @@
+import { existsSync, readFileSync, writeFileSync, renameSync, mkdirSync } from 'fs';
+import { describe } from './reflection.js';
+import { gameFactsText, briefFactsText } from './game_facts.js';
+import { firstSentence } from './new_commands.js';
+import { questionMatch } from './research.js';
+
+// Stepping back (!think): when a job is big or new, a result says he can't, or the same thing
+// keeps failing, one request to the strongest model the day's budget allows (Opus, else Sonnet)
+// works the problem through the way an expert player would: what has to be true at the end, what
+// is known (his state, the last minutes of results, his memory and lessons, the game's own data
+// for his version, earlier research), what isn't and how to find out, two or three ways to do
+// it and how each could fail, and then the chosen way as steps, each with a check that shows it
+// worked. The plan stays in his prompt ($PLAN, the cached part) while the cheaper chat model
+// works through it, until the goal changes. Nothing here knows any job: the model plans from
+// what it is given, and it may search the trusted sites (research.js) for a fact it lacks.
+//
+// It starts by itself when the same command fails the same way 3 times in a row (Learning's
+// repeatNote), at most once every 10 minutes and only while today's budget has room. Plans go
+// into the experience log, so his look-back sees which plans worked.
+
+const PLAN_MAX_CHARS = 1600;
+const AUTO_GAP_MS = 10 * 60 * 1000;
+const MANUAL_GAP_MS = 5 * 60 * 1000;      // he works on a plan before asking for another
+const PLAN_TTL_MS = 2 * 60 * 60 * 1000;     // a plan for a goal: until the goal changes, at most this long
+const LOOSE_PLAN_TTL_MS = 30 * 60 * 1000;   // a plan made with no goal set
+const RECENT_MS = 15 * 60 * 1000;
+const RECENT_CHARS = 9000;
+
+const SYSTEM = (version) => `You are the part of a Minecraft bot that steps back to think when a job is big or new, when a result says it can't do something, or when the same thing keeps failing. The bot plays Minecraft Java Edition ${version} on a multiplayer server with its friends. A cheaper model carries out your plan one command at a time and sees it in every prompt until the goal changes, so the plan must be clear on its own.
+
+Think it through like an expert player and a careful engineer:
+1. The problem in one sentence: what has to be true when the job is done, in the friend's own words and numbers.
+2. What is known that matters: from the state, the recent results, the game data and the saved research below. Do the arithmetic: how many of each item are needed, how many are held, how many crafts or trips that makes.
+3. What is not known yet, and the command that finds out each one. When something keeps failing, list the likely causes and the cheapest check that tells them apart.
+4. Two or three ways to do it, and how each could fail. Choose one and say why.
+5. The plan: numbered steps. Each step is a command from the list below (or a short job for !newAction), with a CHECK: the result that shows the step worked.
+6. What to do when a check fails: what it would mean and what to try next.
+
+Use only the commands listed. Respect everything the memory says the friends asked for or forbade. Places and counts in the memory or the goal can be out of date: where the recent results show a place used up or a fact wrong, trust the results and plan around it. Prefer few, robust steps over clever ones. If the job can't be done with what the bot has and can get, say so plainly and plan how to tell the friend.
+You may search the trusted sites for a fact you need and don't know for ${version}; most of the time the data below is enough.
+
+Reply in this format, plain text without markdown, under 1400 characters:
+PROBLEM: ...
+KNOW: ...
+DON'T KNOW: ... (find out with !...)
+OPTIONS: 1) ... (fails if ...) 2) ... (fails if ...) Chosen: ... because ...
+PLAN:
+1. ... CHECK: ...
+2. ... CHECK: ...
+IF A CHECK FAILS: ...`;
+
+const cut = (t, n) => { t = String(t ?? ''); return t.length > n ? t.slice(0, n) + '…' : t; };
+const hhmm = (iso) => String(iso || '').slice(11, 16);
+
+function readRecent(file, since) {
+    if (!file || !existsSync(file)) return [];
+    try {
+        // Only the end of the file: it can be many megabytes.
+        const text = readFileSync(file, 'utf8');
+        const tail = text.length > 400000 ? text.slice(text.length - 400000) : text;
+        const out = [];
+        for (const line of tail.split('\n')) {
+            if (!line.trim()) continue;
+            try { const e = JSON.parse(line); if (e.t >= since) out.push(e); } catch { /* half a line */ }
+        }
+        return out;
+    } catch {
+        return [];
+    }
+}
+
+export class Thinker {
+    constructor(agent, dir = null) {
+        this.agent = agent;
+        this.fp = `${dir || `./bots/${agent.name}/learned`}/plan.json`;
+        this.plan = this._load();
+        this.thinking = false;
+        this.last_auto = 0;
+        this.last_manual = 0;
+    }
+
+    _load() {
+        try {
+            if (existsSync(this.fp)) {
+                const p = JSON.parse(readFileSync(this.fp, 'utf8'));
+                return p && typeof p.text === 'string' ? p : null;
+            }
+        } catch (err) {
+            console.warn('[think] could not read the saved plan:', err.message);
+        }
+        return null;
+    }
+
+    _save() {
+        try {
+            mkdirSync(this.fp.replace(/\/[^/]+$/, ''), { recursive: true });
+            writeFileSync(this.fp + '.tmp', JSON.stringify(this.plan, null, 2));
+            renameSync(this.fp + '.tmp', this.fp);
+        } catch (err) {
+            console.warn('[think] could not save the plan:', err.message);
+        }
+    }
+
+    goal() {
+        const sp = this.agent?.self_prompter;
+        return sp && !sp.isStopped() ? String(sp.prompt || '').trim() : '';
+    }
+
+    // The plan, while it still belongs to what he is doing: made for the goal he has now (or with
+    // no goal, in the last half hour), and not too old.
+    currentPlan(now = Date.now()) {
+        const p = this.plan;
+        if (!p?.text) return null;
+        const age = now - Date.parse(p.at);
+        if (!(age >= 0)) return null;
+        const goal = this.goal();
+        // The same goal, or the same goal reworded (he re-sets it with a spot struck out).
+        if (p.goal) return goal && (p.goal === goal || questionMatch(p.goal, goal) >= 0.6) && age < PLAN_TTL_MS ? p : null;
+        return age < LOOSE_PLAN_TTL_MS ? p : null;
+    }
+
+    // For the prompt ($PLAN): the plan, and the game's facts about what his goal names (a recipe
+    // line keeps "a book needs 3 leather", said at 18:53 on 30 Nov, from steering a hunt).
+    promptText(now = Date.now()) {
+        let out = '';
+        const goal = this.goal();
+        const version = this.agent?.bot?.version;
+        if (goal && version) {
+            if (this._facts_for !== goal + version) {
+                this._facts_for = goal + version;
+                this._facts = briefFactsText(version, goal, { max: 6, maxChars: 900 });
+            }
+            if (this._facts) out += this._facts + '\n';
+        }
+        const p = this.currentPlan(now);
+        if (p) out += `YOUR PLAN (you made it with !think at ${hhmm(p.at)}${p.goal ? ' for your current goal' : ''}): work through the steps and compare each result with its CHECK. When a check fails, don't repeat the step: !think again with what you learned.\n${p.text}\n`;
+        return out;
+    }
+
+    // Today's spend is under today's budget (the code model's own reckoning), so an automatic
+    // step back has room. A step back he asks for himself is always allowed within the daily cap.
+    budgetRoom() {
+        const m = this.agent?.prompter?.code_model;
+        try {
+            const cap = m?._monthlyCap?.();
+            if (!m?.tracker || !cap) return true;
+            const cur = m.tracker.current();
+            const day = new Date().toISOString().slice(0, 10);
+            return (cur.by_day?.[day] || 0) < m._dayBudget(cap, cur);
+        } catch {
+            return true;
+        }
+    }
+
+    // Why a step back can't start now, or '' if it can.
+    blocked(auto, now = Date.now()) {
+        const R = this.agent?.research;
+        if (this.thinking) return 'you are already thinking';
+        if (R && R.used('think', now) >= R.limit('think')) return `you have used today's ${R.limit('think')} step backs`;
+        if (auto) {
+            if (now - this.last_auto < AUTO_GAP_MS) return 'you stepped back less than 10 minutes ago';
+            if (!this.budgetRoom()) return "today's budget is used up";
+        } else if (now - this.last_manual < MANUAL_GAP_MS) {
+            return 'you stepped back a few minutes ago; work on that plan first';
+        }
+        return '';
+    }
+
+    async _commandList() {
+        try {
+            const { actionsList } = await import('./commands/actions.js');
+            const { queryList } = await import('./commands/queries.js');
+            const blocked = this.agent?.blocked_actions || [];
+            return [...queryList, ...actionsList]
+                .filter(c => !blocked.includes(c.name))
+                .map(c => `${c.name}${c.params ? `(${Object.keys(c.params).join(', ')})` : ''}: ${firstSentence(c.description, 140)}`)
+                .join('\n');
+        } catch (err) {
+            return `(the command list could not be read: ${err.message})`;
+        }
+    }
+
+    async _state() {
+        const parts = [];
+        try {
+            const { getCommand } = await import('./commands/index.js');
+            for (const name of ['!stats', '!inventory', '!nearbyBlocks', '!entities']) {
+                const c = getCommand(name);
+                if (c) parts.push(cut(await c.perform(this.agent), 2500));
+            }
+        } catch (err) {
+            parts.push(`(the state could not be read: ${err.message})`);
+        }
+        return parts.join('\n');
+    }
+
+    // Everything the step back is given, as one text.
+    async context(problem, now = Date.now()) {
+        const A = this.agent;
+        const goal = this.goal();
+        const version = A?.bot?.version || 'unknown';
+        const about = `${goal}\n${problem}`;
+        const recent = readRecent(A?.experience?.file, new Date(now - RECENT_MS).toISOString())
+            .map(describe).filter(Boolean).join('\n');
+        const L = A?.learning;
+        const lessons = L ? L.relevantLessons(about, 10).map(x => `- ${x.l.text}`).join('\n') : '';
+        const skills = L ? L.visibleSkills().map(s => `- ${s.name}: ${cut(s.description, 160)}`).join('\n') : '';
+        // How to get each thing (with what goes into it, one level down), then the full facts.
+        const facts = version !== 'unknown' ? [briefFactsText(version, about, { max: 6, maxChars: 1200 }),
+            gameFactsText(version, about, { max: 3, maxChars: 1800 })].filter(Boolean).join('\n') : '';
+        const research = (A?.research?.related(about, 3, now) || []).map(a => `- Q: ${a.q}\n  A: ${a.answer}`).join('\n');
+        const prev = this.currentPlan(now);
+        const sections = [
+            `WHY YOU ARE THINKING: ${problem}`,
+            `GOAL: ${goal || '(no goal set)'}`,
+            `STATE NOW:\n${await this._state()}`,
+            `RECENT (the last ${Math.round(RECENT_MS / 60000)} minutes, oldest first):\n${recent.length > RECENT_CHARS ? '…' + recent.slice(recent.length - RECENT_CHARS) : recent || '(nothing yet)'}`,
+            `MEMORY (what the bot keeps between restarts; the friends' wishes are in it):\n${A?.history?.memory || '(none)'}`,
+            lessons ? `LESSONS IT LEARNED:\n${lessons}` : '',
+            skills ? `SAVED SKILLS (run with !runSkill):\n${skills}` : '',
+            facts,
+            research ? `SAVED RESEARCH:\n${research}` : '',
+            prev ? `THE PLAN IT MADE AT ${hhmm(prev.at)} (now being replaced):\n${prev.text}` : '',
+            `COMMANDS:\n${await this._commandList()}`,
+        ];
+        return sections.filter(Boolean).join('\n\n');
+    }
+
+    // Steps back on the problem and keeps the plan. Returns the text for the bot.
+    async stepBack(problem, { auto = false, why = auto ? 'repeated failure' : 'asked' } = {}, now = Date.now()) {
+        problem = String(problem || '').trim() || (this.goal() ? `How to get the goal done: ${this.goal()}` : '');
+        if (!problem) return 'Say what to think about, like !think("how to get 15 bookshelves around the table").';
+        const no = this.blocked(auto, now);
+        if (no) return auto ? '' : `Not now: ${no}.`;
+        const code = this.agent?.prompter?.code_model;
+        if (typeof code?.ask !== 'function') return auto ? '' : 'Thinking ahead is not available with this model.';
+        this.thinking = true;
+        if (auto) this.last_auto = now; else this.last_manual = now;
+        this.agent?.research?.count('think', now);
+        const strong = code.upgrade?.model;
+        const model = strong && code._pickModel?.() === strong ? strong : code._baseModel?.() || null;
+        const version = this.agent?.bot?.version || 'unknown';
+        const spend0 = this.agent?.experience?.spendNow?.();
+        try {
+            const user = await this.context(problem, now);
+            const sites = this.agent?.research?.sites?.() || [];
+            const tools = sites.length ? [
+                { type: 'web_search_20260209', name: 'web_search', max_uses: 2, allowed_domains: sites },
+                { type: 'web_fetch_20260209', name: 'web_fetch', max_uses: 1, allowed_domains: sites, max_content_tokens: 6000 },
+            ] : null;
+            const effort = this.agent?.prompter?.profile?.research?.think_effort || 'medium';
+            let r = await code.ask({ system: SYSTEM(version), user, model, tools, effort, max_tokens: 16000, label: 'think' });
+            if (r.error && r.status === 400 && tools) {
+                // The web tools may be what was refused: think without them rather than not at all.
+                console.warn(`[think] the request was refused (${r.error}); thinking again without the web tools.`);
+                r = await code.ask({ system: SYSTEM(version), user, model, effort, max_tokens: 16000, label: 'think' });
+            }
+            const spend1 = this.agent?.experience?.spendNow?.();
+            const cost = spend0 != null && spend1 != null ? Math.round((spend1 - spend0) * 1e4) / 1e4 : null;
+            if (r.error || !r.text) {
+                console.warn(`[think] no plan: ${r.error || 'empty answer'}`);
+                return auto ? '' : `Thinking failed (${r.error || 'no answer'}). Go on with what you know.`;
+            }
+            const text = r.text.length > PLAN_MAX_CHARS ? r.text.slice(0, PLAN_MAX_CHARS) + '…' : r.text;
+            this.plan = { text, at: new Date(now).toISOString(), goal: this.goal(), why, problem: cut(problem, 400), model: r.model, cost_usd: cost };
+            this._save();
+            this.agent?.experience?.record('plan', { why, problem: cut(problem, 500), text, model: r.model, cost_usd: cost });
+            console.log(`[think] ${why} (${r.model}${cost != null ? `, $${cost}` : ''}): ${text.replace(/\n/g, ' | ')}`);
+            const head = auto
+                ? `\nYou stepped back to think it through (this keeps failing, so a new way is needed).`
+                : 'You stepped back and thought it through.';
+            return `${head} Your plan, which stays in your prompt until the goal changes:\n${text}\nStart on it now.`;
+        } finally {
+            this.thinking = false;
+        }
+    }
+}

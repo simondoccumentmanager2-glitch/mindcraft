@@ -80,6 +80,46 @@ function turnBlocks(turns) {
     return messages;
 }
 
+// The answer of a request that may have used server tools (web search, web fetch): the text
+// after the last tool result. Text written before a search ("Let me look that up") is not the
+// answer; models that put it in thinking blocks leave only the answer as text anyway.
+export function finalText(content) {
+    const blocks = Array.isArray(content) ? content : [];
+    let start = 0;
+    for (let i = 0; i < blocks.length; i++) {
+        const t = String(blocks[i]?.type || '');
+        if (t.endsWith('_tool_result') || t === 'server_tool_use') start = i + 1;
+    }
+    let texts = blocks.slice(start).filter(b => b?.type === 'text').map(b => b.text);
+    if (!texts.length) texts = blocks.filter(b => b?.type === 'text').map(b => b.text);
+    return texts.join('').trim();
+}
+
+// The pages an answer rests on: the pages its text cites, then pages it read in full, then (if
+// it cites nothing) the top search results. At most max, each { url, title }.
+export function sourcesOf(content, max = 3) {
+    const blocks = Array.isArray(content) ? content : [];
+    const out = [];
+    const add = (url, title) => {
+        if (!url || out.some(s => s.url === url)) return;
+        out.push({ url, title: title || '' });
+    };
+    for (const b of blocks) {
+        if (b?.type !== 'text' || !Array.isArray(b.citations)) continue;
+        for (const c of b.citations) add(c.url, c.title || c.document_title);
+    }
+    for (const b of blocks) {
+        if (b?.type === 'web_fetch_tool_result' && b.content?.url) add(b.content.url, b.content.content?.title || b.content.title);
+    }
+    if (!out.length) {
+        for (const b of blocks) {
+            if (b?.type === 'web_search_tool_result' && Array.isArray(b.content))
+                for (const r of b.content.slice(0, 2)) add(r.url, r.title);
+        }
+    }
+    return out.slice(0, max);
+}
+
 export class Claude {
     static prefix = 'anthropic';
     constructor(model_name, url, params) {
@@ -224,6 +264,9 @@ export class Claude {
                 line += ` (cache read ${usage.cache_read_input_tokens || 0}, write ${usage.cache_creation_input_tokens || 0}${w1h ? ` (1h ${w1h})` : ''}, uncached ${usage.input_tokens || 0}, out ${usage.output_tokens || 0})`;
             else
                 line += ` (in ${usage.input_tokens || 0}, out ${usage.output_tokens || 0})`;
+            const web = usage.server_tool_use || {};
+            if (web.web_search_requests || web.web_fetch_requests)
+                line += ` (web searches ${web.web_search_requests || 0}, pages read ${web.web_fetch_requests || 0})`;
             if (r.advisor_calls > 0)
                 line += ` + advisor x${r.advisor_calls} $${r.advisor_usd.toFixed(5)}`;
             line += ` | ${m.month}: $${m.total_usd.toFixed(4)}`;
@@ -479,6 +522,39 @@ export class Claude {
             }
         }
         return res;
+    }
+
+    // One request outside the conversation, for research and for stepping back to plan: its own
+    // system prompt and question, no history, and its own model, effort, tools and length. The
+    // spend is recorded and the month's cap kept like any other request; "pause_turn" (the
+    // server's web tools still running) is followed by _create. A stronger model that fails
+    // (other than a refused request) hands it to the base model once. Returns { text, sources,
+    // content, stop_reason, model } or { error, status }.
+    async ask({ system, user, model = null, max_tokens = 4000, effort = null, tools = null, label = 'ask' }) {
+        if (this._overMonthlyBudget()) return { error: "this month's AI budget is used up" };
+        const base = this._baseModel();
+        let use = model || base;
+        for (let attempt = 0; attempt < 2; attempt++) {
+            const body = { model: use, max_tokens, system, messages: [{ role: 'user', content: user }] };
+            if (effort) body.output_config = { effort };
+            if (tools?.length) body.tools = tools;
+            try {
+                console.log(`Awaiting anthropic response from ${use} (${label})...`);
+                const { content, stop_reason } = await this._create(body, undefined, false);
+                console.log('Received.');
+                return { text: finalText(content), sources: sourcesOf(content), content, stop_reason, model: use };
+            } catch (err) {
+                if (isSpendLimitError(err)) return { error: 'the API spend limit was reached', status: err?.status };
+                if (use !== base && err?.status !== 400) {
+                    console.warn(`[${label}] ${use} failed (${err?.status ?? 'no status'}: ${err?.message}); asking ${base} instead.`);
+                    use = base;
+                    continue;
+                }
+                console.warn(`[${label}] ${use} failed (${err?.status ?? 'no status'}: ${err?.message})`);
+                return { error: String(err?.message || err), status: err?.status };
+            }
+        }
+        return { error: 'no answer' };
     }
 
     async sendVisionRequest(turns, systemMessage, imageBuffer) {

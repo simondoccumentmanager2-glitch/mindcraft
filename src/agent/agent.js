@@ -26,6 +26,8 @@ import { log, validateNameFormat, handleDisconnection } from './connection_handl
 import { setupServerAuth } from './server_auth.js';
 import { cleanChat, safeChatLines, isNoReply } from './chat_safety.js';
 import { noteNewCommands } from './new_commands.js';
+import { Research } from './research.js';
+import { Thinker } from './think.js';
 
 // Commands whose output only confirms they ran. After one, the AI tends to answer the player's
 // message again ("Sure, I'll stop. !stop" -> "Agent stopped." -> a second answer), so when it
@@ -61,6 +63,8 @@ export class Agent {
         this.learning = new Learning(this);
         this.experience = new Experience(this);
         this.reflection = new Reflection(this);
+        this.research = new Research(this);
+        this.thinker = new Thinker(this);
         this.practice = new Practice(this);
         this.coder = new Coder(this);
         this.npc = new NPCContoller(this);

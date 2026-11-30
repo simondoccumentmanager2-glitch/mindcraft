@@ -7,6 +7,7 @@ import convoManager from '../conversation.js';
 import { checkLevelBlueprint, checkBlueprint } from '../tasks/construction_tasks.js';
 import { load } from 'cheerio';
 import { whenText } from '../learning.js';
+import { gameFactsText } from '../game_facts.js';
 
 const pad = (str) => {
     return '\n' + str + '\n';
@@ -400,6 +401,19 @@ export const queryList = [
             const ls = agent.learning.lessons;
             if (!ls.length) return 'You have no lessons yet.';
             return pad('LESSONS\n' + ls.map((x, i) => `${i + 1}. ${x.text}` + [x.confirmed > 1 ? `confirmed ${x.confirmed}x` : '', whenText(x)].filter(Boolean).map(t => ` (${t})`).join('')).join('\n'));
+        }
+    },
+    {
+        name: '!lookup',
+        description: "Look up the game's own data for this server's version, free and instant: recipes and whether they need a crafting table, where an item comes from, what a block drops and the tool it needs, stack size, durability, food, the enchantments an item takes, enchantment limits and conflicts, mobs and their drops, biomes and effects.",
+        params: {
+            'names': { type: 'string', description: 'One or a few names in plain words, like "bookshelf" or "mending, diamond pickaxe".' },
+        },
+        perform: function (agent, names) {
+            const v = agent.bot?.version;
+            if (!v) return 'The game version is not known yet.';
+            const text = gameFactsText(v, names, { max: 4, maxChars: 3000 });
+            return text ? pad(text) : `Nothing in the game data matches "${names}". Use the game's name for it (like "enchanting table" or "diamond_pickaxe"), or !research a question.`;
         }
     },
     {

@@ -17,6 +17,10 @@ export const DEFAULT_PRICES = {
     'claude-opus-5-5': { input: 4.00, output: 20.00, cache_read: 0.20, cache_write: 5.00, cache_write_1h: 8.00 },
 };
 
+// The web search tool costs $10 per 1,000 searches on top of the tokens (the pricing page, and
+// the list cost Managed Agents reports). Reading a page costs only its tokens.
+export const WEB_SEARCH_USD = 0.01;
+
 // Used for any model without a known price, so the budget errs on the side of stopping early.
 const UNKNOWN_MODEL_PRICE = { input: 10.00, output: 50.00, cache_read: 1.00, cache_write: 20.00 };
 
@@ -76,8 +80,10 @@ export class SpendTracker {
         const write1h = Math.min(cacheWrite, usage.cache_creation?.ephemeral_1h_input_tokens || 0);
         const p = this._priceFor(model, input + cacheRead + cacheWrite);
         const p1h = p.cache_write_1h ?? 2 * p.input;
+        const searches = usage.server_tool_use?.web_search_requests || 0;
         return (input * p.input + output * p.output + cacheRead * p.cache_read
-            + (cacheWrite - write1h) * p.cache_write + write1h * p1h) / 1e6;
+            + (cacheWrite - write1h) * p.cache_write + write1h * p1h) / 1e6
+            + searches * (typeof this.prices.web_search_usd === 'number' ? this.prices.web_search_usd : WEB_SEARCH_USD);
     }
 
     // This month's totals for all bots sharing the folder.

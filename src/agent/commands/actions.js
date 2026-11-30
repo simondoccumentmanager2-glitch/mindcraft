@@ -80,7 +80,17 @@ function runAsAction (actionFn, resume = false, timeout = -1) {
         // own run, so only a run from this command counts).
         const runs = agent.coder?.recent_runs || [];
         const again = runs.length && runs[runs.length - 1].time >= started ? repeatNote(runs) : '';
-        return again ? (code_return.message || '') + again : code_return.message;
+        // The third failure the same way in a row: he steps back to think it through (at most once
+        // every 10 minutes, while today's budget has room), and the plan comes with the result.
+        let plan = '';
+        if (again && agent.thinker) {
+            try {
+                plan = await agent.thinker.stepBack(`The same command keeps failing the same way.${again.replace(/^\n/, ' ')}\nThe last try:\n${clip(runs[runs.length - 1].output, 1500)}`, { auto: true });
+            } catch (err) {
+                console.warn('[think]', err.message);
+            }
+        }
+        return again ? (code_return.message || '') + again + plan : code_return.message;
     }
 
     return wrappedAction;
@@ -610,6 +620,42 @@ export const actionsList = [
             else {
                 agent.self_prompter.start(prompt);
             }
+        }
+    },
+    {
+        name: '!think',
+        description: 'Step back and think a problem through on a stronger model: for a big or new job, when a result says you can\'t, or when something keeps failing. You get a plan with a check for each step, and it stays in your prompt until your goal changes. It costs 10 to 20 cents, so not for small things.',
+        params: {
+            'problem': { type: 'string', description: 'What you want to work out, with what you already tried and what happened.' },
+        },
+        perform: async function (agent, problem) {
+            if (!agent.thinker) return 'Thinking ahead is not available.';
+            return await agent.thinker.stepBack(problem, { auto: false });
+        }
+    },
+    {
+        name: '!research',
+        description: 'Research how something in Minecraft works, on trusted sites (the Minecraft wiki and others): mechanics, numbers, conditions, what is different in this version. The first time costs a few cents; a saved answer is free. For recipes, drops and tools use !lookup first.',
+        params: {
+            'question': { type: 'string', description: 'The question, in plain words.' },
+        },
+        perform: async function (agent, question) {
+            if (!agent.research) return 'Research is not available.';
+            const started = Date.now();
+            const spend0 = agent.experience?.spendNow();
+            const out = await agent.research.ask(question);
+            if (agent.experience) {
+                const spend1 = agent.experience.spendNow();
+                agent.experience.record('command', {
+                    label: 'research',
+                    command: clip(`!research(${JSON.stringify(question)})`, 500),
+                    ok: !/^Research failed|^A lookup is already running/.test(out),
+                    ms: Date.now() - started,
+                    cost_usd: spend0 != null && spend1 != null ? Math.round((spend1 - spend0) * 1e5) / 1e5 : null,
+                    output: clip(out, 1500),
+                });
+            }
+            return out;
         }
     },
     {

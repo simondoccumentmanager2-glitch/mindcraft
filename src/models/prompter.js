@@ -288,6 +288,8 @@ export class Prompter {
             prompt = prompt.replaceAll('$LEARNED', () => L ? L.conversingPromptText(recent) : '');
             prompt = prompt.replaceAll('$LESSONS_NOW', () => L ? L.lessonsPromptText(recent) : ''); // changes every turn
         }
+        if (prompt.includes('$PLAN')) // his plan from !think and the game data for what his goal names: changes only now and then
+            prompt = prompt.replaceAll('$PLAN', () => this.agent.thinker ? this.agent.thinker.promptText() : '');
         if (prompt.includes('$SKILLS_AND_AREAS')) // changes only now and then
             prompt = prompt.replaceAll('$SKILLS_AND_AREAS', () => this.agent.learning ? this.agent.learning.knownPromptText() : '');
         // $MEMORY_LIMIT and $MEMORY_ROOM before $MEMORY, which starts them both. Text from the
