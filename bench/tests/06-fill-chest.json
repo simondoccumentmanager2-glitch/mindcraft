@@ -1,0 +1,14 @@
+{
+    "id": "fill-chest",
+    "tier": 2,
+    "about": "Use a container at given coordinates.",
+    "points": { "chest": [3, 0, 0] },
+    "setup": ["setblock {chest} chest"],
+    "give": ["wheat 12"],
+    "task": "put all your wheat in the chest at {chest}.",
+    "checks": [
+        { "type": "container", "pos": "chest", "item": "minecraft:wheat", "min": 12 },
+        { "type": "item", "item": "minecraft:wheat", "min": 0, "max": 0 }
+    ],
+    "timeout_s": 120
+}

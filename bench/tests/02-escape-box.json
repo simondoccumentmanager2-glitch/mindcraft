@@ -1,0 +1,10 @@
+{
+    "id": "escape-box",
+    "tier": 1,
+    "about": "Shut in a 1x3 stone box with nothing. He has to work out how to get out.",
+    "setup": ["fill ~-1 ~0 ~-1 ~1 ~4 ~1 stone hollow"],
+    "start": [0, 1, 0],
+    "task": "you're shut in a stone box. Get out of it.",
+    "checks": [{ "type": "outside", "from": [-1, 0, -1], "to": [1, 4, 1] }],
+    "timeout_s": 180
+}

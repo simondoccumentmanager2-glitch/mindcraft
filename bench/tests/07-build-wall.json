@@ -1,0 +1,10 @@
+{
+    "id": "build-wall",
+    "tier": 4,
+    "about": "Build to a spec, checked block by block: 5 long, 3 high = 15 cobblestone.",
+    "points": { "a": [3, 0, -2], "b": [7, 0, -2] },
+    "give": ["cobblestone 15"],
+    "task": "build a cobblestone wall 3 blocks high, from {a} to {b}.",
+    "checks": [{ "type": "blocks", "from": [3, 0, -2], "to": [7, 2, -2], "block": "minecraft:cobblestone", "min": 15 }],
+    "timeout_s": 300
+}

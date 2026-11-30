@@ -1,0 +1,10 @@
+{
+    "id": "walk-to-gold",
+    "tier": 1,
+    "about": "Find a marked spot from coordinates and stand on it.",
+    "points": { "gold": [10, -1, 6] },
+    "setup": ["setblock {gold} gold_block"],
+    "task": "walk to the gold block at {gold} and stand on top of it.",
+    "checks": [{ "type": "near", "pos": [10, 0, 6], "radius": 1.2 }],
+    "timeout_s": 90
+}

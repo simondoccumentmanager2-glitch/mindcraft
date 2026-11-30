@@ -1,0 +1,9 @@
+{
+    "id": "craft-pickaxe",
+    "tier": 3,
+    "about": "A short crafting chain: logs to planks, sticks, crafting table, pickaxe.",
+    "give": ["oak_log 3"],
+    "task": "craft a wooden pickaxe from the logs you have.",
+    "checks": [{ "type": "item", "item": "minecraft:wooden_pickaxe", "min": 1 }],
+    "timeout_s": 180
+}

@@ -2,6 +2,7 @@ import * as skills from '../library/skills.js';
 import settings from '../settings.js';
 import convoManager from '../conversation.js';
 import { looksFailed } from '../learning.js';
+import { clip } from '../experience.js';
 
 
 function runAsAction (actionFn, resume = false, timeout = -1) {
@@ -36,7 +37,22 @@ function runAsAction (actionFn, resume = false, timeout = -1) {
             actions.repeat_notice = null;
             await actionFn(agent, ...args);
         };
+        const started = Date.now();
+        const spend0 = agent.experience?.spendNow();
         const code_return = await agent.actions.runAction(`action:${actionLabel}`, actionFnWithAgent, { timeout, resume });
+        if (agent.experience) {
+            const spend1 = agent.experience.spendNow();
+            agent.experience.record('command', {
+                label: actionLabel,
+                command: clip(command, 500),
+                ok: !code_return.interrupted && !looksFailed(code_return.message),
+                interrupted: !!code_return.interrupted,
+                timedout: !!code_return.timedout,
+                ms: Date.now() - started,
+                cost_usd: spend0 != null && spend1 != null ? Math.round((spend1 - spend0) * 1e5) / 1e5 : null,
+                output: clip(code_return.message, 1500),
+            });
+        }
         if (code_return.interrupted && !code_return.timedout)
             return;
         // Feeds the lesson check in !saveLesson: did this command fail or work?
@@ -69,7 +85,22 @@ export const actionsList = [
                     result = 'Error generating code: ' + e.toString();
                 }
             };
-            await agent.actions.runAction('action:newAction', actionFn, {timeout: settings.code_timeout_mins});
+            const started = Date.now();
+            const spend0 = agent.experience?.spendNow();
+            const ret = await agent.actions.runAction('action:newAction', actionFn, {timeout: settings.code_timeout_mins});
+            if (agent.experience) {
+                const spend1 = agent.experience.spendNow();
+                agent.experience.record('command', {
+                    label: 'newAction',
+                    command: clip(prompt, 500),
+                    ok: !ret.interrupted && !!result && !looksFailed(result) && !/NOT done|failed after|would not write code/.test(result),
+                    interrupted: !!ret.interrupted,
+                    timedout: !!ret.timedout,
+                    ms: Date.now() - started,
+                    cost_usd: spend0 != null && spend1 != null ? Math.round((spend1 - spend0) * 1e5) / 1e5 : null,
+                    output: clip(result, 1500),
+                });
+            }
             return result;
         }
     },

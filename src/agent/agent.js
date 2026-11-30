@@ -1,6 +1,7 @@
 import { History } from './history.js';
 import { Coder } from './coder.js';
 import { Learning } from './learning.js';
+import { Experience, clip } from './experience.js';
 import { VisionInterpreter } from './vision/vision_interpreter.js';
 import { Prompter } from '../models/prompter.js';
 import { initModes } from './modes.js';
@@ -44,6 +45,7 @@ export class Agent {
         
         this.history = new History(this);
         this.learning = new Learning(this);
+        this.experience = new Experience(this);
         this.coder = new Coder(this);
         this.npc = new NPCContoller(this);
         this.memory_bank = new MemoryBank();
@@ -292,6 +294,8 @@ export class Agent {
 
         const self_prompt = source === 'system' || source === this.name;
         const from_other_bot = convoManager.isOtherAgent(source);
+        if (!self_prompt)
+            this.experience.record('player', { from: source, text: clip(message, 2000) });
 
         if (!self_prompt && !from_other_bot) { // from user, check for forced commands
             const user_command_name = containsCommand(message);
@@ -452,6 +456,7 @@ export class Agent {
         // The AI's own words must never run server commands or get the bot kicked: remove the
         // characters servers refuse in chat, and any leading slashes (see chat_safety.js).
         message = cleanChat(message).replace(/^[\s/]+/, '');
+        this.experience?.record('said', { text: clip(message, 2000) });
 
         if (settings.only_chat_with.length > 0) {
             for (let username of settings.only_chat_with) {

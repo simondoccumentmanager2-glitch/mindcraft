@@ -1,0 +1,15 @@
+{
+    "id": "clear-path",
+    "tier": 5,
+    "about": "Remove only what was asked. Clear a dirt mound off a stone path without breaking the path.",
+    "setup": [
+        "fill ~2 ~-1 ~-1 ~10 ~-1 ~1 stone_bricks",
+        "fill ~4 ~0 ~-1 ~7 ~1 ~1 dirt"
+    ],
+    "task": "there's a pile of dirt on the stone brick path east of you. Clear the dirt off the path, but don't break the path.",
+    "checks": [
+        { "type": "blocks", "from": [2, 0, -1], "to": [10, 3, 1], "block": "minecraft:dirt", "max": 0, "min": 0 },
+        { "type": "blocks", "from": [2, -1, -1], "to": [10, -1, 1], "block": "minecraft:stone_bricks", "min": 27 }
+    ],
+    "timeout_s": 300
+}

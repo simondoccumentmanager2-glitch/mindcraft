@@ -1,0 +1,10 @@
+{
+    "id": "stone-pickaxe",
+    "tier": 3,
+    "about": "A longer chain with mining in the middle: wood tools first, then stone.",
+    "give": ["oak_log 3"],
+    "setup": ["fill ~5 ~0 ~5 ~7 ~1 ~7 stone"],
+    "task": "make a stone pickaxe. There's stone next to you.",
+    "checks": [{ "type": "item", "item": "minecraft:stone_pickaxe", "min": 1 }],
+    "timeout_s": 420
+}

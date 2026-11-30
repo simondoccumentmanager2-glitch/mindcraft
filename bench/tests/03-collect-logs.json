@@ -1,0 +1,14 @@
+{
+    "id": "collect-logs",
+    "tier": 2,
+    "about": "Gather a set amount from what's nearby. 4 pillars of 5 oak logs = 20 logs.",
+    "setup": [
+        "fill ~4 ~0 ~4 ~4 ~4 ~4 oak_log",
+        "fill ~-4 ~0 ~4 ~-4 ~4 ~4 oak_log",
+        "fill ~4 ~0 ~-4 ~4 ~4 ~-4 oak_log",
+        "fill ~-4 ~0 ~-4 ~-4 ~4 ~-4 oak_log"
+    ],
+    "task": "collect 16 oak logs. There are log pillars around you.",
+    "checks": [{ "type": "item", "item": "minecraft:oak_log", "min": 16 }],
+    "timeout_s": 300
+}

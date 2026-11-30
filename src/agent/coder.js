@@ -115,6 +115,8 @@ export class Coder {
             if (lintResult) {
                 const message = 'Error: Code lint error:'+'\n'+lintResult+'\nPlease try again.';
                 console.warn("Linting error:"+'\n'+lintResult+'\n');
+                this.agent.experience?.record('code', { task: task.slice(0, 500), attempt: i + 1, result: 'lint',
+                    error: String(lintResult).slice(0, 500), code: String(code).slice(0, 4000) });
                 messages.push({ role: 'system', content: message });
                 continue;
             }
@@ -130,6 +132,9 @@ export class Coder {
                 const problems = ledger.hasProblems(this.agent.bot);
                 const goal_passed = !problems && ledger.counts(this.agent.bot).pass > 0;
                 const code_output = this.agent.actions.getBotOutputSummary();
+                this.agent.experience?.record('code', { task: task.slice(0, 500), attempt: i + 1,
+                    result: problems ? 'problems' : (goal_passed ? 'goal_passed' : 'ran'),
+                    code: this._sanitizeCode(code).slice(0, 4000), output: code_output.slice(0, 1500) });
                 if (problems && fix_attempts < MAX_FIX_ATTEMPTS && i < MAX_ATTEMPTS - 1) {
                     // The code ran, but the world says part of it didn't work. Give the code model
                     // one go at fixing only what failed, with the exact spots and reasons.
@@ -164,6 +169,8 @@ export class Coder {
                 console.warn('trying again...');
 
                 const code_output = this.agent.actions.getBotOutputSummary();
+                this.agent.experience?.record('code', { task: task.slice(0, 500), attempt: i + 1, result: 'error',
+                    error: e.toString().slice(0, 500), code: this._sanitizeCode(code).slice(0, 4000), output: code_output.slice(0, 1500) });
                 if (!first_failure) first_failure = '```' + this._sanitizeCode(code) + '```\n' + code_output + '\nERROR: ' + e.toString();
 
                 messages.push({
