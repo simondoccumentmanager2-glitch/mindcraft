@@ -558,11 +558,18 @@ function describeShape(bot, xa, ya, za, xb, yb, zb) {
         const pts = [];
         for (let x = xa; x <= xb; x++) for (let z = za; z <= zb; z++) if (solid(x, y, z)) pts.push([x, z]);
         if (pts.length === 0) { out.push(`y${y}: empty`); continue; }
+        // Name the odd blocks out (a few of a type among many of another) with exact coordinates.
+        const byName = {};
+        for (const [x, z] of pts) { const n = bot.blockAt(new Vec3(x, y, z)).name; (byName[n] ??= []).push([x, z]); }
+        const names = Object.keys(byName).sort((a, b) => byName[b].length - byName[a].length);
+        const odd = names.length > 1 ? names.slice(1).filter(n => byName[n].length <= 6)
+            .map(n => `${n} at ${byName[n].map(([x, z]) => `(${x},${y},${z})`).join(' ')}`) : [];
+        const oddNote = odd.length ? `; mostly ${names[0]}, also ${odd.join('; ')}` : '';
         const [x0, x1] = [Math.min(...pts.map(p => p[0])), Math.max(...pts.map(p => p[0]))];
         const [z0, z1] = [Math.min(...pts.map(p => p[1])), Math.max(...pts.map(p => p[1]))];
         const area = (x1 - x0 + 1) * (z1 - z0 + 1);
         const where = `${span(x0, x1, 'x')} ${span(z0, z1, 'z')}`;
-        if (pts.length === area) { out.push(`y${y}: filled layer ${where} (${area} of ${area})`); continue; }
+        if (pts.length === area) { out.push(`y${y}: filled layer ${where} (${area} of ${area})${oddNote}`); continue; }
         const has = new Set(pts.map(([x, z]) => x + ',' + z));
         const rowsAlong = (axis) => { // all spots on up to 3 full straight rows?
             const key = axis === 'x' ? (p) => p[1] : (p) => p[0];
@@ -573,8 +580,8 @@ function describeShape(bot, xa, ya, za, xb, yb, zb) {
             return len >= 3 && ks.length <= 3 && ks.every(k => groups[k] === len) ? ks : null;
         };
         const rx = rowsAlong('x'), rz = rx ? null : rowsAlong('z');
-        if (rx) { out.push(`y${y}: ${rx.length === 1 ? 'one row' : rx.length + ' rows'} along x (${span(x0, x1, 'x')}) at ${rx.map(k => 'z' + k).join(', ')}`); continue; }
-        if (rz) { out.push(`y${y}: ${rz.length === 1 ? 'one row' : rz.length + ' rows'} along z (${span(z0, z1, 'z')}) at ${rz.map(k => 'x' + k).join(', ')}`); continue; }
+        if (rx) { out.push(`y${y}: ${rx.length === 1 ? 'one row' : rx.length + ' rows'} along x (${span(x0, x1, 'x')}) at ${rx.map(k => 'z' + k).join(', ')}${oddNote}`); continue; }
+        if (rz) { out.push(`y${y}: ${rz.length === 1 ? 'one row' : rz.length + ' rows'} along z (${span(z0, z1, 'z')}) at ${rz.map(k => 'x' + k).join(', ')}${oddNote}`); continue; }
         const ringOpen = [], inside = [];
         let ringN = 0;
         for (let x = x0; x <= x1; x++) for (let z = z0; z <= z1; z++) {
@@ -587,9 +594,9 @@ function describeShape(bot, xa, ya, za, xb, yb, zb) {
             let line = `y${y}: walls around ${where}, ${ringSolid}/${ringN} solid`;
             if (ringOpen.length) line += `, gaps: ${list(ringOpen)}`;
             line += inside.length === 0 ? ', inside empty' : `, inside solid at: ${list(inside)}`;
-            out.push(line);
+            out.push(line + oddNote);
         } else {
-            out.push(`y${y}: ${pts.length} solid spots within ${where}: ${list(pts)}`);
+            out.push(`y${y}: ${pts.length} solid spots within ${where}: ${list(pts)}${oddNote}`);
         }
     }
     return out.join('\n');

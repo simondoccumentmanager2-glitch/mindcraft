@@ -2549,45 +2549,6 @@ export function planBox(x1, y1, z1, x2, y2, z2, block, hollow=false) {
     return plan;
 }
 
-export function planRoof(x1, z1, x2, z2, wallTopY, block, style='gable') {
-    /**
-     * Make a plan for a roof that sits right on top of the walls (first layer at wallTopY+1).
-     * gable: two slopes that step in one block per layer along the longer side, with the two end
-     * triangles filled. hip: rings that step in on all four sides. flat: one layer.
-     * @param {number} x1, z1, x2, z2, outside corners of the walls.
-     * @param {number} wallTopY, the y of the top row of the walls.
-     * @param {string} block, the roof block.
-     * @param {string} style, 'gable', 'hip' or 'flat'. Defaults to 'gable'.
-     * @returns {Object[]} the plan, for skills.buildPlan.
-     **/
-    const [xa, xb] = [Math.min(x1, x2), Math.max(x1, x2)].map(Math.floor);
-    const [za, zb] = [Math.min(z1, z2), Math.max(z1, z2)].map(Math.floor);
-    const y0 = Math.floor(wallTopY) + 1;
-    const plan = [];
-    if (style === 'flat') return planBox(xa, y0, za, xb, y0, zb, block);
-    if (style === 'hip') {
-        for (let k = 0; xa + k <= xb - k && za + k <= zb - k; k++) {
-            for (let x = xa + k; x <= xb - k; x++) for (let z = za + k; z <= zb - k; z++)
-                if (x === xa + k || x === xb - k || z === za + k || z === zb - k) plan.push({ x, y: y0 + k, z, block });
-        }
-        return plan;
-    }
-    // gable: ridge runs along the longer side
-    const alongX = (xb - xa) >= (zb - za);
-    const [la, lb] = alongX ? [xa, xb] : [za, zb];   // along the ridge
-    const [sa, sb] = alongX ? [za, zb] : [xa, xb];   // across the ridge
-    const at = (l, s, y) => alongX ? { x: l, y, z: s, block } : { x: s, y, z: l, block };
-    for (let k = 0; sa + k <= sb - k; k++) {
-        const y = y0 + k;
-        for (let l = la; l <= lb; l++) {
-            plan.push(at(l, sa + k, y));
-            if (sb - k !== sa + k) plan.push(at(l, sb - k, y));
-        }
-        for (let s = sa + k + 1; s < sb - k; s++) { plan.push(at(la, s, y)); plan.push(at(lb, s, y)); }
-    }
-    return plan;
-}
-
 export function gapBelow(bot, plan, maxDepth=8) {
     /**
      * For a plan, how many empty blocks lie between its lowest layer and the nearest block below

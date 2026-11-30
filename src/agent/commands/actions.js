@@ -374,7 +374,7 @@ export const actionsList = [
     },
     {
         name: '!fillBox',
-        description: 'Fill EVERY empty spot of a SOLID box with one block type, and check the result. For floors, flat layers, single blocks (same corner twice), clearing (air), trenches (air), water, tilling (farmland) and planting (wheat, carrots, potatoes or beetroots at the y above the farmland). Spots that already hold another block are left alone (clear them with air first to replace them). Never use it for a roof: it makes flat slabs; use !buildRoof. For walls use !fillWalls; for a single gap use the same corner twice. Run again to continue a job that stopped.',
+        description: 'Fill EVERY empty spot of a SOLID box with one block type, and check the result. For floors, flat layers, single blocks (same corner twice), clearing (air), trenches (air), water, tilling (farmland) and planting (wheat, carrots, potatoes or beetroots at the y above the farmland). Spots that already hold another block are left alone (to remove only certain types, such as leaves, use !clearBlocks). Never use it across a roof or a wall top: it makes a flat slab. For walls use !fillWalls; for a single gap use the same corner twice. Run again to continue a job that stopped.',
         params: {
             'block': { type: 'string', description: 'Block for every spot: a block name, air, water or farmland.' },
             'x1': { type: 'int', description: 'First corner x.', domain: [-Infinity, Infinity] },
@@ -389,38 +389,31 @@ export const actionsList = [
             const gap = skills.gapBelow(agent.bot, plan);
             if (gap !== 0) {
                 const what = gap < 0 ? 'nothing within 8 blocks below it' : `a gap of ${gap} empty block${gap === 1 ? '' : 's'} between it and the blocks below`;
-                skills.log(agent.bot, `Note: this layer floats, with ${what}. If it is meant to sit on walls or a floor, the lowest y should be one above them. For a roof use !buildRoof.`);
+                skills.log(agent.bot, `Note: this layer floats, with ${what}. If it is meant to sit on walls or a floor, the lowest y should be one above them.`);
             }
             await skills.buildPlan(agent.bot, plan, 600, true);
         })
     },
     {
-        name: '!buildRoof',
-        description: 'Build a roof that sits right on top of existing walls and check the result. Give the outside corners of the walls and the y of the top row of the walls; the roof starts one above. style gable = two slopes stepping in one block per layer, ridge along the longer side, ends closed; hip = steps in on all four sides; flat = one layer. Blocks already there are left alone (clear the old roof with !fillBox air first). Run again to continue.',
+        name: '!clearBlocks',
+        description: 'Remove only the listed block types inside a box (for example leaves, logs or dirt in a wall line), leaving every other block alone, and check the result. Safer than !fillBox air, which removes everything.',
         params: {
-            'block': { type: 'string', description: 'Roof block, for example oak_planks.' },
-            'x1': { type: 'int', description: 'Wall corner x.', domain: [-Infinity, Infinity] },
-            'z1': { type: 'int', description: 'Wall corner z.', domain: [-Infinity, Infinity] },
-            'x2': { type: 'int', description: 'Opposite wall corner x.', domain: [-Infinity, Infinity] },
-            'z2': { type: 'int', description: 'Opposite wall corner z.', domain: [-Infinity, Infinity] },
-            'wallTopY': { type: 'int', description: 'y of the top row of the walls.', domain: [-64, 320] },
-            'style': { type: 'string', description: 'gable, hip or flat.' },
+            'blockTypes': { type: 'string', description: 'Block types to remove, separated by commas, for example "birch_leaves,birch_log".' },
+            'x1': { type: 'int', description: 'First corner x.', domain: [-Infinity, Infinity] },
+            'y1': { type: 'int', description: 'First corner y.', domain: [-64, 320] },
+            'z1': { type: 'int', description: 'First corner z.', domain: [-Infinity, Infinity] },
+            'x2': { type: 'int', description: 'Opposite corner x.', domain: [-Infinity, Infinity] },
+            'y2': { type: 'int', description: 'Opposite corner y.', domain: [-64, 320] },
+            'z2': { type: 'int', description: 'Opposite corner z.', domain: [-Infinity, Infinity] },
         },
-        perform: runAsAction(async (agent, block, x1, z1, x2, z2, wallTopY, style) => {
-            style = String(style || 'gable').toLowerCase();
-            if (!['gable', 'hip', 'flat'].includes(style)) { skills.log(agent.bot, `Unknown roof style "${style}". Use gable, hip or flat.`); return; }
-            const [xa, xb] = [Math.min(x1, x2), Math.max(x1, x2)];
-            const [za, zb] = [Math.min(z1, z2), Math.max(z1, z2)];
-            const ring = skills.planBox(xa, wallTopY, za, xb, wallTopY, zb, 'x').filter(p => p.x === xa || p.x === xb || p.z === za || p.z === zb);
-            const isWall = p => { const b = agent.bot.blockAt(Vec3(p.x, p.y, p.z)); return b && !['air', 'cave_air', 'void_air', 'water'].includes(b.name); };
-            const filled = ring.filter(isWall).length;
-            const above = ring.map(p => ({ ...p, y: p.y + 1 })).filter(isWall).length;
-            if (filled < ring.length / 2) {
-                skills.log(agent.bot, `Stopped: only ${filled} of ${ring.length} wall-top spots at y${wallTopY} hold a block, so y${wallTopY} is not the top of these walls. Scan the walls (!scan) and give the y of their top row.`);
-                return;
-            }
-            if (above > ring.length / 2) skills.log(agent.bot, `Note: ${above} of ${ring.length} spots at y${wallTopY + 1} are already filled; the walls may go higher than y${wallTopY}.`);
-            await skills.buildPlan(agent.bot, skills.planRoof(xa, za, xb, zb, wallTopY, block, style), 600, true);
+        perform: runAsAction(async (agent, blockTypes, x1, y1, z1, x2, y2, z2) => {
+            const types = String(blockTypes).split(',').map(t => t.trim().toLowerCase().replace(/^minecraft:/, '')).filter(Boolean);
+            const plan = skills.planBox(x1, y1, z1, x2, y2, z2, 'air').filter(p => {
+                const b = agent.bot.blockAt(Vec3(p.x, p.y, p.z));
+                return b && types.includes(b.name);
+            });
+            if (plan.length === 0) { skills.log(agent.bot, `No ${types.join(' or ')} in that box; nothing to clear.`); return; }
+            await skills.buildPlan(agent.bot, plan, 600, false);
         })
     },
     {
