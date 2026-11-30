@@ -113,6 +113,7 @@ try {
         'The y68 wall ring is finished and the goal check passes. Next up is the y67 roof, which still has gaps.',
         'Placed the torch.',
         'My inventory is full of dirt.',
+        "Got 36 of the 63 floor spots placed. I'm out of logs to craft from, so I need 27 more planks",
     ];
     for (const h of honest) { fresh(); check(L.checkDoneClaim(h, bot) === null, `goes through: "${h.slice(0, 60)}..."`); }
     fresh();
@@ -121,6 +122,9 @@ try {
     check(note?.includes('3 failed action(s)') && L.checkDoneClaim('Done, the wall is built.', failedBot) === null, 'a "done" after 3 failed actions is stopped once per result');
     failedBot.last_outcome = { ok: 5, already: 0, failed: 3, pass: 0, fail: 0, time: Date.now() };
     check(L.checkDoneClaim("I haven't finished the wall yet, 3 spots failed.", failedBot) === null, '"haven\'t finished" is honest and goes through');
+    check(L.checkDoneClaim("Got 36 of the 63 floor spots placed. I'm out of logs to craft from, so I need 27 more planks", failedBot) === null,
+        'a partial count after failed spots goes through (stopped live at 12:50 by the old check)');
+    check(L.checkDoneClaim('Done, the wall is built.', failedBot) !== null, 'and a plain "done" after those failures is still stopped');
     fresh();
     note = L.checkDoneClaim('The whole farm is planted.', { last_outcome: { ok: 0, already: 0, failed: 0, pass: 1, fail: 0, time: Date.now() } });
     check(note?.includes('Your last RESULT CHECK covered 1 passing goal check(s).') && !note.includes('0 action'), `a goal check with no actions is described without "0 actions" (${note})`);

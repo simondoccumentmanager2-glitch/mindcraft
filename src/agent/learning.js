@@ -462,8 +462,12 @@ If the difference was just luck or nothing general can be learned, reply exactly
         // "nothing missing" and "nothing left" are claims, not doubts.
         const m = String(message || '').toLowerCase()
             .replace(/\b(nothing|none)( else)?('s| is| are)? (missing|left)\b/g, 'all');
-        // An honest "not yet" or partial count goes through. ("n't" has no word break before it.)
-        if (/\b(not|failed|couldn't|missing|except|but|still|almost|nearly)\b|n't\b/.test(m)) return null;
+        // An honest partial count goes through: "36 of the 63", "14/16". Seen live at 12:50: the
+        // old check stopped "Got 36 of the 63 floor spots placed..." and dropped his next command.
+        for (const [, a, b] of m.matchAll(/\b(\d+)\s*(?:of|out of|\/)\s*(?:the\s+)?(\d+)\b/g))
+            if (Number(a) < Number(b)) return null;
+        // So does an honest "not yet". ("n't" has no word break before it.)
+        if (/\b(not|failed|couldn't|missing|except|but|still|almost|nearly|short|remaining|to go)\b|n't\b|\bneeds?\b[^.!?]{0,30}\bmore\b|\bout of (?!\d)/.test(m)) return null;
         const doneWords = /\b(done|finished|complete|completed|built|all set|in place|ready|it's up|tilled|planted|placed)\b/.test(m);
         if (!doneWords) return null;
         const now = Date.now();
