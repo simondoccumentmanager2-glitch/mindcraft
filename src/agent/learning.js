@@ -650,6 +650,7 @@ Write ONE general lesson (under 180 characters) about what made the difference, 
 Compare the two commands first: if only their settings differ (a height, a position, a count, a block), the lesson is
 about how to choose that setting, said generally (for example: give the y of the ground block, not the air above it).
 Only name a cause the two tries show. No coordinates, no names of players, no story.
+Describe a message by what it means, not word for word: messages are reworded when the bot is updated.
 If the difference was just luck or nothing general can be learned, reply exactly NONE.`;
         const clip = (t) => String(t || '').slice(0, 1500);
         const user = `Kind of action: ${kind}\n\nFAILED TRY:\n${clip(failed)}\n\nTRY THAT WORKED:\n${clip(worked)}`;
