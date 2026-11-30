@@ -2177,6 +2177,11 @@ export async function useToolOn(bot, toolName, targetName) {
 // failed placement can't pass as done even when the calling code ignores the return value.
 // ---------------------------------------------------------------------------------------------
 
+// Crop blocks and the item that plants them.
+const CROP_SEED = { wheat: 'wheat_seeds', carrots: 'carrot', potatoes: 'potato', beetroots: 'beetroot_seeds',
+    melon_stem: 'melon_seeds', pumpkin_stem: 'pumpkin_seeds' };
+const SEED_ITEMS = new Set(Object.values(CROP_SEED));
+
 export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dontCheat=false) {
         /**
      * Place the given block type at the given position. It will build off from any adjacent blocks. Will fail if there is a block in the way or nothing to build off of.
@@ -2193,6 +2198,13 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dont
      * await skills.placeBlock(bot, "oak_log", p.x + 2, p.y, p.x);
      * await skills.placeBlock(bot, "torch", p.x + 1, p.y, p.x, 'side');
      **/
+    // Planting: a crop is placed as its seed item, and on top of farmland, never in its place.
+    // The old code broke the farmland "in the way" when asked to put seeds at the soil's spot.
+    if (CROP_SEED[blockType]) blockType = CROP_SEED[blockType];
+    if (SEED_ITEMS.has(blockType) && bot.blockAt(new Vec3(Math.floor(x), Math.floor(y), Math.floor(z)))?.name === 'farmland') {
+        log(bot, `Planting ${blockType} on the farmland at y=${Math.floor(y)}, so the seed goes at y=${Math.floor(y) + 1}.`);
+        y = Math.floor(y) + 1;
+    }
     return ledger.tracked(bot, async (top, reasonOf) => {
         const pos = new Vec3(Math.floor(x), Math.floor(y), Math.floor(z));
         const what = blockType === 'air' ? 'clear block' : `place ${blockType}`;
@@ -2548,7 +2560,7 @@ export async function buildPlan(bot, plan, timeLimitSeconds=600) {
     for (const s of all) {
         if (isRight(s) || s.block === 'air') continue;
         const item = s.block === 'farmland' ? null : s.block === 'water' ? 'water_bucket'
-            : s.block === 'redstone_wire' ? 'redstone' : s.block;
+            : s.block === 'redstone_wire' ? 'redstone' : CROP_SEED[s.block] || s.block;
         if (item && item !== 'water_bucket') need[item] = (need[item] || 0) + 1;
     }
     const have = world.getInventoryCounts(bot);
@@ -2579,8 +2591,9 @@ export async function buildPlan(bot, plan, timeLimitSeconds=600) {
             if (bot.interrupt_code) { log(bot, 'buildPlan interrupted.'); break; }
             if (Date.now() > deadline) { timedOut = true; break; }
             if (isRight(s)) continue;
-            if (missing[s.block] && !(world.getInventoryCounts(bot)[s.block] > 0)) {
-                lastReason.set(s, `no ${s.block} left`);
+            const item = CROP_SEED[s.block] || s.block;
+            if (missing[item] && !(world.getInventoryCounts(bot)[item] > 0)) {
+                lastReason.set(s, `no ${item} left`);
                 continue;
             }
             const outBefore = bot.output.length;

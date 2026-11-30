@@ -363,7 +363,7 @@ export const actionsList = [
     },
     {
         name: '!fillBox',
-        description: 'Make every spot in a box one block type, and check the result. Works for walls, floors, roofs, single blocks (same corner twice), clearing (air), digging trenches (air), filling with water (water) and tilling (farmland). Skips spots already right, places with support first, and reports exactly which spots failed and why. Run it again to continue a job that stopped.',
+        description: 'Make every spot in a box one block type, and check the result. Works for walls, floors, roofs, single blocks (same corner twice), clearing (air), digging trenches (air), filling with water (water), tilling (farmland) and planting (wheat, carrots, potatoes or beetroots at the y above the farmland). Skips spots already right, places with support first, and reports exactly which spots failed and why. Run it again to continue a job that stopped.',
         params: {
             'block': { type: 'string', description: 'Block for every spot: a block name, air, water or farmland.' },
             'x1': { type: 'int', description: 'First corner x.', domain: [-Infinity, Infinity] },
