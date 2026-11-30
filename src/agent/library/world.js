@@ -512,6 +512,8 @@ export function renderBox(bot, x1, y1, z1, x2, y2, z2, maxBlocks = 600) {
     const volume = (xb - xa + 1) * (yb - ya + 1) * (zb - za + 1);
     if (volume > maxBlocks) {
         const layer = (xb - xa + 1) * (zb - za + 1);
+        if (layer > maxBlocks)
+            return `That box is ${volume} blocks; scan at most ${maxBlocks} at a time. One y level of it is already ${layer} blocks (${xb - xa + 1} x ${zb - za + 1}), so split it along x or z as well.`;
         const layers = Math.max(1, Math.floor(maxBlocks / layer));
         return `That box is ${volume} blocks; scan at most ${maxBlocks} at a time.` + (layers <= yb - ya
             ? ` This area fits ${layers} y level${layers === 1 ? '' : 's'} per scan: start with y${ya}..y${Math.min(yb, ya + layers - 1)}.`

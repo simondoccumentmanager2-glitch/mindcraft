@@ -588,6 +588,14 @@ async function collectBlockRaw(bot, blockType, num=1, exclude=null) {
                 await bot.collectBlock.collect(block);
                 success = true;
             }
+            // collect() also returns when its walk was stopped; count only blocks really gone.
+            if (success && !isLiquid) {
+                const now = bot.blockAt(block.position);
+                if (now && now.name === block.name) {
+                    success = false;
+                    log(bot, `The ${block.name} at (${block.position.x},${block.position.y},${block.position.z}) is still there.`);
+                }
+            }
             if (success)
                 collected++;
             await autoLight(bot);
@@ -619,7 +627,7 @@ export async function pickupNearbyItems(bot) {
      * await skills.pickupNearbyItems(bot);
      **/
     const distance = 8;
-    const getNearestItem = bot => bot.nearestEntity(entity => entity.name === 'item' && bot.entity.position.distanceTo(entity.position) < distance);
+    const getNearestItem = bot => bot.nearestEntity(entity => entity.name === 'item' && !bot.discarded_items?.has(entity.id) && bot.entity.position.distanceTo(entity.position) < distance);
     let nearestItem = getNearestItem(bot);
     let pickedUp = 0;
     while (nearestItem) {
@@ -1116,7 +1124,6 @@ export async function giveToPlayer(bot, itemType, username, num=1) {
     }
     await goToPlayer(bot, username, 3);
     // if we are 2 below the player
-    log(bot, bot.entity.position.y, player.position.y);
     if (bot.entity.position.y < player.position.y - 1) {
         await goToPlayer(bot, username, 1);
     }
@@ -2511,7 +2518,7 @@ export async function goToPosition(bot, x, y, z, min_distance=2) {
     return ledger.tracked(bot, async (top, reasonOf) => {
         // A goal given as the floor block (e.g. y=63 for a floor you stand on at y=64) is moved up
         // to the space above it, so the pathfinder doesn't dig into the floor to get there.
-        if (x != null && y != null && z != null) {
+        if (x != null && y != null && z != null && min_distance <= 1) {
             const t = bot.blockAt(new Vec3(Math.floor(x), Math.floor(y), Math.floor(z)));
             const up = t && bot.blockAt(t.position.offset(0, 1, 0));
             if (t && t.boundingBox === 'block' && up && up.boundingBox === 'empty') {

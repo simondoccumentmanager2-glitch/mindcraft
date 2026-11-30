@@ -34,7 +34,10 @@ export class AgentProcess {
         this.count_id = count_id;
         this.running = true;
 
-        let args = [init_agent_path, this.name];
+        // The default heap (about 1 GB here) ran out at 14:19 during a long path search; the
+        // container has 2 GB. AGENT_MAX_HEAP_MB overrides it.
+        const heapMb = Number(process.env.AGENT_MAX_HEAP_MB) || 1536;
+        let args = [`--max-old-space-size=${heapMb}`, init_agent_path, this.name];
         args.push('-n', this.name);
         args.push('-c', count_id);
         if (load_memory)

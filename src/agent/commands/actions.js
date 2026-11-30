@@ -1,5 +1,6 @@
 import * as skills from '../library/skills.js';
 import * as world from '../library/world.js';
+import pf from 'mineflayer-pathfinder';
 import Vec3 from 'vec3';
 import settings from '../settings.js';
 import convoManager from '../conversation.js';
@@ -314,26 +315,52 @@ export const actionsList = [
         perform: runAsAction(async (agent, item_name, num) => {
             const bot = agent.bot;
             const start_loc = bot.entity.position.clone();
-            // Step away first so the items aren't picked straight back up; in a tight spot drop in place.
+            // Step away first so the items aren't picked straight back up, and not onto an earlier
+            // pile (walking over items picks them up); in a tight spot drop in place.
+            const piles = (bot.discard_piles || []).filter(p => p.distanceTo(start_loc) < 16);
+            const awayGoal = (d) => {
+                const goals = [new pf.goals.GoalInvert(new pf.goals.GoalNear(start_loc.x, start_loc.y, start_loc.z, d))];
+                for (const p of piles) goals.push(new pf.goals.GoalInvert(new pf.goals.GoalNear(p.x, p.y, p.z, 2)));
+                return goals.length === 1 ? goals[0] : new pf.goals.GoalCompositeAll(goals);
+            };
             let moved = false;
             for (const d of [5, 3]) {
-                try { await skills.moveAway(bot, d); } catch (err) { /* no path from here */ }
+                try { await skills.goToGoal(bot, awayGoal(d)); } catch (err) { /* no path from here */ }
                 if (bot.interrupt_code) return;
                 if (bot.entity.position.distanceTo(start_loc) >= d - 0.5) { moved = true; break; }
             }
-            if (!moved) skills.log(bot, `No room to move away from (${start_loc.floored().x}, ${start_loc.floored().y}, ${start_loc.floored().z}); dropping where you stand.`);
+            const fmt = (p) => `(${Math.floor(p.x)}, ${Math.floor(p.y)}, ${Math.floor(p.z)})`;
+            if (!moved) skills.log(bot, `No room to move away from ${fmt(start_loc)}; dropping where you stand.`);
             const count = () => world.getInventoryCounts(bot)[item_name] || 0;
             const had = count();
             const ok = await skills.discard(bot, item_name, num);
             if (!ok) return;
-            if (!moved) {
-                const left = count();
-                await new Promise(r => setTimeout(r, 2500)); // dropped items can be picked up after 2 s
-                const back = count() - left;
-                if (back > 0) skills.log(bot, `${back} of the ${had - left} ${item_name} came back into your inventory: you are standing on them.`);
-                return;
+            const tossed = had - count();
+            await new Promise(r => setTimeout(r, 2500)); // dropped items can be picked up after 2 s
+            // Where the items landed. Item collecting leaves them alone from now on.
+            const droppedName = (e) => { try { return e.getDroppedItem?.()?.name; } catch (err) { return undefined; } };
+            const drops = Object.values(bot.entities).filter(e => e.name === 'item'
+                && e.position.distanceTo(bot.entity.position) < 8
+                && [undefined, item_name].includes(droppedName(e)));
+            if (!bot.discarded_items || bot.discarded_items.size > 1000) bot.discarded_items = new Set();
+            for (const e of drops) bot.discarded_items.add(e.id);
+            const me = bot.entity.position;
+            const pile = drops.length ? drops.map(e => e.position).sort((p, q) => p.distanceTo(me) - q.distanceTo(me))[0] : null;
+            if (pile) {
+                skills.log(bot, `The dropped ${item_name} lie at ${fmt(pile)}.`);
+                bot.discard_piles = [...(bot.discard_piles || []), pile.clone()].slice(-20);
             }
-            try { await skills.goToPosition(bot, start_loc.x, start_loc.y, start_loc.z, 0); } catch (err) { /* stay here */ }
+            let back = count() - (had - tossed);
+            if (moved && back <= 0) {
+                const flat = (p, q) => Math.hypot(p.x - q.x, p.z - q.z);
+                if (pile && flat(pile, start_loc) < 2.5)
+                    skills.log(bot, `Not walking back to ${fmt(start_loc)}: the dropped items lie there, and walking onto them picks them up.`);
+                else {
+                    try { await skills.goToPosition(bot, start_loc.x, start_loc.y, start_loc.z, 0); } catch (err) { /* stay here */ }
+                    back = count() - (had - tossed);
+                }
+            }
+            if (back > 0) skills.log(bot, `${back} of the ${tossed} ${item_name} came back into your inventory.`);
         })
     },
     {

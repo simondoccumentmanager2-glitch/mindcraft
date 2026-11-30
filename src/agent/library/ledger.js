@@ -22,7 +22,41 @@ function entries(bot) {
 export function reset(bot) {
     bot.ledger = [];
     bot._changes = new Map();
+    bot._inv_start = inventorySnapshot(bot);
     watchChanges(bot);
+}
+
+// What the inventory held when the action started, so the summary can say what came and went
+// (pickups, drops, crafting, a tool that wore out), whichever skill or code caused it.
+export function inventorySnapshot(bot) {
+    try {
+        if (typeof bot.inventory?.items !== 'function') return null;
+        const counts = {}, uses = {};
+        for (const it of bot.inventory.items()) {
+            if (!it?.name) continue;
+            counts[it.name] = (counts[it.name] || 0) + it.count;
+            if (it.maxDurability) (uses[it.name] ??= []).push(it.maxDurability - (it.durabilityUsed || 0));
+        }
+        return { counts, uses };
+    } catch { return null; }
+}
+
+function inventoryText(bot) {
+    const a = bot._inv_start, b = inventorySnapshot(bot);
+    if (!a || !b) return '';
+    const names = new Set([...Object.keys(a.counts), ...Object.keys(b.counts)]);
+    const plus = [], minus = [];
+    for (const n of names) {
+        const d = (b.counts[n] || 0) - (a.counts[n] || 0);
+        if (d > 0) plus.push(`+${d} ${n}`);
+        else if (d < 0) {
+            let note = '';
+            if (a.uses[n]?.length) note = ` (it had ${Math.min(...a.uses[n])} use${Math.min(...a.uses[n]) === 1 ? '' : 's'} left)`;
+            minus.push(`${d} ${n}${note}`);
+        }
+    }
+    if (!plus.length && !minus.length) return '';
+    return `\nINVENTORY CHANGES during this action: ${[...plus, ...minus].join(', ')}.`;
 }
 
 // World changes near Yosi during an action, read from the server's block updates. The output then
@@ -198,7 +232,7 @@ export function placedNameMatches(itemName, blockName) {
 // The text printed under an action's output. Empty when nothing was recorded.
 export function summary(bot) {
     const list = entries(bot);
-    const changes = changesText(bot);
+    const changes = changesText(bot) + inventoryText(bot);
     if (list.length === 0) return changes;
     const c = counts(bot);
     const actions = c.ok + c.already + c.failed;

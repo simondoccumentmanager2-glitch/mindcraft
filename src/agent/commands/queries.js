@@ -73,10 +73,15 @@ export const queryList = [
         perform: function (agent) {
             let bot = agent.bot;
             let inventory = world.getInventoryCounts(bot);
+            const uses = {}; // tools and armor wear out; show how many uses each has left
+            try {
+                for (const it of bot.inventory.items())
+                    if (it?.maxDurability) (uses[it.name] ??= []).push(it.maxDurability - (it.durabilityUsed || 0));
+            } catch (e) { /* durability unknown */ }
             let res = 'INVENTORY';
             for (const item in inventory) {
                 if (inventory[item] && inventory[item] > 0)
-                    res += `\n- ${item}: ${inventory[item]}`;
+                    res += `\n- ${item}: ${inventory[item]}` + (uses[item] ? ` (uses left: ${uses[item].join(', ')})` : '');
             }
             if (res === 'INVENTORY') {
                 res += ': Nothing';
