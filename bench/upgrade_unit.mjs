@@ -30,6 +30,29 @@ check(pick(31, 2, '2026-12-15T12:00:00Z') === 'claude-haiku-5-5', 'Dec 15, $2 of
 check(pick(70, 0, '2026-12-31T09:00:00Z') === 'claude-sonnet-5-5', 'Dec 31 with $10 left: today may use up to $5 on the upgrade');
 check(pick(30, 1, '2026-12-15T12:00:00Z', { ...P, upgrade: { model: 'claude-sonnet-5-5', share: 0.25 } }) === 'claude-haiku-5-5', 'share 0.25: $1 is over a quarter of $3.00, base model');
 check(pick(1, 0, '2026-12-15T12:00:00Z', { budget: { monthly_usd: 80 } }) === 'claude-haiku-5-5', 'no upgrade set: always the base model');
+// Savings for days off (budget.play_days_per_month), asked for on 30 Nov so quiet days save up smart
+// time for his days off. December: $85 over 31 days is $2.74 a day.
+const D = { budget: { monthly_usd: 85, play_days_per_month: 8 }, upgrade: { model: 'claude-sonnet-5-5', share: 0.8 } };
+const budgetOn = (month, today, iso, params) => model(month, today, iso.slice(0, 10), params)._dayBudget(85, { total_usd: month, by_day: { [iso.slice(0, 10)]: today } }, at(iso));
+// Dec 11 after ten quiet days at $0.30: $24.42 saved, 21 days left, about 5 of them days off -> $2.74 + $4.88.
+check(Math.abs(budgetOn(3, 0, '2026-12-11T12:00:00Z', D) - (85 / 31 + (85 / 31 * 10 - 3) / 5)) < 1e-9, 'Dec 11 after 10 quiet days: today may spend its share plus a fifth of the savings ($7.63)');
+check(pick(8, 5, '2026-12-11T12:00:00Z', D) === 'claude-sonnet-5-5', 'Dec 11, $5 spent today after quiet days: still Sonnet (under 0.8 x $7.63)');
+check(pick(9.5, 6.5, '2026-12-11T12:00:00Z', D) === 'claude-haiku-5-5', 'Dec 11, $6.50 spent today: over 0.8 x $7.63, Haiku for the rest of the day');
+check(pick(8, 5, '2026-12-11T12:00:00Z', { ...D, budget: { monthly_usd: 85 } }) === 'claude-haiku-5-5', 'without play days the savings are spread over every day left: $5 is over 0.8 x $3.90');
+check(Math.abs(budgetOn(40, 0, '2026-12-11T12:00:00Z', D) - (85 - 40) / 21) < 1e-9, 'Dec 11 after spending $40 (more than earned): the overspend is spread over all 21 days left, as before');
+check(Math.abs(budgetOn(60, 0, '2026-12-31T08:00:00Z', D) - 25) < 1e-9, 'Dec 31: today may use everything left ($25)');
+{
+    // A week of days off from Dec 20 after quiet days at $0.30: each day off gets a part of the savings, none gets all of it.
+    let spent = 19 * 0.3, firsts = [];
+    for (let d = 20; d <= 26; d++) {
+        const iso = `2026-12-${d}T12:00:00Z`;
+        const b = budgetOn(spent, 0, iso, D);
+        firsts.push(b);
+        spent += b; // a long day of play uses all of it
+    }
+    check(firsts[0] < 85 - 19 * 0.3 - 2 && firsts.every(b => b > 85 / 31), `a week of days off shares the savings (${firsts.map(b => '$' + b.toFixed(2)).join(', ')})`);
+    check(spent <= 85 + 1e-9, `that week never goes over the month's cap ($${spent.toFixed(2)} of $85 by Dec 26)`);
+}
 const c = new Claude('claude-haiku-5-5', null, { ...P, max_tokens: 10 });
 check(c.params.upgrade === undefined && c.params.budget === undefined, 'upgrade and budget are not sent to the API');
 {
@@ -161,11 +184,106 @@ try {
     calls.length = 0;
     await c.sendRequest([], 'save memory');
     results.push([calls[0]?.system === 'save memory', 'no cache split: the system prompt is sent as before']);
-    // Everything before $CACHE_SPLIT in the real profile must be the same on every request.
-    const head = profile.conversing.split('$CACHE_SPLIT')[0];
-    const placeholders = [...new Set(head.match(/\$[A-Z_]+/g) || [])].sort().join(' ');
-    results.push([profile.conversing.includes('$CACHE_SPLIT') && placeholders === '$COMMAND_DOCS $NAME',
-        `profile: only unchanging parts before the cache split (found: ${placeholders})`]);
+    // The real profile's three parts: unchanging, now and then, every turn.
+    const parts = profile.conversing.split('$CACHE_SPLIT');
+    const names = (t) => [...new Set(t.match(/\$[A-Z_]+/g) || [])].sort().join(' ');
+    results.push([parts.length === 3 && names(parts[0]) === '$COMMAND_DOCS $NAME',
+        `profile: only unchanging parts before the first cache split (found: ${names(parts[0])})`]);
+    results.push([names(parts[1] || '') === '$MEMORY $SELF_PROMPT $SKILLS_AND_AREAS',
+        `profile: goal, memory and skills between the splits (found: ${names(parts[1] || '')})`]);
+    results.push([names(parts[2] || '') === '$EXAMPLES $INVENTORY $LESSONS_NOW $STATS',
+        `profile: what changes every turn after the second split (found: ${names(parts[2] || '')})`]);
+    for (const k of ['model', 'code_model']) {
+        const b = profile[k].params.budget;
+        results.push([b.monthly_usd === 85 && b.by_month['2026-11'] === 35 && b.play_days_per_month === 8,
+            `profile ${k}: December on $85 (under Anthropic's $100), November $35, savings for 8 days off a month`]);
+    }
+
+    // 10. Three parts: the conversation is cached too, and what changes every turn goes after it.
+    const three = `static intro and docs${CACHE_SPLIT}goal, memory, skills${CACHE_SPLIT}lessons now, stats, inventory`;
+    const strip = (msgs) => JSON.parse(JSON.stringify(msgs, (k, v) => k === 'cache_control' ? undefined : v));
+    const marks = (body) => JSON.stringify(body).split('"cache_control"').length - 1;
+    const convo = [
+        { role: 'user', content: 'simon: build a wall' },
+        { role: 'assistant', content: 'On it! !fillBox("stone", 0, 64, 0, 4, 66, 0)' },
+        { role: 'system', content: 'Code output: Filled 15 blocks.' },
+        { role: 'user', content: 'simon: nice' },
+    ];
+    c = new Claude('claude-haiku-5-5', null, { budget: { monthly_usd: 80 } });
+    calls = fakeApi(c);
+    await c.sendRequest(JSON.parse(JSON.stringify(convo)), three);
+    let b1 = calls[0];
+    const lastMsg = b1.messages[b1.messages.length - 1];
+    const lastTurn = b1.messages[b1.messages.length - 2];
+    results.push([b1.system.length === 2 && b1.system.every(x => x.cache_control?.type === 'ephemeral') && b1.system[1].text === 'goal, memory, skills',
+        'three parts: the unchanging start and the now-and-then middle are two cached system blocks']);
+    results.push([lastMsg.role === 'system' && lastMsg.content === 'lessons now, stats, inventory' && !lastMsg.cache_control,
+        'three parts: what changes every turn goes after the conversation as a system message, not cached']);
+    const tb = lastTurn.content;
+    results.push([lastTurn.role === 'user' && tb.length === 2 && tb[0].text === 'SYSTEM: Code output: Filled 15 blocks.' && tb[1].text === '\nsimon: nice'
+        && tb[1].cache_control?.type === 'ephemeral' && !tb[0].cache_control,
+        `three parts: turns in a row stay separate blocks and the newest is marked for the cache (${JSON.stringify(tb)})`]);
+    results.push([marks(b1) === 3, `three parts: 3 cache marks, under the API's 4 (found ${marks(b1)})`]);
+
+    // The next request starts with exactly what the last one cached, block for block.
+    calls.length = 0;
+    const convo2 = [...convo, { role: 'assistant', content: 'Thanks! Want a roof too?' }, { role: 'user', content: 'simon: yes' }];
+    await c.sendRequest(JSON.parse(JSON.stringify(convo2)), three);
+    let b2 = calls[0];
+    const cached1 = JSON.stringify(strip(b1.messages.slice(0, -1)));
+    const prefix2 = JSON.stringify(strip(b2.messages.slice(0, b1.messages.length - 1)));
+    results.push([cached1 === prefix2 && b2.messages[b2.messages.length - 1].role === 'system',
+        'next turn: the earlier conversation is sent exactly as before, so it is read from the cache']);
+    // A system note added to the last turn (no reply between) leaves the earlier blocks as they were.
+    calls.length = 0;
+    const convo3 = [...convo, { role: 'system', content: 'Agent stopped.' }];
+    await c.sendRequest(JSON.parse(JSON.stringify(convo3)), three);
+    const b3 = calls[0], t3 = b3.messages[b3.messages.length - 2].content;
+    results.push([t3.length === 3 && JSON.stringify(strip(t3.slice(0, 2))) === JSON.stringify(strip(tb)) && t3[2].cache_control && !t3[1].cache_control,
+        'a note added to the last turn: earlier blocks unchanged, the mark moves to the new block']);
+    // History ending on Yosi's own reply: a user turn is added and carries the mark.
+    calls.length = 0;
+    await c.sendRequest(JSON.parse(JSON.stringify(convo.slice(0, 2))), three);
+    const b4 = calls[0], t4 = b4.messages[b4.messages.length - 2];
+    results.push([t4.role === 'user' && t4.content[0].text === 'SYSTEM: Continue.' && t4.content[0].cache_control,
+        'history ending on an assistant turn: a "Continue." user turn is added and marked']);
+
+    // 11. A model that refuses system messages: the same request goes again with the end inside the
+    // last turn, after the cache mark; the upgrade stays on and later requests skip the refused form.
+    c = new Claude('claude-haiku-5-5', null, { budget: { monthly_usd: 80 }, upgrade: { model: 'claude-sonnet-5-5' } });
+    const noSys = (b, fail) => b.messages.some(m => m.role === 'system') ? fail(400, "role 'system' is not supported on this model")
+        : { content: [{ type: 'text', text: `answer from ${b.model}` }], stop_reason: 'end_turn', usage: {}, model: b.model };
+    calls = fakeApi(c, { 'claude-sonnet-5-5': noSys, 'claude-haiku-5-5': noSys });
+    r = await c.sendRequest(JSON.parse(JSON.stringify(convo)), three);
+    const fb = calls[1]?.messages?.[calls[1].messages.length - 1]?.content || [];
+    results.push([r === 'answer from claude-sonnet-5-5' && calls.length === 2 && c.upgrade_off_reason === null && c.system_messages_ok === false
+        && fb[fb.length - 1]?.text === '\nSYSTEM: lessons now, stats, inventory' && fb[fb.length - 2]?.cache_control && !fb[fb.length - 1]?.cache_control,
+        `system message refused: asked again with it inside the last turn, Sonnet kept (got "${r}", ${calls.length} calls)`]);
+    calls.length = 0;
+    r = await c.sendRequest(JSON.parse(JSON.stringify(convo)), three);
+    results.push([r === 'answer from claude-sonnet-5-5' && calls.length === 1, 'system message refused: later requests go straight to the form that works']);
+    // The refusal may not say "system" at all (an old model: "Input should be 'user' or 'assistant'").
+    c = new Claude('claude-haiku-5-5', null, { budget: { monthly_usd: 80 }, upgrade: { model: 'claude-sonnet-5-5' } });
+    const noSys2 = (b, fail) => b.messages.some(m => m.role === 'system') ? fail(400, `messages.${b.messages.length - 1}.role: Input should be 'user' or 'assistant'`)
+        : { content: [{ type: 'text', text: `answer from ${b.model}` }], stop_reason: 'end_turn', usage: {}, model: b.model };
+    calls = fakeApi(c, { 'claude-sonnet-5-5': noSys2, 'claude-haiku-5-5': noSys2 });
+    r = await c.sendRequest(JSON.parse(JSON.stringify(convo)), three);
+    results.push([r === 'answer from claude-sonnet-5-5' && calls.length === 2 && c.upgrade_off_reason === null && c.system_messages_ok === false,
+        `a refusal that doesn't name system messages: the in-turn form is tried first, Sonnet kept (got "${r}")`]);
+    // The other way round: Sonnet rejects its settings (the deployed upgrade bug) with three parts. The
+    // in-turn form fails too, so system messages stay on, the upgrade goes off, and Haiku answers.
+    c = new Claude('claude-haiku-5-5', null, { max_tokens: 4096, thinking: { type: 'disabled' }, budget: { monthly_usd: 80 }, upgrade: { model: 'claude-sonnet-5-5' } });
+    calls = fakeApi(c);
+    r = await c.sendRequest(JSON.parse(JSON.stringify(convo)), three);
+    results.push([r === 'answer from claude-haiku-5-5' && calls.length === 3 && c.system_messages_ok === true && !!c.upgrade_off_reason
+        && calls[2].messages[calls[2].messages.length - 1].role === 'system',
+        `rejected upgrade with three parts: Haiku answers with the system message, upgrade off (${calls.length} calls)`]);
+
+    // 12. A retry with the old layout does not repeat joined turns (strictFormat changes the turns it is given).
+    c = new Claude('claude-haiku-5-5', null, { max_tokens: 4096, thinking: { type: 'disabled' }, budget: { monthly_usd: 80 }, upgrade: { model: 'claude-sonnet-5-5' } });
+    calls = fakeApi(c);
+    await c.sendRequest([{ role: 'user', content: 'a' }, { role: 'system', content: 'b' }], 'sys');
+    results.push([calls.length === 2 && calls[1].messages[0].content === 'a\nSYSTEM: b', `retry after a rejected upgrade sends the turns once (got ${JSON.stringify(calls[1]?.messages)})`]);
 } finally {
     console.warn = quiet; console.log = log;
 }

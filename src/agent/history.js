@@ -20,10 +20,14 @@ export class History {
         this.memory = '';
 
         // Maximum number of messages to keep in context before saving chunk to memory
-        this.max_messages = settings.max_messages;
+        // (MAX_MESSAGES from the environment arrives as text)
+        this.max_messages = Number(settings.max_messages) || 15;
 
-        // Number of messages to remove from current history and save into memory
-        this.summary_chunk_size = 5; 
+        // Number of messages to remove from current history and save into memory. Ten always stay.
+        // Each save changes the start of the conversation and the memory, so the next request can't
+        // read the conversation from the cache (claude.js); a bigger chunk means fewer such misses.
+        // Live on 30 Nov it was 5 of 15, which saved memory every 10-20 seconds in busy play.
+        this.summary_chunk_size = Math.max(5, this.max_messages - 10);
         // chunking reduces expensive calls to promptMemSaving and appendFullHistory
         // and improves the quality of the memory summary
     }

@@ -28,6 +28,54 @@ function isSpendLimitError(err) {
         || text.includes('enforced_spend_limit_reached'); // usage tier's monthly cap (HTTP 429)
 }
 
+const EPHEMERAL = { type: 'ephemeral' }; // the 5-minute cache
+
+// Two turns can race (a player's message or a restart notice is added while another turn's reply
+// is being stored), so the history can end on Yosi's own reply. Current Claude models treat a
+// final assistant message as a prefill and reject the request with a 400 ("This model does not
+// support assistant message prefill"), so end on a user turn.
+function endOnUser(messages) {
+    if (messages.length > 0 && messages[messages.length - 1].role === 'assistant') {
+        console.log('[claude] history ended on an assistant turn; added a user turn so the request is valid');
+        const text = 'SYSTEM: Continue.';
+        messages.push({ role: 'user', content: Array.isArray(messages[messages.length - 1].content) ? [{ type: 'text', text }] : text });
+    }
+    return messages;
+}
+
+// Like strictFormat, but every turn is its own text block. Turns in a row from the same side still
+// share one message (the API wants the sides to take turns), but as separate blocks, so a turn
+// added later leaves every earlier block exactly as it was and the cache still matches up to it;
+// strictFormat joins them into one text, which changes that text and misses the cache.
+function turnBlocks(turns) {
+    const messages = [];
+    const filler = () => ({ role: 'user', content: [{ type: 'text', text: '_' }] });
+    for (const turn of turns) {
+        let blocks;
+        if (typeof turn.content === 'string') {
+            const text = turn.content.trim();
+            blocks = [{ type: 'text', text: turn.role === 'system' ? 'SYSTEM: ' + text : (text || '_') }];
+        } else if (Array.isArray(turn.content) && turn.content.length) {
+            blocks = turn.content.map(b => ({ ...b }));
+        } else {
+            continue;
+        }
+        const role = turn.role === 'assistant' ? 'assistant' : 'user';
+        const last = messages[messages.length - 1];
+        if (last?.role !== role) {
+            messages.push({ role, content: blocks });
+        } else if (role === 'assistant') {
+            messages.push(filler(), { role, content: blocks });
+        } else {
+            if (blocks[0].type === 'text') blocks[0] = { ...blocks[0], text: '\n' + blocks[0].text }; // as strictFormat's line break
+            last.content.push(...blocks);
+        }
+    }
+    if (messages.length === 0 || messages[0].role !== 'user')
+        messages.unshift(filler()); // the API wants a user turn first
+    return messages;
+}
+
 export class Claude {
     static prefix = 'anthropic';
     constructor(model_name, url, params) {
@@ -37,7 +85,7 @@ export class Claude {
         this.params = { ...(params || {}) };
 
         this.advisor = this.params.advisor || null; // { model, max_uses, max_tokens, monthly_usd, instructions }
-        this.budget = this.params.budget || null;   // { monthly_usd, by_month: {"2026-11": 20}, message, dir }
+        this.budget = this.params.budget || null;   // { monthly_usd, by_month: {"2026-11": 20}, play_days_per_month, message, dir }
         // A stronger model to use while this month's spend is below an even pace through the month
         // (cap x share of the month gone by), so budget left over buys better answers, and the
         // cheaper base model takes over again once spending catches up: { model, pace, params }.
@@ -63,7 +111,10 @@ export class Claude {
         config.apiKey = getKey('ANTHROPIC_API_KEY');
 
         this.anthropic = new Anthropic(config);
-        this.supportsCacheSplit = true; // see _system()
+        this.supportsCacheSplit = true; // see _layout()
+        // The end of a three-part prompt goes after the conversation as a system message; if a model
+        // refuses those, it goes inside the last turn instead, for as long as the bot runs.
+        this.system_messages_ok = true;
     }
 
     // This month's cap: a by_month entry for the current UTC month wins over monthly_usd.
@@ -83,20 +134,36 @@ export class Claude {
         return this.model_name || "claude-sonnet-4-6";
     }
 
-    // The model for the next request. Each UTC day gets an even split of what is left of this
-    // month's cap over the days left (today included). The stronger model is used while today's
-    // spend is under upgrade.share of that (default half), and the base model after that, so the
-    // rest of the day's split is kept for the cheap model and the bot lasts the whole day.
+    // What today may spend (UTC days). Each day of the month earns an even share of the month's cap,
+    // and what a day leaves unspent is saved. Today gets its share plus its part of the savings:
+    // the savings divided by the days off likely left this month (budget.play_days_per_month of
+    // the month's days; every day if it is not set), so quiet days save up for the days he plays
+    // and a run of days off shares the savings instead of the first one using them all. Spending
+    // past a day's share (the base model keeps answering) comes out of the savings.
+    _dayBudget(cap, cur, date = new Date()) {
+        const y = date.getUTCFullYear(), m = date.getUTCMonth(), day = date.getUTCDate();
+        const days = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+        const daysLeft = days - day + 1; // today included
+        const share = cap / days;
+        const today = cur.by_day?.[date.toISOString().slice(0, 10)] || 0;
+        const saved = share * (day - 1) - (cur.total_usd - today);
+        const play = Number(this.budget?.play_days_per_month);
+        const spread = saved > 0 && play > 0
+            ? Math.max(1, Math.round(daysLeft * Math.min(play, days) / days))
+            : daysLeft;
+        return Math.max(0, share + saved / spread);
+    }
+
+    // The model for the next request: the stronger model while today's spend is under upgrade.share
+    // of what today may spend (default half), and the base model after that, so the rest is kept
+    // for the cheap model and the bot lasts the whole day.
     _pickModel(date = new Date()) {
         const base = this._baseModel();
         const cap = this._monthlyCap(date);
         if (!this.upgrade?.model || this.upgrade_off_reason || !this.tracker || !cap) return base;
         const cur = this.tracker.current();
         const today = cur.by_day?.[date.toISOString().slice(0, 10)] || 0;
-        const y = date.getUTCFullYear(), m = date.getUTCMonth();
-        const daysLeft = new Date(Date.UTC(y, m + 1, 0)).getUTCDate() - date.getUTCDate() + 1;
-        const dayBudget = Math.max(0, cap - (cur.total_usd - today)) / daysLeft;
-        return today < dayBudget * (this.upgrade.share ?? 0.5) ? this.upgrade.model : base;
+        return today < this._dayBudget(cap, cur, date) * (this.upgrade.share ?? 0.5) ? this.upgrade.model : base;
     }
 
     _advisorAllowed() {
@@ -183,21 +250,43 @@ export class Claude {
         const i = typeof text === 'string' ? text.indexOf(CACHE_SPLIT) : -1;
         if (i < 0) return text;
         const stable = text.slice(0, i), rest = text.slice(i + CACHE_SPLIT.length);
-        const blocks = [{ type: 'text', text: stable, cache_control: { type: 'ephemeral' } }];
+        const blocks = [{ type: 'text', text: stable, cache_control: EPHEMERAL }];
         if (rest.trim()) blocks.push({ type: 'text', text: rest });
         return blocks;
     }
 
-    async sendRequest(turns, systemMessage) {
-        const messages = strictFormat(turns);
-        // Two turns can race (a player's message or a restart notice is added while another
-        // turn's reply is being stored), so the history can end on Yosi's own reply. Current
-        // Claude models treat a final assistant message as a prefill and reject the request with
-        // a 400 ("This model does not support assistant message prefill"), so end on a user turn.
-        if (messages.length > 0 && messages[messages.length - 1].role === 'assistant') {
-            console.log('[claude] history ended on an assistant turn; added a user turn so the request is valid');
-            messages.push({ role: 'user', content: 'SYSTEM: Continue.' });
+    // Lays out a request. A system prompt with two cache splits has three parts that change at
+    // different speeds: the start never changes; the middle (goal, memory, saved skills) changes
+    // now and then; the end (lessons for the moment, stats, surroundings, inventory, examples)
+    // changes every turn. The first two are cached system blocks, and the conversation is cached
+    // too, marked at its newest turn, so the next request reads all of it from the cache and pays
+    // full price only for the turns added since. The end goes after the conversation as a system
+    // message, so it no longer sits in front of the conversation and breaks its cache every turn.
+    // Fewer splits are laid out as before.
+    _layout(text, turns) {
+        const parts = typeof text === 'string' ? text.split(CACHE_SPLIT) : [text];
+        if (parts.length < 3)
+            return { system: this._system(text), messages: endOnUser(strictFormat(turns.map(t => ({ ...t })))), system_message: false };
+        const [stable, slow, ...rest] = parts;
+        const fast = rest.join('\n').trim();
+        const system = [{ type: 'text', text: stable, cache_control: EPHEMERAL }];
+        if (slow.trim()) system.push({ type: 'text', text: slow, cache_control: EPHEMERAL });
+        const messages = endOnUser(turnBlocks(turns));
+        const last = messages[messages.length - 1];
+        last.content[last.content.length - 1] = { ...last.content[last.content.length - 1], cache_control: EPHEMERAL };
+        let system_message = false;
+        if (fast) {
+            if (this.system_messages_ok) {
+                messages.push({ role: 'system', content: fast });
+                system_message = true;
+            } else {
+                last.content.push({ type: 'text', text: '\nSYSTEM: ' + fast }); // after the cache mark
+            }
         }
+        return { system, messages, system_message };
+    }
+
+    async sendRequest(turns, systemMessage) {
         let res = null;
 
         if (this._overMonthlyBudget()) {
@@ -220,15 +309,13 @@ export class Claude {
         let upgraded = model !== base;
         let params = upgraded ? { ...this.params, ...(this.upgrade.params || {}) } : this.params;
         const toBase = () => { model = base; params = this.params; upgraded = false; };
+        let sent_system_message = false;
         const buildBody = (with_advisor) => {
-            const body = {
-                model,
-                system: this._system(with_advisor
-                    ? `${systemMessage}\n\n${this.advisor.instructions || DEFAULT_ADVISOR_INSTRUCTIONS}`
-                    : systemMessage),
-                messages: messages,
-                ...(params || {})
-            };
+            const { system, messages, system_message } = this._layout(with_advisor
+                ? `${systemMessage}\n\n${this.advisor.instructions || DEFAULT_ADVISOR_INSTRUCTIONS}`
+                : systemMessage, turns);
+            sent_system_message = system_message;
+            const body = { model, system, messages, ...(params || {}) };
             if (with_advisor) {
                 const tool = {
                     type: ADVISOR_TOOL_TYPE,
@@ -247,14 +334,20 @@ export class Claude {
         // another bot), which are simple and must keep their exact answer format.
         let use_advisor = turns.length > 0 && this._advisorAllowed();
         let dropped_upgrade = false, dropped_advisor = false;
-        // Up to three tries: the upgrade and the advisor can each be dropped once.
-        for (let attempt = 0; attempt < 3; attempt++) {
+        let tried_in_turn = false; // asked again with the turn's situation inside the last turn
+        // Up to five tries: the upgrade, the advisor and the system message after the conversation can
+        // each be dropped once.
+        for (let attempt = 0; attempt < 5; attempt++) {
             try {
                 console.log(`Awaiting anthropic response from ${model}${upgraded ? ' (upgrade: under budget pace)' : ''}${use_advisor ? ` (advisor: ${this.advisor.model})` : ''}...`);
                 const options = use_advisor ? { headers: { 'anthropic-beta': ADVISOR_BETA } } : undefined;
                 const { content, stop_reason } = await this._create(buildBody(use_advisor), options, use_advisor);
 
                 console.log('Received.')
+                if (tried_in_turn && !this.system_messages_ok && !this._in_turn_noted) {
+                    this._in_turn_noted = true;
+                    console.warn(`[claude] ${model} answered with the situation inside the last turn; sending it that way until restart.`);
+                }
                 if (stop_reason === 'refusal' && upgraded) {
                     // The stronger model's safety check declined this one (fighting talk can trip it):
                     // ask the base model instead, and keep the upgrade for later requests.
@@ -284,6 +377,19 @@ export class Claude {
                     console.warn('[spend] The API refused the request because a spend limit was reached.');
                     res = this._budgetReply(turns);
                     break;
+                }
+                if (err?.status === 400 && sent_system_message && !tried_in_turn) {
+                    // A model that does not take a system message after the conversation would refuse
+                    // every request, whatever its error says: try the turn's situation inside the last
+                    // turn instead (cached the same way) before blaming anything else.
+                    tried_in_turn = true;
+                    this.system_messages_ok = false;
+                    console.warn(`[claude] ${model} refused the request (${err.message}); asking again with the situation inside the last turn.`);
+                    continue;
+                }
+                if (err?.status === 400 && tried_in_turn && !this.system_messages_ok) {
+                    // It failed that way too, so the system message was not the problem.
+                    this.system_messages_ok = true;
                 }
                 if (upgraded) {
                     // The stronger model failed: answer with the base model now, so the bot never goes

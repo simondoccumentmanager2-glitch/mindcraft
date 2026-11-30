@@ -166,10 +166,14 @@ export class Prompter {
         }
         if (prompt.includes('$EXAMPLES') && examples !== null)
             prompt = prompt.replaceAll('$EXAMPLES', await examples.createExampleMessage(messages));
-        if (prompt.includes('$LEARNED')) {
+        if (prompt.includes('$LEARNED') || prompt.includes('$LESSONS_NOW')) {
             const recent = (messages || []).slice(-3).map(m => m.content).join(' ');
-            prompt = prompt.replaceAll('$LEARNED', this.agent.learning ? this.agent.learning.conversingPromptText(recent) : '');
+            const L = this.agent.learning;
+            prompt = prompt.replaceAll('$LEARNED', L ? L.conversingPromptText(recent) : '');
+            prompt = prompt.replaceAll('$LESSONS_NOW', L ? L.lessonsPromptText(recent) : ''); // changes every turn
         }
+        if (prompt.includes('$SKILLS_AND_AREAS')) // changes only now and then
+            prompt = prompt.replaceAll('$SKILLS_AND_AREAS', this.agent.learning ? this.agent.learning.knownPromptText() : '');
         if (prompt.includes('$MEMORY'))
             prompt = prompt.replaceAll('$MEMORY', this.agent.history.memory);
         if (prompt.includes('$TO_SUMMARIZE'))
@@ -201,8 +205,8 @@ export class Prompter {
             }
         }
 
-        // Everything before $CACHE_SPLIT is the same on every request, so a model that supports it
-        // caches it (claude.js); for any other model the split is just removed.
+        // The prompt's parts between $CACHE_SPLITs change at different speeds (claude.js caches the
+        // ones that don't change every turn); for any other model the splits are just removed.
         if (prompt.includes('$CACHE_SPLIT'))
             prompt = prompt.replaceAll('$CACHE_SPLIT', this.chat_model?.supportsCacheSplit ? CACHE_SPLIT : '');
 

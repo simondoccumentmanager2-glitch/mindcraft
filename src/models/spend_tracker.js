@@ -3,16 +3,17 @@ import path from 'path';
 
 // Prices in USD per 1M tokens, copied from https://platform.claude.com/docs/en/about-claude/pricing
 // on 2026-11-29. Override them in the profile ("prices") if Anthropic changes them.
-// cache_write is not on that page's table; 2x input is used as a deliberately high estimate.
+// cache_write is the 5-minute cache write, 1.25x input (the prompt-caching docs; Sonnet 5.5's
+// $2.50 is listed directly). The chat prompt only uses the 5-minute cache.
 export const DEFAULT_PRICES = {
     'claude-haiku-5-5': {
-        input: 0.10, output: 0.50, cache_read: 0.01, cache_write: 0.20,
+        input: 0.10, output: 0.50, cache_read: 0.01, cache_write: 0.125,
         // "Claude Haiku 5.5 (prompts over 100,000 tokens)"
         long_context_over: 100000,
-        long: { input: 0.50, output: 2.50, cache_read: 0.05, cache_write: 1.00 },
+        long: { input: 0.50, output: 2.50, cache_read: 0.05, cache_write: 0.625 },
     },
-    'claude-sonnet-5-5': { input: 2.00, output: 10.00, cache_read: 0.10, cache_write: 4.00 },
-    'claude-opus-5-5': { input: 4.00, output: 20.00, cache_read: 0.20, cache_write: 8.00 },
+    'claude-sonnet-5-5': { input: 2.00, output: 10.00, cache_read: 0.10, cache_write: 2.50 },
+    'claude-opus-5-5': { input: 4.00, output: 20.00, cache_read: 0.20, cache_write: 5.00 },
 };
 
 // Used for any model without a known price, so the budget errs on the side of stopping early.

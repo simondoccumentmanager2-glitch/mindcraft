@@ -22,6 +22,8 @@ const LESSONS_PER_DAY = 15;
 const MAX_LESSONS = 30;
 const MAX_LESSON_CHARS = 200;
 const REMIND_GAP_MS = 20 * 60 * 1000; // a lesson comes up before its command or claim at most this often
+const HOLD_GAP_MS = 2 * 60 * 1000;    // after a command is held for its lessons, no other command is held for this long
+const MAX_SHOWN = 5;                  // lessons shown at one hold: every due lesson at once, so one command is never held twice in a row
 const NAME_RE = /^[a-zA-Z][a-zA-Z0-9]{1,39}$/;
 const PARAM_RE = /^[a-zA-Z][a-zA-Z0-9_]{0,29}$/;
 
@@ -48,14 +50,19 @@ export function lessonNames(text, cmd) {
 }
 
 // The moments a lesson is about: names of commands or saved skills (without "!"), "newAction" for
-// writing code, or "claim" for telling a player a job is finished. His look-back picks them.
+// writing code, or "claim" for telling a player a job is finished. A name can be followed by words
+// the command must contain, so "fillBox air" comes up only before a fillBox that places air. His
+// look-back picks them.
 export function normalizeWhen(when) {
-    const list = Array.isArray(when) ? when : typeof when === 'string' ? when.split(/[,\s]+/) : [];
+    const list = Array.isArray(when) ? when : typeof when === 'string' ? when.split(/[,;]+/) : [];
     const out = [];
     for (const raw of list) {
-        let w = String(raw ?? '').trim().replace(/^!/, '');
-        if (/^claims?$/i.test(w)) w = 'claim';
+        const [first = '', ...rest] = String(raw ?? '').trim().replace(/^!/, '').replace(/[()"']/g, ' ').split(/\s+/);
+        let w = /^claims?$/i.test(first) ? 'claim' : first;
         if (!NAME_RE.test(w)) continue;
+        const words = rest.filter(Boolean).map(x => x.toLowerCase());
+        if (words.length > 3 || !words.every(x => /^[a-z0-9_]{2,30}$/.test(x))) continue; // junk, not a moment
+        if (words.length) w += ' ' + words.join(' ');
         if (!out.some(o => o.toLowerCase() === w.toLowerCase())) out.push(w);
     }
     return out.slice(0, 4);
@@ -65,15 +72,27 @@ export function normalizeWhen(when) {
 export function whenText(lesson) {
     const when = Array.isArray(lesson?.when) ? lesson.when : [];
     if (!when.length) return '';
-    return 'before ' + when.map(w => w === 'claim' ? 'saying a job is finished' : w.toLowerCase() === 'newaction' ? 'writing code' : '!' + w).join(', ');
+    return 'before ' + when.map(w => {
+        const [name, ...words] = w.split(' ');
+        const base = name === 'claim' ? 'saying a job is finished' : name.toLowerCase() === 'newaction' ? 'writing code' : '!' + name;
+        return words.length ? `${base} (${words.join(' ')})` : base;
+    }).join(', ');
 }
 
-// Whether a lesson is about one of these moments. A lesson with no moments set is matched by the
-// commands its text names, so lessons from before moments existed still come up.
-export function lessonApplies(lesson, names) {
+// Whether a lesson is about one of these moments. text is the command (or the message, for a claim):
+// a moment with words after its name needs each of them in it ("fillBox air" and !fillBox("air", ...)).
+// A lesson with no moments set is matched by the commands its text names, so lessons from before
+// moments existed still come up.
+export function lessonApplies(lesson, names, text = '') {
     const when = lesson?.when;
-    if (Array.isArray(when) && when.length)
-        return names.some(n => when.some(w => w.toLowerCase() === String(n).toLowerCase()));
+    if (Array.isArray(when) && when.length) {
+        const t = String(text || '').toLowerCase();
+        return when.some(w => {
+            const [name, ...words] = w.split(' ');
+            return names.some(n => name.toLowerCase() === String(n).toLowerCase())
+                && words.every(word => new RegExp(`(^|[^a-z0-9])${word}`).test(t));
+        });
+    }
     return names.some(n => n !== 'claim' && n !== 'newAction' && lessonNames(lesson?.text, n));
 }
 
@@ -567,11 +586,15 @@ If the difference was just luck or nothing general can be learned, reply exactly
     // removes the wall ring, he ran exactly that and took out 7 new oak planks. So a lesson is put in
     // front of him right before the moment it is about: a command or saved skill, or telling a player
     // a job is finished ("claim"). His look-back picks each lesson's moments; nothing here knows
-    // what any lesson says. The command or message is held once, and he sends it again or a better
-    // one. Each lesson comes up at most once every 20 minutes, so this can never loop.
+    // what any lesson says. The command or message is held once, with every lesson due for it, and
+    // he sends it again or a better one. Each lesson comes up at most once every 20 minutes, and
+    // after a command is held no other command is held for 2 minutes, so this can never loop. Seen
+    // live at 14:08: one fillBox was held three times in 2 seconds, three lessons at a time, and
+    // each hold is a paid answer; his replies ("None of those apply... sending it unchanged") went
+    // to chat. So the player never sees the check: he repeats his message as it was, or improves it.
 
-    _dueLessons(names, now) {
-        return this.lessons.filter(l => lessonApplies(l, names)
+    _dueLessons(names, now, text) {
+        return this.lessons.filter(l => lessonApplies(l, names, text)
             && now - (l.reminded_at ? Date.parse(l.reminded_at) : 0) > REMIND_GAP_MS);
     }
 
@@ -579,7 +602,7 @@ If the difference was just luck or nothing general can be learned, reply exactly
         const shown = due
             .map(l => ({ l, score: wordOverlapScore(String(message || ''), l.text) + 0.02 * Math.min(l.confirmed || 1, 5) }))
             .sort((a, b) => b.score - a.score)
-            .slice(0, 3)
+            .slice(0, MAX_SHOWN)
             .map(x => x.l);
         const at = new Date(now).toISOString();
         for (const l of shown) { l.reminded = (l.reminded || 0) + 1; l.reminded_at = at; }
@@ -593,16 +616,20 @@ If the difference was just luck or nothing general can be learned, reply exactly
         const name = String(commandName || '').replace(/^!/, '');
         // Code jobs get their lessons in the code prompt, and stopping must never wait.
         if (!name || name === 'newAction' || name === 'stop' || !this.lessons.length) return null;
+        if (now - (this._last_command_hold || 0) < HOLD_GAP_MS) return null;
         const names = [name];
         const skill = name === 'runSkill' && /runSkill\(\s*["']([A-Za-z][A-Za-z0-9]*)["']/.exec(String(message || ''));
         if (skill) names.push(skill[1]);
-        const due = this._dueLessons(names, now);
+        const msg = String(message || '');
+        const call = msg.includes('!' + name) ? msg.slice(msg.indexOf('!' + name)) : msg; // the command and its arguments
+        const due = this._dueLessons(names, now, call);
         if (!due.length) return null;
+        this._last_command_hold = now;
         const shown = this._remind(due, message, 'command', now);
         const one = shown.length === 1;
-        return `Lesson check (your command has not run yet): you learned ${one ? 'this lesson' : 'these lessons'} about !${skill ? skill[1] : name}:\n`
+        return `Lesson check (your command has not run yet, and the player has not seen your message): you learned ${one ? 'this lesson' : 'these lessons'} about !${skill ? skill[1] : name}:\n`
             + shown.map(l => `- ${l.text}`).join('\n')
-            + `\nIf your command already fits ${one ? 'it' : 'them'}, send it again unchanged. If not, send a better one.`;
+            + `\nIf your message already fits ${one ? 'it' : 'them'}, send it again exactly as it was. If not, send a better one. Don't mention this check: the player doesn't see it.`;
     }
 
     // Before he tells a player how a job went: the first message with words in it after an action's
@@ -615,14 +642,14 @@ If the difference was just luck or nothing general can be learned, reply exactly
         const said = String(message || '').replace(/![a-zA-Z]\w*\([\s\S]*$/, '').trim(); // the words before any command
         if (said.length < 3) return null; // a bare command tells nobody anything
         o.claim_checked = true; // only the first message after each result
-        const due = this._dueLessons(['claim'], now);
+        const due = this._dueLessons(['claim'], now, said);
         if (!due.length) return null;
         const shown = this._remind(due, message, 'claim', now);
         const one = shown.length === 1;
         const quote = said.replace(/\s+/g, ' ');
         return `Lesson check (your message was not sent yet: "${quote.length > 160 ? quote.slice(0, 160) + '…' : quote}"): you learned ${one ? 'this lesson' : 'these lessons'} about telling a player how a job went:\n`
             + shown.map(l => `- ${l.text}`).join('\n')
-            + `\nIf what you were about to say already fits ${one ? 'it' : 'them'}, say it again. If not, do what ${one ? 'it says' : 'they say'} first.`;
+            + `\nIf what you were about to say already fits ${one ? 'it' : 'them'}, say it again exactly as it was. If not, do what ${one ? 'it says' : 'they say'} first. Don't mention this check: the player doesn't see it.`;
     }
 
     // ---------- protected areas ----------
@@ -721,6 +748,11 @@ If the difference was just luck or nothing general can be learned, reply exactly
     }
 
     conversingPromptText(recent) {
+        return this.knownPromptText() + this.lessonsPromptText(recent);
+    }
+
+    // The part that changes only now and then (a new skill, a new protected area), so it can be cached.
+    knownPromptText() {
         const names = this.visibleSkills();
         let out = '';
         if (names.length)
@@ -728,9 +760,12 @@ If the difference was just luck or nothing general can be learned, reply exactly
                 + names.map(s => `- !runSkill("${s.name}", "${(s.params || []).map(p => p.name + '=' + (p.default !== undefined && p.default !== -999 ? p.default : '<' + p.type + '>')).join(' ')}"): ${s.description.split('. ')[0].slice(0, 150)}`).join('\n') + '\n';
         if (this.protected.length)
             out += `Protected areas (your builds; !collectBlocks won't mine there): ${this.protectedText()}.\n`;
-        const ls = this.relevantLessons(recent, 4);
-        if (ls.length)
-            out += 'Lessons you learned:\n' + ls.map(x => `${x.i + 1}. ${x.l.text}`).join('\n') + '\n';
         return out;
+    }
+
+    // The lessons most related to the last few messages: changes every turn.
+    lessonsPromptText(recent) {
+        const ls = this.relevantLessons(recent, 4);
+        return ls.length ? 'Lessons you learned:\n' + ls.map(x => `${x.i + 1}. ${x.l.text}`).join('\n') + '\n' : '';
     }
 }
