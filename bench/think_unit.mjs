@@ -197,5 +197,23 @@ ok(out.includes('REPEATED FAILURE') && out.endsWith('PLAN: free a slot') && thin
 
 ok(describe({ t: '2026-11-30T19:10:00Z', kind: 'plan', why: 'asked', model: 'claude-opus-5-5', problem: 'p', text: 'PLAN:\n1. x' }).startsWith('19:10:00 PLAN (stepped back: asked, claude-opus-5-5) on "p":\n  PLAN:\n  1. x'), 'the look-back sees plans');
 
+// !endGoal: the goal has ended by the time the command returns, so the save after it writes it as ended
+// (live at 19:18:05 the save came while the stop still waited for !stay(-1), and the restart brought the goal back).
+{
+    const { SelfPrompter } = await import('../src/agent/self_prompter.js');
+    const saved = [];
+    const fakeAgent = { actions: { stop: () => new Promise(r => setTimeout(r, 60)) } };
+    const sp = new SelfPrompter(fakeAgent);
+    fakeAgent.self_prompter = sp;
+    fakeAgent.history = { save: () => saved.push(sp.state) };
+    sp.state = 1; sp.prompt = 'Make more bookshelves'; // a goal running, with an action (!stay(-1)) that takes a moment to stop
+    const quietLog = console.log; console.log = () => {};
+    const endGoal = actionsList.find(a => a.name === '!endGoal');
+    const res = await endGoal.perform(fakeAgent);
+    fakeAgent.history.save(); // what the agent does after a command
+    console.log = quietLog;
+    ok(res === 'Self-prompting stopped.' && sp.isStopped() && saved.at(-1) === 0, `!endGoal returns once the goal has stopped, so the save after it has the goal ended (saved state ${saved.at(-1)})`);
+}
+
 console.log(bad ? `\n${bad} problem(s)` : '\nAll think checks passed');
 process.exit(bad ? 1 : 0);
