@@ -14,6 +14,9 @@ import { CACHE_SPLIT } from './cache_split.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+// How long a reply to a player waits for the player's next line (see promptConvo).
+export const SETTLE_MS = 1200;
+
 export class Prompter {
     constructor(agent, profile) {
         this.agent = agent;
@@ -178,10 +181,12 @@ export class Prompter {
         const said = (this.agent.recent_said || []).filter(x => now - x.time < 90 * 1000);
         if (last && said.length) {
             const lines = said.map(x => `"${x.text.length > 200 ? x.text.slice(0, 200) + '...' : x.text}" (${Math.max(1, Math.round((now - x.time) / 1000))} s ago)`);
+            // A goal reminder must be answered with a command (three without one end the goal).
+            const goal_tick = last.role === 'system' && /^You are self-prompting/.test(String(last.content || ''));
             notes.push(`The player has already seen your last chat ${said.length === 1 ? 'line' : 'lines'}: ${lines.join(', ')}. ` +
-                (last.role === 'system'
-                    ? "Write chat text only if you have something new to tell them; otherwise give just your next command, or reply with just a tab."
-                    : "Answer them without saying that again, unless they ask for it."));
+                (last.role !== 'system' ? "Answer them without saying that again, unless they ask for it."
+                    : goal_tick ? "Write chat text only if you have something new to tell them; otherwise give just your next command."
+                    : "Write chat text only if you have something new to tell them; otherwise give just your next command, or reply with just a tab."));
         }
         return notes.length ? '\n' + notes.join('\n') : '';
     }
@@ -286,6 +291,13 @@ export class Prompter {
     async promptConvo(messages) {
         this.most_recent_msg_time = Date.now();
         let current_msg_time = this.most_recent_msg_time;
+        // A player often sends a few lines in a row ("stop" / "mining" / "down" at 15:07:03-05 on
+        // 30 Nov, seven "THROW" in 3 s at 15:08:14). Each line started a paid reply that the next
+        // line threw away, 9 in 4 s. Answering a player, wait a moment for their next line first.
+        if (messages?.[messages.length - 1]?.role === 'user' && SETTLE_MS > 0) {
+            await new Promise(r => setTimeout(r, SETTLE_MS));
+            if (current_msg_time !== this.most_recent_msg_time) return '';
+        }
 
         for (let i = 0; i < 3; i++) { // try 3 times to avoid hallucinations
             await this.checkCooldown();
