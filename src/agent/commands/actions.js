@@ -59,6 +59,8 @@ function runAsAction (actionFn, resume = false, timeout = -1) {
         if (code_return.interrupted && !code_return.timedout) {
             // Stopped (by !stop or another command): record what got done before the stop, so
             // Yosi knows without re-scanning. History only; no extra AI turn.
+            // The caller still logs "got: undefined"; this line shows what Yosi was told.
+            console.log(`[action] ${command} was stopped partway.${code_return.message ? ' ' + code_return.message.replace(/\n/g, ' | ') : ' Nothing was done yet.'}`);
             if (code_return.message)
                 await agent.history.add('system', `${command} was stopped partway. ${code_return.message}`);
             return;
