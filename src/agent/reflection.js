@@ -29,7 +29,7 @@ Work out what the bot should learn. Only use what the log shows; never invent ev
 - new_lessons: general, reusable lessons (each under 180 characters) from failures that later worked, mistakes that repeated, or things a player had to correct. No coordinates, no player names, no story. Skip anything already covered by a current lesson. Prefer few, strong lessons over many weak ones.
 - wrong_lessons: numbers of current lessons the log shows are wrong or harmful (the bot followed it and it caused a failure, or a player said so). Give the evidence.
 - skills: saved skills that failed in the log, with what went wrong. action is "keep" (worked overall), "fix" (useful but has a bug, describe it), or "hide" (keeps failing, should not be offered).
-- practice: up to 3 short goals the bot should practise, based on what it failed at or was slow at.
+- practice: up to 3 small exercises the bot should practise on its own, based on what it failed at or was slow at. Each must work at an empty spot away from its base, with cheap blocks (dirt, cobblestone, planks) or things it can gather there, and say how to check it worked, e.g. "Build a 5x5 ring of cobblestone one block high, then !scan it and count 16 blocks".
 - corrections: things players told the bot it got wrong, quoted word for word.
 - wrong_memory: parts of the memory notes that are wrong or out of date: a player said so, the log shows otherwise (a job the notes call done that the log shows unfinished), or a current lesson learned from a failure contradicts it. Copy each part exactly as it is written in the notes, the shortest part that holds the wrong fact, and give the evidence. Leave out anything the log doesn't show is wrong.
 - summary: 2-3 plain sentences on how the session went.
