@@ -44,6 +44,20 @@ const argv = yargs(args)
         console.log('Starting agent');
         const agent = new Agent();
         serverProxy.setAgent(agent);
+        // A stop (SIGINT from the MindServer, which main.js also sends when Railway stops the
+        // container with SIGTERM) saves the conversation, memory and goal before the process ends.
+        // Live on 30 Nov the redeploy at 19:47 ended the process without a save.
+        for (const sig of ['SIGINT', 'SIGTERM']) {
+            process.once(sig, () => {
+                console.log(`Agent process got ${sig}: saving before it ends.`);
+                try {
+                    if (agent.history?.loaded) agent.history.save();
+                } catch (err) {
+                    console.error('Saving before the end failed:', err?.message || err);
+                }
+                process.exit(0);
+            });
+        }
         await agent.start(argv.load_memory, argv.init_message, argv.count_id);
     } catch (error) {
         console.error('Failed to start agent process:');

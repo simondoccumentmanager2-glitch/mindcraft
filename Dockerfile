@@ -39,4 +39,7 @@ COPY . .
 # them. Keep a copy outside bots/ and put it back on every start.
 RUN mkdir -p /app/.bot-templates && cp bots/execTemplate.js bots/lintTemplate.js /app/.bot-templates/
 
-CMD ["sh", "-c", "mkdir -p bots && cp -f /app/.bot-templates/*.js bots/ && exec npm start"]
+# node main.js runs as the container's main process (exec, not npm start), so it gets the SIGTERM
+# that stops the container and can let the agents save first: npm passed it to the "sh -c" it runs,
+# which ended without passing it on.
+CMD ["sh", "-c", "mkdir -p bots && cp -f /app/.bot-templates/*.js bots/ && exec node main.js"]

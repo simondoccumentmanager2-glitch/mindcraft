@@ -71,6 +71,9 @@ export class History {
 
         // Natural language memory as a summary of recent messages + previous memory
         this.memory = '';
+        // Whether load() has run: only then may an exit save write the file (init_agent.js), so a
+        // stop during start-up can't put an empty memory over the saved one.
+        this.loaded = false;
 
         // Maximum number of messages to keep in context before saving chunk to memory
         // (MAX_MESSAGES from the environment arrives as text)
@@ -223,6 +226,10 @@ export class History {
                 this.memory = memory;
                 console.log("Memory updated to: ", this.memory);
             }
+            // Saved now, not with the next message: live on 30 Nov the memory written at 19:18:08
+            // came while he stood frozen, nothing was saved after it, and the restart at 19:47
+            // loaded the older memory (dead cane spots back, a player's wording lost).
+            this.save();
             await this.appendFullHistory(chunk);
         }
     }
@@ -251,6 +258,7 @@ export class History {
         try {
             if (!existsSync(this.memory_fp)) {
                 console.log('No memory file found.');
+                this.loaded = true;
                 return null;
             }
             const data = JSON.parse(readFileSync(this.memory_fp, 'utf8'));
@@ -259,6 +267,7 @@ export class History {
             if (data.memory_bank && this.agent.memory_bank)
                 this.agent.memory_bank.loadJson(data.memory_bank);
             console.log('Loaded memory:', this.memory);
+            this.loaded = true;
             return data;
         } catch (error) {
             console.error('Failed to load history:', error);
