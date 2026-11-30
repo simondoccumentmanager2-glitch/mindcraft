@@ -491,6 +491,29 @@ try {
     dp.chat_model = { sendRequest: async () => { dp.most_recent_msg_time = -1; return 'ΙΎ'; } };
     await Prompter.prototype.promptConvo.call(dp, [{ role: 'system', content: 'x' }]);
     results.push([!dp.dropped_reply, 'a dropped junk reply ("ΙΎ") is not shown']);
+    // 20. A goal he replaces with a different one is shown to him for 5 minutes. Live at 18:15 on 30
+    // Nov he set his own plan over the goal he was given at 17:58 and dropped "15 bookshelves".
+    const { SelfPrompter } = await import('../src/agent/self_prompter.js');
+    const given = 'Build 15 bookshelves around the enchanting table, then enchant the diamond gear with the best enchants you can. Keep working until it is done.';
+    const own = 'Make more bookshelves: collect sugar cane for paper, kill cows for leather, craft books and bookshelves, and use my 77 lapis plus XP to enchant diamond gear.';
+    const gp = new SelfPrompter({});
+    gp.noteReplaced(given, t - 60000); gp.state = 1; gp.prompt = given; // set while no goal was active (start() without its loop)
+    const gtn = { agent: { actions: { executing: false }, recent_said: [], self_prompter: gp } };
+    const gNote = (at) => Prompter.prototype.turnNotes.call(gtn, [{ role: 'system', content: 'x' }], at);
+    results.push([gp.replaced === null && !gNote(t).includes('replaced your goal'), 'a first goal is not a change: no note']);
+    gp.noteReplaced(given, t); gp.prompt = given;
+    results.push([gp.replaced === null, 'the same goal set again is not a change']);
+    gp.noteReplaced(own, t); gp.prompt = own;
+    const gn = gNote(t + 2 * 60000);
+    results.push([gn.includes(`You replaced your goal 2 min ago. The goal before it said: "${given}".`) && gn.includes('check that your new one still holds everything they asked for'),
+        `a replaced goal is shown with its words (${JSON.stringify(gn)})`]);
+    results.push([!gNote(t + 6 * 60000).includes('replaced your goal'), 'after 5 minutes it is no longer shown']);
+    gp.state = 0;
+    results.push([!gNote(t + 60000).includes('replaced your goal'), 'not while no goal is active']);
+    gp.noteReplaced('Go fishing', t); gp.state = 1; gp.prompt = 'Go fishing';
+    results.push([gp.replaced === null && !gNote(t + 60000).includes('replaced your goal'), 'a new goal after the last one ended is not a change']);
+    gp.state = 2; gp.setPromptPaused('Fish for an hour');
+    results.push([gp.replaced?.old === 'Go fishing' && gp.prompt === 'Fish for an hour', 'a goal changed while paused counts too']);
     // Junk the chat model writes instead of a tab (live 30 Nov: "ΙΎ" at 16:54:13, "ā€ƒ" at 16:54:55, which went to chat) is no reply.
     const { isNoReply } = await import('../src/agent/chat_safety.js');
     results.push([['', ' \t ', 'ΙΎ', 'ā€ƒ', '\u2003', '...', '?'].every(isNoReply) && !['ok', '!stop', 'Sure. !stop', '10', 'no', 'Hi'].some(isNoReply),

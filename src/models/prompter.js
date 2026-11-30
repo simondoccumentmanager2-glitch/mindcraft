@@ -20,6 +20,8 @@ const __dirname = path.dirname(__filename);
 export const SETTLE_MS = 1200;
 // How long a reply dropped for a newer message is shown to him in the next replies (see turnNotes).
 export const DROPPED_REPLY_MS = 2 * 60 * 1000;
+// How long a goal he replaced is shown to him after the change (see turnNotes).
+export const GOAL_REPLACED_MS = 5 * 60 * 1000;
 
 // For a new memory far over its limit (promptMemShortening); a profile's "shortening_memory" replaces it.
 // The summary adds the newest facts at the end, which a cut used to drop. It may drop the facts that
@@ -209,6 +211,16 @@ export class Prompter {
             notes.push(`Your last reply was not sent, because a new message came in while you were writing it: "${t}". None of it was said or run. `
                 + 'Answer the newest message, and redo anything from that reply that still makes sense.');
         }
+        // A goal he replaced with a different one (SelfPrompter.noteReplaced). At 18:15 on 30 Nov he
+        // set his own plan as the goal over the one he was given at 17:58: "15 bookshelves" and "keep
+        // working until it's done" were gone, and by 18:21 he had used the table's weakest options.
+        const sp = this.agent.self_prompter;
+        const rep = sp?.replaced;
+        if (rep && now - rep.at < GOAL_REPLACED_MS && !sp.isStopped() && String(sp.prompt || '').trim() !== String(rep.old).trim()) {
+            const old = rep.old.length > 700 ? rep.old.slice(0, 700) + '...' : rep.old;
+            notes.push(`You replaced your goal ${Math.max(1, Math.round((now - rep.at) / 60000))} min ago. The goal before it said: "${old}". `
+                + 'If a friend gave you that goal, check that your new one still holds everything they asked for.');
+        }
         // After a command's result or a goal reminder he restated what he had just told the player:
         // at 14:45:56 he asked "What's the harder goal?" twice in a row, and at 14:43:55-14:44:05
         // four lines said he was back at the cottage with the set.
@@ -230,7 +242,7 @@ export class Prompter {
     async replaceStrings(prompt, messages, examples=null, to_summarize=[], last_goals=null) {
         prompt = prompt.replaceAll('$NAME', this.agent.name);
         if (prompt.includes('$TURN_NOTES'))
-            prompt = prompt.replaceAll('$TURN_NOTES', this.turnNotes(messages));
+            prompt = prompt.replaceAll('$TURN_NOTES', () => this.turnNotes(messages));
         if (prompt.includes('$STEADY_EXAMPLES') || prompt.includes('$STEADY_LESSONS')) {
             const steady = await this.steadyPicks(messages, examples);
             prompt = prompt.replaceAll('$STEADY_EXAMPLES', () => steady.examples).replaceAll('$STEADY_LESSONS', () => steady.lessons);

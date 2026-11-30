@@ -8,6 +8,7 @@ export class SelfPrompter {
         this.loop_active = false;
         this.interrupt = false;
         this.prompt = '';
+        this.replaced = null; // { old, at }: see noteReplaced
         this.idle_time = 0;
         this.cooldown = 2000;
     }
@@ -19,9 +20,19 @@ export class SelfPrompter {
                 return 'No prompt specified. Ignoring request.';
             prompt = this.prompt;
         }
+        this.noteReplaced(prompt);
         this.state = ACTIVE;
         this.prompt = prompt;
         this.startLoop();
+    }
+
+    // A goal he replaces with a different one, which his next prompts show him for a while
+    // (Prompter.turnNotes). Live on 30 Nov at 18:15 he set his own plan as the goal over the one he
+    // was given at 17:58, and "15 bookshelves" and "keep working until it's done" were gone from it.
+    noteReplaced(prompt, now = Date.now()) {
+        const old = String(this.prompt || '').trim();
+        if (this.state === STOPPED || !old) this.replaced = null; // a new goal, not a change
+        else if (String(prompt || '').trim() !== old) this.replaced = { old: this.prompt, at: now };
     }
 
     isActive() {
@@ -49,6 +60,7 @@ export class SelfPrompter {
     }
 
     setPromptPaused(prompt) {
+        this.noteReplaced(prompt);
         this.prompt = prompt;
         this.state = PAUSED;
     }
