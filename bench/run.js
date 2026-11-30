@@ -150,6 +150,8 @@ async function runOne(t, ctx, run_index) {
     await sleep(cfg.settle_ms ?? 3000);
 
     const deaths0 = await world.deaths();
+    const kills0 = await world.kills();
+    const checks = t.checks.map((c) => (c.type === 'alive' ? { ...c, base: deaths0 } : c.type === 'kills' ? { ...c, base: kills0 } : c));
     const t0 = Date.now();
     coach.say(`${cfg.bot}, ${t.task}`);
 
@@ -160,7 +162,7 @@ async function runOne(t, ctx, run_index) {
         await sleep(poll);
         try {
             results = [];
-            for (const c of t.checks) results.push(await runCheck(world, c));
+            for (const c of checks) results.push(await runCheck(world, c));
             if (results.every((r) => r.ok)) { pass = true; break; }
         } catch (err) {
             results = [{ ok: false, error: err.message }];
@@ -171,6 +173,7 @@ async function runOne(t, ctx, run_index) {
     coach.say('!stop');
 
     const deaths = (await world.deaths()) - deaths0;
+    const kills = (await world.kills()) - kills0;
     const spend = spendBetween(cfg.spend_dir, t0, t1);
     return {
         test: t.id,
@@ -182,6 +185,7 @@ async function runOne(t, ctx, run_index) {
         seconds: Math.round((t1 - t0) / 100) / 10,
         timed_out: !pass && t1 - t0 >= timeout,
         deaths,
+        kills,
         cost_usd: spend?.usd ?? null,
         api_calls: spend?.calls ?? null,
         checks: results.map((r) => ({ type: r.want?.type, ok: r.ok, value: r.value, error: r.error })),
@@ -222,6 +226,7 @@ export async function main(argv = process.argv.slice(2), deps = { Rcon, Coach })
         const rcon = await new deps.Rcon(cfg.rcon).connect();
         ctx.world = new World(rcon, { bot: cfg.bot, scratch: cfg.scratch });
         await ctx.world.run('scoreboard objectives add bench_deaths deathCount');
+        await ctx.world.run('scoreboard objectives add bench_kills totalKillCount');
         const s = cfg.scratch;
         await ctx.world.run(`forceload add ${s[0]} ${s[2]} ${s[0] + 32} ${s[2] + 32}`);
         ctx.coach = await new deps.Coach({

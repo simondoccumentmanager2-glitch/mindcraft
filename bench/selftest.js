@@ -78,7 +78,7 @@ class FakeWorld {
                 return 'Test failed';
             }
             case 'scoreboard':
-                if (w[1] === 'players') return `Can't get value of ${w[4]} for ${w[3]}; none is set`;
+                if (w[1] === 'players') return world.kills && w[4] === 'bench_kills' ? `${w[3]} has ${world.kills} [${w[4]}]` : `Can't get value of ${w[4]} for ${w[3]}; none is set`;
                 return 'Created new objective [bench_deaths]';
             default: return '';
         }
@@ -125,6 +125,8 @@ function fakeYosi(world, text) {
         const [a, b] = nums;
         world.box(a, [b[0], b[1] + 2, b[2]], (x, y, z) => world.set(x, y, z, 'cobblestone'));
         world.inv.delete('cobblestone');
+    } else if (/zombies/.test(text)) {
+        world.kills = (world.kills || 0) + 2;
     } else if (/pile of dirt/.test(text)) { // clears the dirt AND breaks the path: must FAIL
         const [x, y, z] = world.pos.map(Math.floor);
         world.box([x + 2, y - 1, z - 1], [x + 10, y + 3, z + 1], (bx, by, bz) => world.set(bx, by, bz, 'air'));
@@ -170,7 +172,7 @@ try { await new Rcon({ port: srv.address().port, password: 'nope', timeout_ms: 2
 const rows = await main(['--config', cfgFile, '--label', 'selftest'], { Rcon, Coach: class extends FakeCoach { constructor() { super(world); } } });
 srv.close();
 
-const want = { 'walk-to-gold': true, 'escape-box': true, 'collect-logs': true, 'craft-pickaxe': true, 'stone-pickaxe': true, 'fill-chest': false, 'build-wall': true, 'clear-path': false };
+const want = { 'walk-to-gold': true, 'escape-box': true, 'collect-logs': true, 'craft-pickaxe': true, 'stone-pickaxe': true, 'fill-chest': false, 'build-wall': true, 'clear-path': false, 'fight-zombies': true };
 let bad = 0;
 for (const r of rows) {
     const ok = want[r.test] === r.pass;

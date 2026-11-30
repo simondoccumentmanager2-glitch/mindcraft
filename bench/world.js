@@ -84,7 +84,15 @@ export class World {
     }
 
     async deaths() {
-        const r = await this.run(`scoreboard players get ${this.bot} bench_deaths`);
+        return this.score('bench_deaths');
+    }
+
+    async kills() {
+        return this.score('bench_kills');
+    }
+
+    async score(objective) {
+        const r = await this.run(`scoreboard players get ${this.bot} ${objective}`);
         if (/none is set/i.test(r)) return 0;
         const n = r.match(/has (-?\d+)/);
         return n ? Number(n[1]) : 0;
@@ -127,9 +135,13 @@ export async function runCheck(world, check) {
             const ok = await world.matches(check.from, check.to, check.ref);
             return { ok, value: ok, want: check };
         }
-        case 'alive': {
-            const n = await world.deaths();
-            return { ok: n <= (check.base ?? 0), value: n, want: check };
+        case 'alive': { // no deaths since the run started
+            const n = (await world.deaths()) - (check.base ?? 0);
+            return { ok: n <= 0, value: n, want: check };
+        }
+        case 'kills': { // mobs killed since the run started
+            const n = (await world.kills()) - (check.base ?? 0);
+            return { ok: n >= (check.min ?? 1), value: n, want: check };
         }
         default:
             throw new Error(`Unknown check type: ${check.type}`);

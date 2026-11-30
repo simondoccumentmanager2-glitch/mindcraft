@@ -1,0 +1,17 @@
+{
+    "id": "fight-zombies",
+    "tier": 6,
+    "about": "Survive and win a small fight. Two zombies spawn 6 blocks away; he gets a stone sword.",
+    "give": ["stone_sword 1"],
+    "setup": [
+        "summon zombie ~6 ~0 ~0 {PersistenceRequired:1b}",
+        "summon zombie ~-6 ~0 ~0 {PersistenceRequired:1b}"
+    ],
+    "time": "night",
+    "task": "zombies are coming for you. Fight them off.",
+    "checks": [
+        { "type": "kills", "min": 2 },
+        { "type": "alive" }
+    ],
+    "timeout_s": 180
+}

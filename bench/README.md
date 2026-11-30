@@ -52,7 +52,7 @@ commands, `{name}` for a named point, `{bot}` for Yosi's name.
       "timeout_s": 120
     }
 
-Check types: `item` (in Yosi's inventory, `#minecraft:logs` style tags work), `container`
+Check types: `kills` (mobs killed during the run), `alive` (no deaths during the run), `item` (in Yosi's inventory, `#minecraft:logs` style tags work), `container`
 (chest, barrel...), `blocks` (count of one block type in a box), `near` (Yosi within `radius`
 of a spot), `outside` (Yosi out of a box), `matches` (a box equals a reference box block for
 block, for builds: put the finished build somewhere as `ref`).
