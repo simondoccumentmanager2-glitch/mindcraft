@@ -27,10 +27,26 @@ export function blacklistCommands(commands) {
 }
 
 const commandRegex = /!(\w+)(?:\(((?:-?\d+(?:\.\d+)?|true|false|"[^"]*")(?:\s*,\s*(?:-?\d+(?:\.\d+)?|true|false|"[^"]*"))*)\))?/
+const commandRegexAll = new RegExp(commandRegex.source, 'g');
 const argRegex = /-?\d+(?:\.\d+)?|true|false|"[^"]*"/g;
 
+// The command a reply means to run: the first one written the way it is called, with its arguments
+// (or with none, for a command that takes none). Otherwise the first one, as before. A command named
+// in passing comes first in many replies: live on 30 Nov at 20:19:03 "I'll check with !think for a
+// better plan" came before the real !think("..."), and the reply failed with "Command !think was
+// given 0 args".
+function findCommand(message) {
+    let first = null;
+    for (const m of String(message ?? '').matchAll(commandRegexAll)) {
+        first ??= m;
+        const command = commandMap['!' + m[1]];
+        if (command && (commandParams(command).length > 0) === (m[2] !== undefined)) return m;
+    }
+    return first;
+}
+
 export function containsCommand(message) {
-    const commandMatch = message.match(commandRegex);
+    const commandMatch = findCommand(message);
     if (commandMatch)
         return "!" + commandMatch[1];
     return null;
@@ -95,7 +111,7 @@ function checkInInterval(number, lowerBound, upperBound, endpointType) {
  * @returns {string | Object}
  */
 export function parseCommandMessage(message) {
-    const commandMatch = message.match(commandRegex);
+    const commandMatch = findCommand(message);
     if (!commandMatch) return `Command is incorrectly formatted`;
 
     const commandName = "!"+commandMatch[1];
@@ -174,7 +190,7 @@ export function parseCommandMessage(message) {
 }
 
 export function truncCommandMessage(message) {
-    const commandMatch = message.match(commandRegex);
+    const commandMatch = findCommand(message);
     if (commandMatch) {
         return message.substring(0, commandMatch.index + commandMatch[0].length);
     }

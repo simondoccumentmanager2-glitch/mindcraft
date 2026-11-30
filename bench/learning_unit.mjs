@@ -217,6 +217,47 @@ try {
         const old = [0, 60, 17 * 60].map(s => ({ ok: false, kind: 'craftRecipe', output: craft + noRoom, time: t0 + s * 1000 }));
         check(repeatedFailures(old, t0 + 17 * 60000).n === 1, 'failures from over 15 minutes ago don\'t count');
     }
+    {
+        // Not running a command again while nothing has changed (repeatBlock). The live wheat loop:
+        // 20:33:56-20:34:29 on 30 Nov, !collectBlocks("wheat", 8, 4, 1) said "No wheat nearby" 7 times.
+        const { repeatBlock, failureKey, situation } = await import(path.join(repo, 'src/agent/learning.js'));
+        const t0 = Date.parse('2026-11-30T20:33:56Z');
+        const here = { pos: { x: -640, y: 64, z: -775 }, inv: 'diamond_hoe:1,wheat_seeds:3' };
+        const noWheat = (n) => `Command: !collectBlocks("wheat", ${n})\nAction output:\nNo wheat nearby to collect.\nCollected 0 wheat.\nRESULT CHECK (read from the world, not from the messages above): 1 action: 0 confirmed, 1 FAILED.\n- collect ${n} wheat: No wheat nearby to collect.`;
+        const runs = [];
+        const run = (n, s, at = here) => runs.push({ ok: looksFailed(noWheat(n)) === false, kind: 'collectBlocks', output: noWheat(n), time: t0 + s * 1000, at });
+        run(8, 0); run(4, 0.5);
+        check(repeatBlock(runs, '!collectBlocks("wheat", 4)', here, 0, t0 + 2000) === '', 'two failures: a retry is still fair');
+        run(4, 6);
+        const why = repeatBlock(runs, '!collectBlocks("wheat", 1)', here, 0, t0 + 11000);
+        check(why.startsWith('Not run: !collectBlocks has failed the same way 3 times in a row, the last time 5 s ago ("No wheat nearby to collect."), and nothing has changed since')
+            && why.includes('another command, or code with !newAction') && why.includes('!think'), `the 4th try, with another count, in the same spot with the same items: not run (${why})`);
+        check(repeatBlock(runs, '!collectBlocks("wheat", 1)', here, t0 + 7000, t0 + 11000) === '', 'a player spoke since the last failure: it may run');
+        check(repeatBlock(runs, '!collectBlocks("wheat", 1)', { ...here, pos: { x: -637, y: 64, z: -775 } }, 0, t0 + 11000) === '', 'he moved 3 blocks: it may run');
+        check(repeatBlock(runs, '!collectBlocks("wheat", 1)', { ...here, pos: { x: -641, y: 64, z: -774 } }, 0, t0 + 11000) !== '', 'a step to the next block is no change');
+        check(repeatBlock(runs, '!collectBlocks("wheat", 1)', { ...here, inv: 'diamond_hoe:1,wheat_seeds:3,bone_meal:4' }, 0, t0 + 11000) === '', 'his items changed: it may run');
+        check(repeatBlock(runs, '!collectBlocks("wheat", 1)', here, 0, t0 + 6000 + 121000) === '', 'over 2 minutes since the last failure: it may run');
+        check(repeatBlock(runs, '!searchForBlock("wheat", 32)', here, 0, t0 + 11000) === '', 'another command is not held back for it');
+        check(repeatBlock(runs, '!collectBlocks("wheat", 1)', { pos: null, inv: null }, 0, t0 + 11000) === '', 'when where he is can\'t be told, it runs');
+        const noAt = runs.map(r => ({ ...r, at: undefined }));
+        check(repeatBlock(noAt, '!collectBlocks("wheat", 1)', here, 0, t0 + 11000) === '', 'runs with no record of the situation (a restart, older code) hold nothing back');
+        runs.push({ ok: true, kind: 'collectBlocks', output: 'Command: !collectBlocks("wheat", 1)\nCollected 1 wheat.', time: t0 + 20000, at: here });
+        check(repeatBlock(runs, '!collectBlocks("wheat", 1)', here, 0, t0 + 21000) === '', 'once it worked, nothing is held back');
+        const k1 = failureKey([{ ok: false, kind: 'collectBlocks', output: noWheat(8) }]);
+        const k2 = failureKey([{ ok: false, kind: 'collectBlocks', output: noWheat(1) }]);
+        const k3 = failureKey([{ ok: false, kind: 'collectBlocks', output: 'Command: !collectBlocks("wheat", 1)\nDon\'t have right tools to harvest wheat.' }]);
+        check(k1 && k1 === k2 && k1 !== k3 && k1.startsWith('collectBlocks|') && failureKey([{ ok: true, kind: 'x', output: 'y' }]) === '',
+            'a failure\'s key is the same for other counts, differs for another reason, and is empty for a success');
+        // A saved skill's runs are kept under "skill <name>".
+        const skillOut = 'Command: !runSkill("huntWheatSeeds", "radius=12")\n- go to: stopped 13 blocks away. Pathfinding stopped.\nGOAL CHECK FAIL: have at least 8 wheat_seeds';
+        const sk = [0, 10, 20].map(s => ({ ok: false, kind: 'skill huntWheatSeeds', output: skillOut, time: t0 + s * 1000, at: here }));
+        const skWhy = repeatBlock(sk, '!runSkill("huntWheatSeeds", "radius=20")', here, 0, t0 + 25000);
+        check(skWhy.startsWith('Not run: the skill huntWheatSeeds has failed the same way 3 times') && skWhy.includes('("GOAL CHECK FAIL: have at least 8 wheat_seeds")')
+            && repeatBlock(sk, '!runSkill("plantWheat", "")', here, 0, t0 + 25000) === '', `a skill that keeps failing the same way is held back too, another skill is not (${skWhy})`);
+        const s1 = situation({ entity: { position: { x: -639.4, y: 64.0, z: -774.6 } }, inventory: { items: () => [{ name: 'wheat_seeds', count: 3 }, { name: 'diamond_hoe', count: 1 }] } });
+        check(JSON.stringify(s1) === JSON.stringify({ pos: { x: -640, y: 64, z: -775 }, inv: 'diamond_hoe:1,wheat_seeds:3' }) && situation(null).pos === null,
+            `the situation: the block he stands in and his items in a fixed order (${JSON.stringify(s1)})`);
+    }
     check(isDoneClaim('The eave is closed up now, all oak planks around y68, with the birch gone') && !isDoneClaim('Got 36 of the 63 floor spots placed.'),
         'a "closed up" message is a done claim; an honest partial count is not');
 

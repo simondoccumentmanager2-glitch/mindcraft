@@ -15,16 +15,26 @@ import { questionMatch } from './research.js';
 // what it is given, and it may search the trusted sites (research.js) for a fact it lacks.
 //
 // It starts by itself when the same command fails the same way 3 times in a row (Learning's
-// repeatNote), at most once every 10 minutes and only while today's budget has room. Plans go
-// into the experience log, so his look-back sees which plans worked.
+// repeatNote), only while today's budget has room: for the same problem at most once every 10
+// minutes, for a new one 3 minutes after the last. Plans go into the experience log, so his
+// look-back sees which plans worked.
 
 const PLAN_MAX_CHARS = 1600;
-const AUTO_GAP_MS = 10 * 60 * 1000;
+const AUTO_GAP_MS = 10 * 60 * 1000;       // the same problem again
+// A different problem (another command, or the same one failing another way) waits less. Live on 30
+// Nov the 20:25:21 step back was about finding cows; from 20:33:56 !collectBlocks failed 7 times in
+// 33 s with "No wheat nearby to collect.", and no step back could start until 20:35:21.
+const NEW_PROBLEM_GAP_MS = 3 * 60 * 1000;
 const MANUAL_GAP_MS = 5 * 60 * 1000;      // he works on a plan before asking for another
 const PLAN_TTL_MS = 2 * 60 * 60 * 1000;     // a plan for a goal: until the goal changes, at most this long
 const LOOSE_PLAN_TTL_MS = 30 * 60 * 1000;   // a plan made with no goal set
 const RECENT_MS = 15 * 60 * 1000;
 const RECENT_CHARS = 9000;
+// What the friends said before that, back this far: their wishes outlast the 15 minutes. Live on 30
+// Nov the 20:14:59 step back did not see Simon's 19:56:36 "remember. dont kill them. you're making a
+// cow pen" (the memory had lost it too), and its plan went on with the hunt.
+const FRIENDS_MS = 60 * 60 * 1000;
+const FRIENDS_CHARS = 2500;
 
 const SYSTEM = (version) => `You are the part of a Minecraft bot that steps back to think when a job is big or new, when a result says it can't do something, or when the same thing keeps failing. The bot plays Minecraft Java Edition ${version} on a multiplayer server with its friends. A cheaper model carries out your plan one command at a time and sees it in every prompt until the goal changes, so the plan must be clear on its own.
 
@@ -36,7 +46,7 @@ Think it through like an expert player and a careful engineer:
 5. The plan: numbered steps. Each step is a command from the list below (or a short job for !newAction), with a CHECK: the result that shows the step worked.
 6. What to do when a check fails: what it would mean and what to try next.
 
-Use only the commands listed. Respect everything the memory says the friends asked for or forbade. Places and counts in the memory or the goal can be out of date: where the recent results show a place used up or a fact wrong, trust the results and plan around it. Prefer few, robust steps over clever ones. If the job can't be done with what the bot has and can get, say so plainly and plan how to tell the friend.
+Use only the commands listed. Respect everything the friends asked for or forbade, in the memory and in what they said; where they changed their mind, their newest words win, over the goal too, and a plan step that goes against them must not be in the plan. Places and counts in the memory or the goal can be out of date: where the recent results show a place used up or a fact wrong, trust the results and plan around it. Prefer few, robust steps over clever ones. If the job can't be done with what the bot has and can get, say so plainly and plan how to tell the friend.
 You may search the trusted sites for a fact you need and don't know for ${version}; most of the time the data below is enough.
 
 Reply in this format, plain text without markdown, under 1400 characters:
@@ -76,6 +86,7 @@ export class Thinker {
         this.plan = this._load();
         this.thinking = false;
         this.last_auto = 0;
+        this.last_auto_key = ''; // the problem the last automatic step back was about (Learning's failureKey)
         this.last_manual = 0;
     }
 
@@ -152,13 +163,14 @@ export class Thinker {
         }
     }
 
-    // Why a step back can't start now, or '' if it can.
-    blocked(auto, now = Date.now()) {
+    // Why a step back can't start now, or '' if it can. key: the problem an automatic one is about.
+    blocked(auto, now = Date.now(), key = '') {
         const R = this.agent?.research;
         if (this.thinking) return 'you are already thinking';
         if (R && R.used('think', now) >= R.limit('think')) return `you have used today's ${R.limit('think')} step backs`;
         if (auto) {
-            if (now - this.last_auto < AUTO_GAP_MS) return 'you stepped back less than 10 minutes ago';
+            const gap = key && key !== this.last_auto_key ? NEW_PROBLEM_GAP_MS : AUTO_GAP_MS;
+            if (now - this.last_auto < gap) return `you stepped back less than ${Math.round(gap / 60000)} minutes ago`;
             if (!this.budgetRoom()) return "today's budget is used up";
         } else if (now - this.last_manual < MANUAL_GAP_MS) {
             return 'you stepped back a few minutes ago; work on that plan first';
@@ -200,8 +212,10 @@ export class Thinker {
         const goal = this.goal();
         const version = A?.bot?.version || 'unknown';
         const about = `${goal}\n${problem}`;
-        const recent = readRecent(A?.experience?.file, new Date(now - RECENT_MS).toISOString())
-            .map(describe).filter(Boolean).join('\n');
+        const read = readRecent(A?.experience?.file, new Date(now - FRIENDS_MS).toISOString());
+        const recent_since = new Date(now - RECENT_MS).toISOString();
+        const recent = read.filter(e => e.t >= recent_since).map(describe).filter(Boolean).join('\n');
+        const earlier = read.filter(e => e.t < recent_since && e.kind === 'player').map(describe).filter(Boolean).join('\n');
         const L = A?.learning;
         const lessons = L ? L.relevantLessons(about, 10).map(x => `- ${x.l.text}`).join('\n') : '';
         const skills = L ? L.visibleSkills().map(s => `- ${s.name}: ${cut(s.description, 160)}`).join('\n') : '';
@@ -214,6 +228,7 @@ export class Thinker {
             `WHY YOU ARE THINKING: ${problem}`,
             `GOAL: ${goal || '(no goal set)'}`,
             `STATE NOW:\n${await this._state()}`,
+            earlier ? `WHAT THE FRIENDS SAID EARLIER (${Math.round(RECENT_MS / 60000)} to ${Math.round(FRIENDS_MS / 60000)} minutes ago, oldest first; newer words win over older ones, over the memory and over the goal):\n${earlier.length > FRIENDS_CHARS ? '…' + earlier.slice(earlier.length - FRIENDS_CHARS) : earlier}` : '',
             `RECENT (the last ${Math.round(RECENT_MS / 60000)} minutes, oldest first):\n${recent.length > RECENT_CHARS ? '…' + recent.slice(recent.length - RECENT_CHARS) : recent || '(nothing yet)'}`,
             `MEMORY (what the bot keeps between restarts; the friends' wishes are in it):\n${A?.history?.memory || '(none)'}`,
             lessons ? `LESSONS IT LEARNED:\n${lessons}` : '',
@@ -227,15 +242,15 @@ export class Thinker {
     }
 
     // Steps back on the problem and keeps the plan. Returns the text for the bot.
-    async stepBack(problem, { auto = false, why = auto ? 'repeated failure' : 'asked' } = {}, now = Date.now()) {
+    async stepBack(problem, { auto = false, why = auto ? 'repeated failure' : 'asked', key = '' } = {}, now = Date.now()) {
         problem = String(problem || '').trim() || (this.goal() ? `How to get the goal done: ${this.goal()}` : '');
         if (!problem) return 'Say what to think about, like !think("how to get 15 bookshelves around the table").';
-        const no = this.blocked(auto, now);
+        const no = this.blocked(auto, now, key);
         if (no) return auto ? '' : `Not now: ${no}.`;
         const code = this.agent?.prompter?.code_model;
         if (typeof code?.ask !== 'function') return auto ? '' : 'Thinking ahead is not available with this model.';
         this.thinking = true;
-        if (auto) this.last_auto = now; else this.last_manual = now;
+        if (auto) { this.last_auto = now; this.last_auto_key = key; } else this.last_manual = now;
         this.agent?.research?.count('think', now);
         const strong = code.upgrade?.model;
         const model = strong && code._pickModel?.() === strong ? strong : code._baseModel?.() || null;

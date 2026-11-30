@@ -4,7 +4,7 @@ import pf from 'mineflayer-pathfinder';
 import Vec3 from 'vec3';
 import settings from '../settings.js';
 import convoManager from '../conversation.js';
-import { looksFailed, repeatNote } from '../learning.js';
+import { looksFailed, repeatNote, repeatBlock, situation, failureKey } from '../learning.js';
 import { clip } from '../experience.js';
 import { rememberModeChoice } from '../modes.js';
 
@@ -37,6 +37,13 @@ function runAsAction (actionFn, resume = false, timeout = -1) {
             // for another reply, and it answers the player's message a second time.
             await agent.history.add('system', `${command} is already running, so it was left running instead of starting over. To start it over, use !stop first.`);
             return;
+        }
+        // A command that keeps failing the same way is not run again while nothing has changed
+        // (Learning's repeatBlock): he is told why and what to do instead.
+        const no_repeat = repeatBlock(agent.coder?.recent_runs, command, situation(agent.bot), agent.last_player_message?.time || 0);
+        if (no_repeat) {
+            console.log(`[learning] did not run ${command}: ${no_repeat.replace(/^Not run: /, '')}`);
+            return no_repeat;
         }
 
         const actionFnWithAgent = async () => {
@@ -79,13 +86,17 @@ function runAsAction (actionFn, resume = false, timeout = -1) {
         // The same command failing the same way again and again is said plainly (!runSkill notes its
         // own run, so only a run from this command counts).
         const runs = agent.coder?.recent_runs || [];
-        const again = runs.length && runs[runs.length - 1].time >= started ? repeatNote(runs) : '';
-        // The third failure the same way in a row: he steps back to think it through (at most once
-        // every 10 minutes, while today's budget has room), and the plan comes with the result.
+        const newest = runs[runs.length - 1];
+        // Where he was and what he held after a failure, so a retry can tell whether anything changed.
+        if (newest && newest.time >= started && !newest.ok) newest.at = situation(agent.bot);
+        const again = newest && newest.time >= started ? repeatNote(runs) : '';
+        // The third failure the same way in a row: he steps back to think it through (a new problem 3
+        // minutes after the last step back, the same one 10, while today's budget has room), and
+        // the plan comes with the result.
         let plan = '';
         if (again && agent.thinker) {
             try {
-                plan = await agent.thinker.stepBack(`The same command keeps failing the same way.${again.replace(/^\n/, ' ')}\nThe last try:\n${clip(runs[runs.length - 1].output, 1500)}`, { auto: true });
+                plan = await agent.thinker.stepBack(`The same command keeps failing the same way.${again.replace(/^\n/, ' ')}\nThe last try:\n${clip(newest.output, 1500)}`, { auto: true, key: failureKey(runs) });
             } catch (err) {
                 console.warn('[think]', err.message);
             }

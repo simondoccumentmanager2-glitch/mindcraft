@@ -217,6 +217,32 @@ export class Claude {
         return today < this._dayBudget(cap, cur, date) * (this.upgrade.share ?? 0.5) ? this.upgrade.model : base;
     }
 
+    // Says in the log when replies move from the stronger model to the base one for the rest of the
+    // day, or back (a new UTC day), and why; the chat prompt tells him too (Prompter.turnNotes), so
+    // he can answer a friend who asks. Live on 30 Nov from 20:27:43 every reply came from Haiku,
+    // nothing said why, and at 20:37 Simon stopped him: "i have no idea what's wrong with you".
+    // on_base_since: when replies went to the base model while a stronger one is set, else null.
+    _noteModel(model, base, now = Date.now()) {
+        const prev = this.last_model;
+        this.last_model = model;
+        if (!this.upgrade?.model) return;
+        const on_base = model === base;
+        this.on_base_since = on_base ? (this.on_base_since || now) : null;
+        if (prev === model) return;
+        let why = '';
+        if (on_base && this.upgrade_off_reason) why = `the stronger model is off until a restart (${this.upgrade_off_reason})`;
+        else {
+            const cap = this._monthlyCap(new Date(now));
+            const cur = this.tracker?.current?.();
+            if (cap && cur) {
+                const today = cur.by_day?.[new Date(now).toISOString().slice(0, 10)] || 0;
+                const share = Math.round((this.upgrade.share ?? 0.5) * 100);
+                why = `today's spend $${today.toFixed(2)} is ${on_base ? 'past' : 'under'} ${share}% of today's budget $${this._dayBudget(cap, cur, new Date(now)).toFixed(2)}`;
+            }
+        }
+        console.log(`[spend] ${prev ? `switched from ${prev} to` : 'using'} ${model}${on_base ? ' (the cheaper model)' : ''}${why ? ': ' + why : ''}.`);
+    }
+
     _advisorAllowed() {
         if (!this.advisor?.model || this.advisor_off_reason) return false;
         if (this.tracker && this.advisor.monthly_usd !== undefined) {
@@ -385,6 +411,7 @@ export class Claude {
         const base = this._baseModel();
         // Utility prompts (sent with no turns) are simple: the base model, unless opts.upgrade.
         let model = turns.length === 0 && !opts?.upgrade ? base : this._pickModel();
+        if (turns.length > 0) this._noteModel(model, base);
         let upgraded = model !== base;
         let params = upgraded ? { ...this.params, ...(this.upgrade.params || {}) } : this.params;
         const toBase = () => { model = base; params = this.params; upgraded = false; };

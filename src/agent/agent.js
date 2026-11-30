@@ -314,6 +314,14 @@ export class Agent {
         convoManager.endAllConversations();
     }
 
+    // A player's line, as the lesson checks (urgentMoment), the repeat check (a player speaking may
+    // have changed something, see Learning's repeatBlock) and the turn notes (a friend's newer words
+    // win over the goal and plan) read it.
+    notePlayerMessage(source, message, now = Date.now()) {
+        this.last_player_message = { text: message, time: now, from: source };
+        this.player_messages = (this.player_messages || []).concat({ from: source, text: String(message), time: now }).slice(-8);
+    }
+
     async handleMessage(source, message, max_responses=null) {
         await this.checkTaskDone();
         if (!source || !message) {
@@ -338,6 +346,8 @@ export class Agent {
         }
 
         if (!self_prompt && !from_other_bot) { // from user, check for forced commands
+            // Every player line, a typed command too (it returns below, before the history).
+            this.notePlayerMessage(source, message);
             // A player's bare "stop" halts the running command at once, before the AI answers.
             // At 15:07 Simon's "stop" took 10 s: each new message he sent dropped the AI's
             // half-written "!stop", and moveAway kept digging in the meantime.
@@ -388,8 +398,6 @@ export class Agent {
 
         // Handle other user messages
         await this.history.add(source, message);
-        if (!self_prompt && !from_other_bot)
-            this.last_player_message = { text: message, time: Date.now() }; // read by the lesson checks (urgentMoment)
         if (!self_prompt && !from_other_bot && this.learning.isPraise(message)) {
             const note = this.learning.onPraise(source, this.coder);
             if (note) await this.history.add('system', note);

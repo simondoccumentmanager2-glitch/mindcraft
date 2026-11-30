@@ -173,7 +173,79 @@ export function repeatNote(runs, now = Date.now()) {
     const name = (String(runs[runs.length - 1].output).match(/^Command: (![A-Za-z]+)/) || [])[1] || 'this command';
     const what = same ? 'this exact command has now failed the same way' : `${name} has now failed the same way, with other settings,`;
     return `\nREPEATED FAILURE: ${what} ${n} times in a row in ${mins} minute${mins === 1 ? '' : 's'}. ` +
-        'It will keep failing until something changes, so find out from the results why it fails before you try it again.';
+        'It will keep failing until something changes, so find out from the results why it fails before you try it again. ' +
+        `It won't be run again for ${Math.round(REPEAT_BLOCK_MS / 60000)} minutes unless something changes first: you move, your items change, or someone speaks.`;
+}
+
+// A name for the newest run's failure, the same for every run that failed the same way: the command
+// and what went wrong (failureGist). '' when the newest run worked. A step back is keyed by it, so
+// a new problem gets one sooner than the same problem again (Thinker.blocked).
+export function failureKey(runs) {
+    const last = runs?.[runs.length - 1];
+    if (!last || last.ok) return '';
+    const t = String(last.output || '');
+    const i = t.indexOf('\n');
+    return `${last.kind}|${failureGist(i < 0 ? '' : t.slice(i + 1), i < 0 ? t : t.slice(0, i))}`;
+}
+
+// A command that has failed the same way 3 times in a row (repeatedFailures, with any settings) is
+// not run again while nothing has changed since its last failure: he stands in the same spot, holds
+// the same items, and no player has said anything, within 2 minutes of it. Live on 30 Nov from
+// 20:33:56 to 20:34:29 !collectBlocks("wheat", 8, then 4, then 1) said "No wheat nearby to collect."
+// 7 times in 33 s. After the REPEATED FAILURE notes he wrote "I'll break the block I'm standing
+// next to by hand instead" and "Five misses in a row, so I'm stopping the collectBlocks loop", each
+// time with !collectBlocks again in the same reply. A note alone did not stop him; this does, and
+// it tells him what to do instead.
+export const REPEAT_BLOCK_AT = 3;
+export const REPEAT_BLOCK_MS = 2 * 60 * 1000;
+
+// Where he stands (to the block) and what he holds, to tell whether anything changed since a run.
+export function situation(bot) {
+    const p = bot?.entity?.position;
+    let inv = null;
+    try {
+        if (typeof bot?.inventory?.items === 'function')
+            inv = bot.inventory.items().map(i => `${i.name}:${i.count}`).sort().join(',');
+    } catch { inv = null; }
+    return { pos: p ? { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) } : null, inv };
+}
+
+function sameSituation(a, b) {
+    if (!a?.pos || !b?.pos || a.inv == null || b.inv == null) return false;
+    const moved = Math.max(Math.abs(a.pos.x - b.pos.x), Math.abs(a.pos.y - b.pos.y), Math.abs(a.pos.z - b.pos.z));
+    return moved <= 1 && a.inv === b.inv;
+}
+
+// The line of a run's result that says what went wrong, for quoting: the first one that reads as a
+// failure, else the first one ("No wheat nearby to collect."), leaving out headings and the result
+// check's summary line ("1 action: 0 confirmed, 1 FAILED"), which say nothing about why.
+function failureLine(output) {
+    const lines = String(output || '').split('\n').map(l => l.trim())
+        .filter(l => l && !/^(Command: |Action output)/.test(l) && !/^(INVENTORY CHANGES|WORLD CHANGES|BLOCK CHANGES|RESULT CHECK)\b/i.test(l));
+    const line = lines.find(l => looksFailed(l)) || lines[0] || '';
+    return line.length > 160 ? line.slice(0, 160) + '...' : line;
+}
+
+// Why `command` (as the AI wrote it, like !collectBlocks("wheat", 1)) should not run now, or '' if
+// it may. runs: as Coder.noteRun keeps them, a failed one with the situation after it in `at` (the
+// command wrapper records it). here: situation() now. lastPlayerAt: when a player last spoke.
+export function repeatBlock(runs, command, here, lastPlayerAt = 0, now = Date.now()) {
+    const name = (String(command || '').match(/^!(\w+)/) || [])[1];
+    if (!name || !Array.isArray(runs)) return '';
+    // A saved skill's runs are noted under its own name ("skill huntWheatSeeds").
+    const skill = name === 'runSkill' ? (String(command).match(/^!runSkill\(\s*"([^"]+)"/) || [])[1] : null;
+    if (name === 'runSkill' && !skill) return '';
+    const mine = runs.filter(r => r.kind === (skill ? 'skill ' + skill : name));
+    const last = mine[mine.length - 1];
+    if (!last || last.ok || !last.at || now - last.time > REPEAT_BLOCK_MS) return '';
+    if (lastPlayerAt > last.time) return '';
+    const { n } = repeatedFailures(mine, now);
+    if (n < REPEAT_BLOCK_AT || !sameSituation(last.at, here)) return '';
+    const secs = Math.max(1, Math.round((now - last.time) / 1000));
+    const what = failureLine(String(last.output || '').split('\n').slice(1).join('\n'));
+    return `Not run: ${skill ? `the skill ${skill}` : '!' + name} has failed the same way ${n} times in a row, the last time ${secs} s ago${what ? ` ("${what}")` : ''}, ` +
+        'and nothing has changed since: you are in the same spot with the same items, and no one has said anything. It would fail again. ' +
+        'Do it another way (another command, or code with !newAction), change something first, or !think to work out why it fails.';
 }
 
 // Whether two lessons say the same thing in other words. Seen live: "To free inventory slots,

@@ -215,5 +215,161 @@ ok(describe({ t: '2026-11-30T19:10:00Z', kind: 'plan', why: 'asked', model: 'cla
     ok(res === 'Self-prompting stopped.' && sp.isStopped() && saved.at(-1) === 0, `!endGoal returns once the goal has stopped, so the save after it has the goal ended (saved state ${saved.at(-1)})`);
 }
 
+// ---------- loops: the live wheat run (20:33:56-20:34:29 on 30 Nov) through the real command wrapper ----------
+{
+    const collect = actionsList.find(a => a.name === '!collectBlocks');
+    const ran = [], steps = [];
+    const items = [{ name: 'diamond_hoe', count: 1 }, { name: 'wheat_seeds', count: 3 }];
+    const runs = [];
+    const noWheat = 'Action output:\nNo wheat nearby to collect.\nCollected 0 wheat.\nRESULT CHECK (read from the world, not from the messages above): 1 action: 0 confirmed, 1 FAILED.\n- collect wheat: No wheat nearby to collect.';
+    const yosi = {
+        bot: { entity: { position: { x: -639.4, y: 64, z: -774.6 } }, inventory: { items: () => items } },
+        actions: { runAction: async (label) => { ran.push(label); return { message: noWheat, interrupted: false }; }, currentCommand: null },
+        coder: { recent_runs: runs, noteRun(okk, kind, output) { runs.push({ ok: okk, kind, output, time: Date.now() }); } },
+        thinker: { stepBack: async (p, o) => { steps.push(o); return ''; } },
+        history: { add: async () => {} },
+        last_player_message: null,
+    };
+    const quietLog = console.log; const logged = []; console.log = (...a) => logged.push(a.join(' '));
+    let third, held, count8, stepsAfterThird;
+    try {
+        await collect.perform(yosi, 'wheat', 8);
+        await collect.perform(yosi, 'wheat', 4);
+        third = await collect.perform(yosi, 'wheat', 4);
+        stepsAfterThird = steps.length;
+        yosi.last_player_message = { text: "THEY'RE RIPE", time: Date.now() + 1 };
+        await new Promise(r => setTimeout(r, 5));
+        await collect.perform(yosi, 'wheat', 1);
+        held = await collect.perform(yosi, 'wheat', 1);
+        count8 = await collect.perform(yosi, 'wheat', 8);
+    } finally { console.log = quietLog; }
+    ok(third.includes('REPEATED FAILURE') && third.includes("It won't be run again for 2 minutes unless something changes first: you move, your items change, or someone speaks.")
+        && stepsAfterThird === 1 && steps[0].auto === true && steps[0].key.startsWith('collectBlocks|'),
+        'loop: the third "No wheat nearby" warns that it won\'t be run again unless something changes, and starts a step back keyed to this failure');
+    ok(ran.length === 4, 'loop: after the player spoke ("THEY\'RE RIPE") the next try runs');
+    ok(held.startsWith('Not run: !collectBlocks has failed the same way 4 times in a row') && held.includes('("No wheat nearby to collect.")') && held.includes('!newAction')
+        && count8.startsWith('Not run:') && logged.some(l => l.startsWith('[learning] did not run !collectBlocks("wheat", 1): !collectBlocks has failed the same way 4 times')),
+        `loop: with nothing changed the 5th and 6th tries are not run (other counts too), he is told why and what else to do, and the log says so (${held.slice(0, 120)}...)`);
+    yosi.bot.entity.position = { x: -636.5, y: 64, z: -774.6 };
+    console.log = () => {};
+    try { await collect.perform(yosi, 'wheat', 1); } finally { console.log = quietLog; }
+    ok(ran.length === 5 && runs.at(-1).at?.pos?.x === -637, 'loop: once he has moved it runs again, and where he was after it is kept with the run');
+}
+
+// ---------- a new problem gets a step back sooner than the same one ----------
+{
+    const ta2 = thinkAgent([{ text: PLAN }, { text: PLAN }, { text: PLAN }, { text: PLAN }]);
+    const k0 = Date.now();
+    await ta2.T.stepBack('cows keep not being found', { auto: true, key: 'searchForEntity|no cow' }, k0);
+    const soon = await ta2.T.stepBack('wheat', { auto: true, key: 'collectBlocks|no wheat' }, k0 + 60 * 1000);
+    ok(soon === '' && ta2.calls.length === 1, 'think: a new problem 1 minute after a step back still waits');
+    const wheat = await ta2.T.stepBack('wheat', { auto: true, key: 'collectBlocks|no wheat' }, k0 + 8.7 * 60 * 1000);
+    ok(wheat.includes('Your plan') && ta2.calls.length === 2, 'think: a new problem 8.7 minutes after the last step back gets one (live: cows at 20:25:21, the wheat loop from 20:33:56 got none)');
+    ok(await ta2.T.stepBack('wheat again', { auto: true, key: 'collectBlocks|no wheat' }, k0 + 14 * 60 * 1000) === '' && ta2.calls.length === 2, 'think: the same problem again waits 10 minutes');
+    ok((await ta2.T.stepBack('wheat again', { auto: true, key: 'collectBlocks|no wheat' }, k0 + 19 * 60 * 1000)).includes('Your plan') && ta2.calls.length === 3, '... and gets one after them');
+    ok(await ta2.T.stepBack('no key', { auto: true }, k0 + 21 * 60 * 1000) === '' && ta2.calls.length === 3, 'think: a step back with no problem named keeps the 10 minutes');
+}
+
+// ---------- the friends' words from the last hour go to the step back ----------
+{
+    const folder = dir();
+    const file = path.join(folder, 'experience.jsonl');
+    const now = Date.parse('2026-11-30T20:14:59Z');
+    const at = (min) => new Date(now - min * 60000).toISOString();
+    writeFileSync(file, [
+        { t: at(70), kind: 'player', from: 'Backcraft_', text: 'way too old' },
+        { t: at(18.4), kind: 'player', from: 'Backcraft_', text: "remember. dont kill them. you're making a cow pen" },
+        { t: at(17), kind: 'command', command: '!attack("cow")', ok: true, ms: 2000, output: 'Successfully killed cow.' },
+        { t: at(5), kind: 'player', from: 'Backcraft_', text: 'how many shelves now?' },
+    ].map(e => JSON.stringify(e)).join('\n') + '\n');
+    const ta3 = thinkAgent([{ text: PLAN }], { folder });
+    ta3.agent.experience.file = file;
+    const user = await ta3.T.context('the hunt', now);
+    const early = user.indexOf('WHAT THE FRIENDS SAID EARLIER (15 to 60 minutes ago');
+    const recentAt = user.indexOf('RECENT (the last 15 minutes');
+    ok(early > 0 && recentAt > early && user.slice(early, recentAt).includes("PLAYER Backcraft_: remember. dont kill them. you're making a cow pen")
+        && !user.slice(early, recentAt).includes('killed cow') && !user.includes('way too old') && user.slice(recentAt).includes('how many shelves now?'),
+        'think: the friends\' words from 15 to 60 minutes ago are given too (live: the 20:14:59 step back never saw 19:56:36 "dont kill them"), and nothing older than an hour');
+    await ta3.T.stepBack('the hunt', {}, now);
+    ok(ta3.calls[0]?.system.includes('where they changed their mind, their newest words win, over the goal too, and a plan step that goes against them must not be in the plan'),
+        'think: the planner is told the friends\' newest words win, over the goal too');
+}
+
+// ---------- a command named in passing doesn't break the real one ----------
+{
+    const { containsCommand, parseCommandMessage, truncCommandMessage } = await import('../src/agent/commands/index.js');
+    const live = 'I\'ll check with !think for a better plan. !think("Why does collectBlocks find no wheat when the field is right here?")';
+    const parsed = parseCommandMessage(live);
+    ok(containsCommand(live) === '!think' && parsed.commandName === '!think' && parsed.args?.[0]?.startsWith('Why does collectBlocks')
+        && truncCommandMessage(live) === live, `parse: the call with its argument is the one run, not the bare mention before it (live 20:19:03: "given 0 args") (${JSON.stringify(parsed)})`);
+    ok(parseCommandMessage('ok, !stop. Then !goToCoordinates(1, 64, 2, 1)').commandName === '!stop', 'parse: a command that takes nothing still runs from a bare mention, first as before');
+    ok(String(parseCommandMessage('Let me !think about it')).includes('given 0 args'), 'parse: with no proper call anywhere the message is as before');
+    const both = parseCommandMessage('!huntWheatSeeds("radius=12") won\'t work, so !runSkill("huntWheatSeeds", "radius=12")');
+    ok(both.commandName === '!runSkill' && both.args?.[0] === 'huntWheatSeeds', 'parse: a made-up command named first gives way to a real one later in the reply');
+    ok(String(parseCommandMessage('!huntWheatSeeds("radius=12")')).includes('is not a command'), 'parse: a made-up command alone is reported as before');
+}
+
+// ---------- turn notes: a friend's newer words, and the cheaper model ----------
+{
+    const { Prompter } = await import('../src/models/prompter.js');
+    const T0 = Date.parse('2026-11-30T19:57:40Z');
+    const pa = { agent: {
+        actions: { executing: false }, recent_said: [],
+        self_prompter: { isStopped: () => false, prompt: 'Get leather: kill cows (-657,64,-700) for leather', set_at: Date.parse('2026-11-30T19:47:35Z'), replaced: null },
+        thinker: { currentPlan: () => ({ at: '2026-11-30T19:54:28.000Z', text: '1. !attack("cow") and repeat' }) },
+        player_messages: [
+            { from: 'Backcraft_', text: 'ok', time: Date.parse('2026-11-30T19:40:00Z') },
+            { from: 'Backcraft_', text: "remember. dont kill them. you're making a cow pen", time: Date.parse('2026-11-30T19:56:36Z') },
+            { from: 'Backcraft_', text: 'nice one', time: Date.parse('2026-11-30T19:57:00Z') },
+        ],
+        learning: { isPraise: (t) => /^nice/.test(t) },
+    } };
+    const goal = { role: 'system', content: "You are self-prompting with the goal: 'Get leather'. Your next response MUST contain a command with this syntax: !commandName. Respond:" };
+    const n = Prompter.prototype.turnNotes.call(pa, [goal], T0);
+    ok(n.includes("Since you set your goal at 19:47 and made your plan at 19:54, Backcraft_ said \"remember. dont kill them. you're making a cow pen\" (1 min ago). What a friend says now wins over your goal and plan")
+        && n.includes('change the goal with !goal (in their words) or !think again') && !n.includes('"ok"') && !n.includes('nice one'),
+        `notes: a friend's words after the goal and plan are shown with them, praise and older words are not (${JSON.stringify(n)})`);
+    pa.agent.self_prompter.set_at = Date.parse('2026-11-30T19:57:10Z');
+    pa.agent.thinker.currentPlan = () => null; // a new goal: the old plan no longer shows
+    ok(!Prompter.prototype.turnNotes.call(pa, [goal], T0).includes('What a friend says now'), 'notes: once he has set the goal again after their words, nothing more is said');
+    pa.agent.self_prompter.set_at = Date.parse('2026-11-30T19:47:35Z');
+    ok(!Prompter.prototype.turnNotes.call(pa, [goal], T0 + 11 * 60000).includes('What a friend says now'), 'notes: after 10 minutes the words are no longer shown');
+    pa.agent.self_prompter.isStopped = () => true;
+    ok(!Prompter.prototype.turnNotes.call(pa, [goal], T0).includes('What a friend says now'), 'notes: no goal and no plan, nothing to weigh their words against');
+    pa.chat_model = { on_base_since: Date.parse('2026-11-30T20:27:43Z'), upgrade_off_reason: null };
+    const cheap = Prompter.prototype.turnNotes.call(pa, [goal], Date.parse('2026-11-30T20:37:28Z'));
+    ok(cheap.includes("Since 20:27 UTC your replies come from a cheaper, weaker model, because today's share of the budget for the stronger one is used up; it is back tomorrow (UTC).")
+        && cheap.includes('If a friend asks why you seem slower or worse, tell them this.'), `notes: on the cheaper model he is told since when and why, to tell a friend who asks (${JSON.stringify(cheap)})`);
+}
+
+// ---------- the log says when replies move to the cheaper model ----------
+{
+    const folderB = dir();
+    const chat = new Claude('claude-haiku-5-5', null, { max_tokens: 4096, budget: { monthly_usd: 85, by_month: { '2026-11': 35 }, play_days_per_month: 8, dir: folderB }, upgrade: { model: 'claude-sonnet-5-5', share: 0.8 } });
+    const logged = []; const quietLog = console.log; console.log = (...a) => logged.push(a.join(' '));
+    try {
+        const t = Date.parse('2026-11-30T20:27:43Z');
+        chat._noteModel('claude-sonnet-5-5', 'claude-haiku-5-5', t - 60000);
+        chat._noteModel('claude-sonnet-5-5', 'claude-haiku-5-5', t - 30000);
+        chat._noteModel('claude-haiku-5-5', 'claude-haiku-5-5', t);
+        chat._noteModel('claude-haiku-5-5', 'claude-haiku-5-5', t + 60000);
+    } finally { console.log = quietLog; }
+    const spend = logged.filter(l => l.startsWith('[spend]'));
+    ok(spend.length === 2 && spend[0].startsWith('[spend] using claude-sonnet-5-5: today\'s spend $0.00 is under 80% of today\'s budget $')
+        && spend[1].startsWith('[spend] switched from claude-sonnet-5-5 to claude-haiku-5-5 (the cheaper model): today\'s spend $0.00 is past 80% of today\'s budget $'),
+        `spend log: the first model and each switch are logged once, with why (${JSON.stringify(spend)})`);
+    ok(chat.on_base_since === Date.parse('2026-11-30T20:27:43Z'), 'spend log: when replies went to the cheaper model is kept for the prompt');
+    console.log = () => {};
+    try { chat._noteModel('claude-sonnet-5-5', 'claude-haiku-5-5', Date.parse('2026-12-01T08:00:00Z')); } finally { console.log = quietLog; }
+    ok(chat.on_base_since === null, 'spend log: back on the stronger model (a new day), the note goes');
+    // A chat request (with turns) goes through it; a utility prompt (no turns) does not.
+    chat.anthropic = { messages: { create: async () => ({ content: [{ type: 'text', text: 'hi' }], stop_reason: 'end_turn', usage: { input_tokens: 10, output_tokens: 2 } }) } };
+    chat.last_model = 'claude-sonnet-5-5'; chat.on_base_since = null;
+    chat.tracker.record('claude-sonnet-5-5', null, { input_tokens: 12000000, output_tokens: 600000 }); // $30 today: past 80% of the $35 left for the day
+    console.log = () => {};
+    try { await chat.sendRequest([{ role: 'user', content: 'Backcraft_: hi' }], 'SYS'); } finally { console.log = quietLog; }
+    ok(chat.last_model === 'claude-haiku-5-5' && chat.on_base_since > 0, 'spend log: a chat request past today\'s share notes the switch to the cheaper model');
+}
+
 console.log(bad ? `\n${bad} problem(s)` : '\nAll think checks passed');
 process.exit(bad ? 1 : 0);

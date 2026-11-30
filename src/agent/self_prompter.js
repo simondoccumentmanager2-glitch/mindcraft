@@ -9,6 +9,7 @@ export class SelfPrompter {
         this.interrupt = false;
         this.prompt = '';
         this.replaced = null; // { old, at }: see noteReplaced
+        this.set_at = 0;      // when the goal was last set: a friend's later words win over it (Prompter.turnNotes)
         this.idle_time = 0;
         this.cooldown = 2000;
     }
@@ -19,7 +20,9 @@ export class SelfPrompter {
             if (!this.prompt)
                 return 'No prompt specified. Ignoring request.';
             prompt = this.prompt;
+            if (!this.set_at) this.set_at = Date.now();
         }
+        else this.set_at = Date.now();
         this.noteReplaced(prompt);
         this.state = ACTIVE;
         this.prompt = prompt;
@@ -60,6 +63,7 @@ export class SelfPrompter {
     }
 
     setPromptPaused(prompt) {
+        this.set_at = Date.now();
         this.noteReplaced(prompt);
         this.prompt = prompt;
         this.state = PAUSED;

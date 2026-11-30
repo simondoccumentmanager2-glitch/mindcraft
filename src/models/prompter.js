@@ -24,6 +24,10 @@ export const SETTLE_MS = 1200;
 export const DROPPED_REPLY_MS = 2 * 60 * 1000;
 // How long a goal he replaced is shown to him after the change (see turnNotes).
 export const GOAL_REPLACED_MS = 5 * 60 * 1000;
+// How long a friend's words said after his goal or plan was set are shown to him with them (see turnNotes).
+export const FRIEND_SAID_MS = 10 * 60 * 1000;
+const clock = (t) => new Date(t).toISOString().slice(11, 16);
+const quote = (t, n) => { t = String(t || '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n) + '...' : t; };
 
 // For a new memory far over its limit (promptMemShortening); a profile's "shortening_memory" replaces it.
 // The summary adds the newest facts at the end, which a cut used to drop. It may drop the facts that
@@ -236,6 +240,37 @@ export class Prompter {
             const old = rep.old.length > 700 ? rep.old.slice(0, 700) + '...' : rep.old;
             notes.push(`You replaced your goal ${Math.max(1, Math.round((now - rep.at) / 60000))} min ago. The goal before it said: "${old}". `
                 + 'If a friend gave you that goal, check that your new one still holds everything they asked for.');
+        }
+        // What a friend said after his goal was set or his plan made wins over them. Live on 30 Nov at
+        // 19:56:36 Simon said "remember. dont kill them. you're making a cow pen", but the goal still
+        // said "kill cows (-657,64,-700) for leather" on every goal reminder and the 19:54 plan said
+        // "!attack("cow") and repeat", and around 20:17 he killed a cow. Praise changes nothing.
+        const anchors = [];
+        if (sp && !sp.isStopped() && String(sp.prompt || '').trim() && sp.set_at) anchors.push(['set your goal', sp.set_at]);
+        const plan = this.agent.thinker?.currentPlan?.(now);
+        const plan_at = plan ? Date.parse(plan.at) : NaN;
+        if (plan_at > 0) anchors.push(['made your plan', plan_at]);
+        if (anchors.length) {
+            const since = Math.min(...anchors.map(([, at]) => at));
+            const words = (this.agent.player_messages || []).filter(m => m.time > since && now - m.time < FRIEND_SAID_MS
+                && !this.agent.learning?.isPraise?.(m.text));
+            if (words.length) {
+                const newest = words[words.length - 1].time;
+                const before = anchors.filter(([, at]) => at < newest).map(([what, at]) => `${what} at ${clock(at)}`);
+                const ago = (t) => now - t < 60000 ? 'just now' : `${Math.round((now - t) / 60000)} min ago`;
+                const lines = words.slice(-2).map(m => `${m.from} said "${quote(m.text, 200)}" (${ago(m.time)})`);
+                notes.push(`Since you ${before.join(' and ')}, ${lines.join(', and ')}. What a friend says now wins over your goal and plan: `
+                    + 'if it changes what they want, change the goal with !goal (in their words) or !think again before you go on.');
+            }
+        }
+        // Replies from the cheaper model for the rest of the day (the model's _noteModel), so he can
+        // tell a friend who asks why he seems worse. At 20:37 on 30 Nov Simon had no way to know.
+        const base_since = this.chat_model?.on_base_since;
+        if (base_since) {
+            const off = this.chat_model.upgrade_off_reason;
+            notes.push(`Since ${clock(base_since)} UTC your replies come from a cheaper, weaker model, because `
+                + (off ? 'the stronger one is off until a restart' : "today's share of the budget for the stronger one is used up; it is back tomorrow (UTC)")
+                + '. Check each result before your next step. If a friend asks why you seem slower or worse, tell them this.');
         }
         // After a command's result or a goal reminder he restated what he had just told the player:
         // at 14:45:56 he asked "What's the harder goal?" twice in a row, and at 14:43:55-14:44:05
