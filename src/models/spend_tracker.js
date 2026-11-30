@@ -4,16 +4,17 @@ import path from 'path';
 // Prices in USD per 1M tokens, copied from https://platform.claude.com/docs/en/about-claude/pricing
 // on 2026-11-29. Override them in the profile ("prices") if Anthropic changes them.
 // cache_write is the 5-minute cache write, 1.25x input (the prompt-caching docs; Sonnet 5.5's
-// $2.50 is listed directly). The chat prompt only uses the 5-minute cache.
+// $2.50 is listed directly), and cache_write_1h the 1-hour one, 2x input (the code prompt's start
+// uses it; see stable_cache_ttl in claude.js).
 export const DEFAULT_PRICES = {
     'claude-haiku-5-5': {
-        input: 0.10, output: 0.50, cache_read: 0.01, cache_write: 0.125,
+        input: 0.10, output: 0.50, cache_read: 0.01, cache_write: 0.125, cache_write_1h: 0.20,
         // "Claude Haiku 5.5 (prompts over 100,000 tokens)"
         long_context_over: 100000,
-        long: { input: 0.50, output: 2.50, cache_read: 0.05, cache_write: 0.625 },
+        long: { input: 0.50, output: 2.50, cache_read: 0.05, cache_write: 0.625, cache_write_1h: 1.00 },
     },
-    'claude-sonnet-5-5': { input: 2.00, output: 10.00, cache_read: 0.10, cache_write: 2.50 },
-    'claude-opus-5-5': { input: 4.00, output: 20.00, cache_read: 0.20, cache_write: 5.00 },
+    'claude-sonnet-5-5': { input: 2.00, output: 10.00, cache_read: 0.10, cache_write: 2.50, cache_write_1h: 4.00 },
+    'claude-opus-5-5': { input: 4.00, output: 20.00, cache_read: 0.20, cache_write: 5.00, cache_write_1h: 8.00 },
 };
 
 // Used for any model without a known price, so the budget errs on the side of stopping early.
@@ -71,8 +72,12 @@ export class SpendTracker {
         const output = usage.output_tokens || 0;
         const cacheRead = usage.cache_read_input_tokens || 0;
         const cacheWrite = usage.cache_creation_input_tokens || 0;
+        // The 1-hour part of the writes (usage.cache_creation splits them by duration).
+        const write1h = Math.min(cacheWrite, usage.cache_creation?.ephemeral_1h_input_tokens || 0);
         const p = this._priceFor(model, input + cacheRead + cacheWrite);
-        return (input * p.input + output * p.output + cacheRead * p.cache_read + cacheWrite * p.cache_write) / 1e6;
+        const p1h = p.cache_write_1h ?? 2 * p.input;
+        return (input * p.input + output * p.output + cacheRead * p.cache_read
+            + (cacheWrite - write1h) * p.cache_write + write1h * p1h) / 1e6;
     }
 
     // This month's totals for all bots sharing the folder.

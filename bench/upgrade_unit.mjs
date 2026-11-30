@@ -388,10 +388,103 @@ try {
     await Prompter.prototype.promptCoding.call(coder(true), [{ role: 'user', content: 'simon: build' }]);
     await Prompter.prototype.promptCoding.call(coder(undefined), [{ role: 'user', content: 'simon: build' }]);
     const [cp0, cp1, cp2] = codeSent[0].split(CACHE_SPLIT);
-    results.push([codeSent[0].split(CACHE_SPLIT).length === 3 && cp0.startsWith(defaults.coding.split('\n$SELF_PROMPT')[0].trim()) && !/\$[A-Z]/.test(cp0.replace('$NAME', ''))
-        && cp1.includes('$SELF_PROMPT') && cp1.includes('$MEMORY') && ['$CODE_DOCS', '$EXAMPLES', '$STATS', '$INVENTORY'].every(k => cp2.includes(k) && !cp0.includes(k) && !cp1.includes(k)),
-        'code prompt: the default instructions word for word, then goal and memory, and after the conversation the docs, examples, stats and inventory']);
+    results.push([codeSent[0].split(CACHE_SPLIT).length === 3 && cp0.startsWith(defaults.coding.split('\n$SELF_PROMPT')[0].trim())
+        && cp0.includes('$ALL_CODE_DOCS') && !/\$[A-Z]/.test(cp0.replace('$NAME', '').replace('$ALL_CODE_DOCS', '')) && !companion.coding.includes('$CODE_DOCS')
+        && cp1.includes('$SELF_PROMPT') && cp1.includes('$MEMORY') && ['$CODE_LEARNED', '$EXAMPLES', '$STATS', '$INVENTORY'].every(k => cp2.includes(k) && !cp0.includes(k) && !cp1.includes(k)),
+        'code prompt: the default instructions word for word and all the skill docs, then goal and memory, and after the conversation his learned skills, examples, stats and inventory']);
     results.push([!codeSent[1].includes(CACHE_SPLIT) && !codeSent[1].includes('$CACHE_SPLIT'), 'a code model without cache splits gets the code prompt without them']);
+
+    // 15. All the skill docs, in the code prompt's cached start. With Claude there are no embeddings,
+    // and the relevant-docs pick found no docs but the 5 always-shown ones, so the code model never
+    // saw the rest and invented names (skills.pillarUp, live at 16:40:23 on 30 Nov).
+    const { SkillLibrary } = await import('../src/agent/library/skill_library.js');
+    const lib = new SkillLibrary({}, null);
+    await lib.initSkillLibrary();
+    const allDocs = lib.getAllSkillDocsText();
+    const docNames = lib.skill_docs.map(d => d.split('\n')[0]);
+    results.push([docNames.length > 50 && docNames.every(n => allDocs.includes('### ' + n + '\n')) && allDocs === lib.getAllSkillDocsText()
+        && ['skills.collectBlock', 'skills.goToPosition', 'skills.smeltItem', 'skills.digDown', 'skills.goToSurface'].every(n => docNames.includes(n)),
+        `all ${docNames.length} skill docs are in one text, the same on every request`]);
+    const picked = (await lib.getRelevantSkillDocs('collect 10 oak logs and smelt iron', 5)).split('\n### ').length;
+    results.push([picked === 10, `without embeddings, $CODE_DOCS picks 5 docs by their words plus the 5 always shown (${picked})`]);
+    const realCode = Object.create(Prompter.prototype);
+    Object.assign(realCode, { skill_libary: lib, agent: { name: 'Yosi', learning: { codingPromptText: (task) => `\n#### YOUR LEARNED SKILLS ###\nlearned.pillarUp(bot, {}) for ${task} costs $5 and $&\n` } } });
+    const codeFilled = await realCode.replaceStrings('start $ALL_CODE_DOCS$CACHE_SPLITmemory$CACHE_SPLIT$CODE_LEARNED end',
+        [{ role: 'user', content: 'simon: get out' }, { role: 'assistant', content: 'On it. !newAction("pillar up out of the pit")' }]);
+    results.push([codeFilled.startsWith('start ' + allDocs) && codeFilled.endsWith('learned.pillarUp(bot, {}) for "pillar up out of the pit" costs $5 and $& end')
+        && !codeFilled.includes('RELEVANT CODE DOCS'),
+        `$ALL_CODE_DOCS is every doc, and $CODE_LEARNED his learned skills and lessons for the job, $ signs kept (${JSON.stringify(codeFilled.slice(-70))})`]);
+
+    // 16. The code model keeps the prompt's start (its instructions and all the docs) cached for an
+    // hour: code jobs are often more than 5 minutes apart. The rest stays on the 5-minute cache.
+    c = new Claude(profile.code_model.model, null, profile.code_model.params);
+    calls = fakeApi(c);
+    await c.sendRequest(talk(31, codeEnd), three);
+    const ttls = [...calls[0].system, ...flat(calls[0])].filter(b => b.cache_control).map(b => b.cache_control.ttl || '5m');
+    results.push([ttls.join() === '1h,5m,5m,5m' && calls[0].stable_cache_ttl === undefined,
+        `code model: the start is cached for 1 hour, before the 5-minute marks, and the setting is not sent (${ttls})`]);
+    c = new Claude(profile.model.model, null, profile.model.params);
+    calls = fakeApi(c);
+    await c.sendRequest(talk(31), three);
+    results.push([[...calls[0].system, ...flat(calls[0])].filter(b => b.cache_control).every(b => !b.cache_control.ttl), 'chat model: all its marks stay on the 5-minute cache']);
+    const { SpendTracker } = await import('../src/models/spend_tracker.js');
+    const st = new SpendTracker('./bots/spend-unit-test');
+    const w5 = st.costOf('claude-opus-5-5', { cache_creation_input_tokens: 1e6 });
+    const w1 = st.costOf('claude-opus-5-5', { cache_creation_input_tokens: 1e6, cache_creation: { ephemeral_1h_input_tokens: 600000, ephemeral_5m_input_tokens: 400000 } });
+    results.push([Math.abs(w5 - 5) < 1e-9 && Math.abs(w1 - (0.6 * 8 + 0.4 * 5)) < 1e-9, `a 1-hour cache write costs 2x input, a 5-minute one 1.25x (Opus: $${w5} / $${w1.toFixed(2)} per 1M)`]);
+
+    // 17. Memory notes may use the stronger chat model while under the day's pace (Haiku's notes
+    // kept "NO digging unless told" after the player narrowed it, live on 30 Nov).
+    c = new Claude(profile.model.model, null, profile.model.params);
+    calls = fakeApi(c);
+    r = await c.sendRequest([], 'save memory', { upgrade: true });
+    results.push([r === 'answer from claude-sonnet-5-5' && calls[0].thinking?.type === 'between_tools', `a memory note, a utility prompt sent with upgrade, goes to Sonnet under pace (got "${r}")`]);
+    const memAsked = [];
+    const memP = Object.create(Prompter.prototype);
+    Object.assign(memP, { agent: { name: 'Yosi' }, profile: { saving_memory: 'save $NAME' }, cooldown: 0, last_prompt_time: 0, _saveLog: async () => {},
+        replaceStrings: async (p) => p, chat_model: { supportsUtilityUpgrade: true, sendRequest: async (t, p, o) => { memAsked.push([t, o]); return 'new memory'; } } });
+    const memR = await memP.promptMemSaving([{ role: 'user', content: 'x' }]);
+    await memP.promptMemShortening('m'.repeat(1300), 1200);
+    results.push([memR === 'new memory' && memAsked.length === 2 && memAsked.every(([t, o]) => t.length === 0 && o?.upgrade === true),
+        'memory saves and shortening ask a Claude chat model for the upgrade']);
+    results.push([companion.saving_memory.includes('goals they gave you') && !companion.saving_memory.includes('transient')
+        && companion.conversing.includes('set it with !goal'), 'the memory prompt keeps goals and wishes; the chat prompt says to set a goal he is given']);
+
+    // 18. Turn notes for a !newAction: being written (and which try) is not "running". Live at
+    // 16:40:33 on 30 Nov he said "The pillar script is still running" while try 3 was being written.
+    const tn = { agent: { actions: { executing: true, currentActionLabel: 'action:newAction', currentCommand: { label: 'action:newAction', text: '!newAction("pillar up")' } },
+        coder: { status: { phase: 'writing', attempt: 3, of: 5, since: t - 40000 } }, recent_said: [] } };
+    const wn = Prompter.prototype.turnNotes.call(tn, [{ role: 'user', content: "Backcraft_: you're idle" }], t);
+    results.push([wn.includes('!newAction("pillar up") is still at the code-writing stage: try 3 of 5 is being written (40 s so far), after earlier tries')
+        && wn.includes('No code is running yet') && !wn.includes('is still running'), `code being written: said so, with its try (${JSON.stringify(wn)})`]);
+    tn.agent.coder.status = { phase: 'running', attempt: 1, of: 5, since: t - 12000 };
+    const rn = Prompter.prototype.turnNotes.call(tn, [{ role: 'user', content: 'Backcraft_: how is it going' }], t);
+    results.push([rn.includes("is running: try 1's code has run for 12 s and its result is not back yet") && !rn.includes('writing'), `code running: said so (${JSON.stringify(rn)})`]);
+    tn.agent.coder.status = null;
+    results.push([Prompter.prototype.turnNotes.call(tn, [{ role: 'user', content: 'x' }], t).includes('is still running and its result is not back yet'), 'no code status: the note as before']);
+
+    // 19. A reply dropped for a newer message is shown in the next reply's notes. Live at 16:41:15 on
+    // 30 Nov the reply that saved the code that had just worked was dropped when the player wrote.
+    const dp = { ...fakePrompter, agent: { actions: { executing: false }, recent_said: [] } };
+    dp.chat_model = { sendRequest: async () => { dp.most_recent_msg_time = -1; return 'Out! Saving that one. !saveSkill("pillarUpOutOfPit")'; } };
+    const dr = await Prompter.prototype.promptConvo.call(dp, [{ role: 'system', content: 'Code Output: GOAL CHECK PASS' }]);
+    const dn = Prompter.prototype.turnNotes.call(dp, [{ role: 'user', content: 'Backcraft_: FINALLY' }], Date.now());
+    results.push([dr === '' && dn.includes('Your last reply was not sent') && dn.includes('!saveSkill("pillarUpOutOfPit")') && dn.includes('redo anything'),
+        `a dropped reply is shown with what it would have done (${JSON.stringify(dn)})`]);
+    results.push([!Prompter.prototype.turnNotes.call(dp, [{ role: 'user', content: 'x' }], Date.now() + 3 * 60 * 1000).includes('not sent'), 'after 2 minutes it is no longer shown']);
+    dp.chat_model = { sendRequest: async () => 'Ha, out! !saveSkill("pillarUpOutOfPit")' };
+    const sentOk = await Prompter.prototype.promptConvo.call(dp, [{ role: 'system', content: 'x' }]);
+    results.push([sentOk.startsWith('Ha, out') && !dp.dropped_reply, 'a reply that goes out clears it']);
+    dp.chat_model = { sendRequest: async () => { dp.most_recent_msg_time = -1; return 'SAME'; } };
+    await Prompter.prototype.promptConvo.call(dp, [{ role: 'system', content: 'x' }]);
+    results.push([!dp.dropped_reply, 'a dropped SAME (answer to a lesson check) is not shown']);
+    dp.chat_model = { sendRequest: async () => { dp.most_recent_msg_time = -1; return 'ΙΎ'; } };
+    await Prompter.prototype.promptConvo.call(dp, [{ role: 'system', content: 'x' }]);
+    results.push([!dp.dropped_reply, 'a dropped junk reply ("ΙΎ") is not shown']);
+    // Junk the chat model writes instead of a tab (live 30 Nov: "ΙΎ" at 16:54:13, "ā€ƒ" at 16:54:55, which went to chat) is no reply.
+    const { isNoReply } = await import('../src/agent/chat_safety.js');
+    results.push([['', ' \t ', 'ΙΎ', 'ā€ƒ', '\u2003', '...', '?'].every(isNoReply) && !['ok', '!stop', 'Sure. !stop', '10', 'no', 'Hi'].some(isNoReply),
+        'stray characters with no letter, digit or command are no reply; short real replies stay']);
 } finally {
     console.warn = quiet; console.log = log;
 }
@@ -481,7 +574,7 @@ for (const [ok, msg] of results) check(ok, msg);
         Object.assign(p, { agent: { name: 'Yosi' }, profile: {}, cooldown: 0, last_prompt_time: 0,
             chat_model: { sendRequest: async (turns, prompt) => { sent = { turns, prompt }; return 'shorter'; } }, _saveLog: async () => {} });
         const odd = live + " Price: $5 and $& and $' stay.";
-        check(await p.promptMemShortening(odd, 1200) === 'shorter' && sent.turns.length === 0, 'it is a utility prompt, sent with no turns (the base model answers)');
+        check(await p.promptMemShortening(odd, 1200) === 'shorter' && sent.turns.length === 0, 'it is a utility prompt, sent with no turns');
         check(sent.prompt.includes(odd) && sent.prompt.includes(`is ${odd.length} characters, over its limit of 1200`) && sent.prompt.includes('under 1080 characters')
             && sent.prompt.startsWith('You are a minecraft bot named Yosi.') && SHORTENING_MEMORY.includes('newest facts'), 'the prompt has the memory exactly as it was, its size, the limit and a target under it');
     } finally {

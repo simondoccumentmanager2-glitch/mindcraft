@@ -39,23 +39,41 @@ export class SkillLibrary {
         return this.skill_docs;
     }
 
+    // Every skill and world function's doc, the same text on every request, so a prompt can keep it
+    // in its cached start. (Picking a few relevant docs per request saved tokens when every request
+    // paid for all of its prompt; with the docs cached, reading all of them costs less than sending
+    // a few uncached, and the code model no longer has to guess the names of the rest.)
+    getAllSkillDocsText() {
+        if (!this.skill_docs?.length) return '';
+        if (!this._all_docs_text) {
+            this._all_docs_text = '#### CODE DOCS ###\nThese are all the skills and world functions you can use:\n### '
+                + this.skill_docs.join('\n### ');
+            console.log(`[code docs] the code prompt shows all ${this.skill_docs.length} skill docs (${this._all_docs_text.length} characters), cached.`);
+        }
+        return this._all_docs_text;
+    }
+
     async getRelevantSkillDocs(message, select_num) {
         if(!message) // use filler message if none is provided
             message = '(no message)';
         let skill_doc_similarities = [];
 
+        // Without an embedding model (Claude has none), the docs have no embeddings: score their
+        // own text. (Scoring the embeddings dict, as before, found no docs at all, so only the
+        // always-shown ones were ever selected.)
+        const doc_keys = this.embedding_model ? Object.keys(this.skill_docs_embeddings) : (this.skill_docs || []);
         if (select_num === -1) {
-            skill_doc_similarities = Object.keys(this.skill_docs_embeddings)
+            skill_doc_similarities = doc_keys
             .map(doc_key => ({
                 doc_key,
                 similarity_score: 0
             }));
         }
         else if (!this.embedding_model) {
-            skill_doc_similarities = Object.keys(this.skill_docs_embeddings)
+            skill_doc_similarities = doc_keys
                 .map(doc_key => ({
                     doc_key,
-                    similarity_score: wordOverlapScore(message, this.skill_docs_embeddings[doc_key])
+                    similarity_score: wordOverlapScore(message, doc_key)
                 }))
                 .sort((a, b) => b.similarity_score - a.similarity_score);
         }

@@ -24,7 +24,7 @@ import { Task } from './tasks/tasks.js';
 import { speak } from './speak.js';
 import { log, validateNameFormat, handleDisconnection } from './connection_handler.js';
 import { setupServerAuth } from './server_auth.js';
-import { cleanChat, safeChatLines } from './chat_safety.js';
+import { cleanChat, safeChatLines, isNoReply } from './chat_safety.js';
 
 // Commands whose output only confirms they ran. After one, the AI tends to answer the player's
 // message again ("Sure, I'll stop. !stop" -> "Agent stopped." -> a second answer), so when it
@@ -401,8 +401,8 @@ export class Agent {
 
             console.log(`${this.name} full response to ${source}: ""${res}""`);
 
-            if (res.trim().length === 0) {
-                console.warn('no response')
+            if (isNoReply(res)) {
+                console.warn('no response' + (res.trim() ? ` (only "${res.trim()}")` : ''))
                 break; // empty response ends loop
             }
 

@@ -10,12 +10,15 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { selectAPI, createModel } from './_model_map.js';
 import { CACHE_SPLIT } from './cache_split.js';
+import { isNoReply } from '../agent/chat_safety.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 // How long a reply to a player waits for the player's next line (see promptConvo).
 export const SETTLE_MS = 1200;
+// How long a reply dropped for a newer message is shown to him in the next replies (see turnNotes).
+export const DROPPED_REPLY_MS = 2 * 60 * 1000;
 
 // For a new memory over its limit (promptMemShortening); a profile's "shortening_memory" replaces it.
 // The summary adds the newest facts at the end, which a cut used to drop.
@@ -179,7 +182,28 @@ export class Prompter {
         const label = acts?.executing ? String(acts.currentActionLabel || '') : '';
         if (label.startsWith('action:')) {
             const cmd = acts.currentCommand?.label === label && acts.currentCommand.text ? acts.currentCommand.text : '!' + label.slice(7);
-            notes.push(`Your command ${cmd} is still running and its result is not back yet: don't say how it went, and don't send it again.`);
+            // A !newAction is first written, which can take a minute over several tries, and only
+            // then run. At 16:40:33 on 30 Nov he told the player "The pillar script is still
+            // running" while its third try was still being written and nothing moved.
+            const code = label === 'action:newAction' ? this.agent.coder?.status : null;
+            const secs = code ? Math.max(1, Math.round((now - code.since) / 1000)) : 0;
+            if (code?.phase === 'writing')
+                notes.push(`Your command ${cmd} is still at the code-writing stage: try ${code.attempt} of ${code.of} is being written (${secs} s so far)`
+                    + (code.attempt > 1 ? ', after earlier tries that did not finish the job' : '')
+                    + ". No code is running yet, so nothing is happening in the world. Don't say it is running or how it went, and don't send it again.");
+            else if (code?.phase === 'running')
+                notes.push(`Your command ${cmd} is running: try ${code.attempt}'s code has run for ${secs} s and its result is not back yet. Don't say how it went, and don't send it again.`);
+            else
+                notes.push(`Your command ${cmd} is still running and its result is not back yet: don't say how it went, and don't send it again.`);
+        }
+        // A reply thrown away because a newer message came in while it was being written was never
+        // shown to him as unsent. At 16:41:15 on 30 Nov the reply that saved the code that had just
+        // worked (!saveSkill) was dropped when the player wrote "FINALLY", and nothing was saved.
+        const dropped = this.dropped_reply;
+        if (dropped && now - dropped.time < DROPPED_REPLY_MS) {
+            const t = dropped.text.length > 500 ? dropped.text.slice(0, 200) + ' ... ' + dropped.text.slice(-300) : dropped.text;
+            notes.push(`Your last reply was not sent, because a new message came in while you were writing it: "${t}". None of it was said or run. `
+                + 'Answer the newest message, and redo anything from that reply that still makes sense.');
         }
         // After a command's result or a goal reminder he restated what he had just told the player:
         // at 14:45:56 he asked "What's the harder goal?" twice in a row, and at 14:43:55-14:44:05
@@ -223,17 +247,23 @@ export class Prompter {
         }
         if (prompt.includes('$COMMAND_DOCS'))
             prompt = prompt.replaceAll('$COMMAND_DOCS', getCommandDocs(this.agent));
-        if (prompt.includes('$CODE_DOCS')) {
+        if (prompt.includes('$CODE_DOCS') || prompt.includes('$CODE_LEARNED')) {
             const code_task_content = messages.slice().reverse().find(msg =>
                 msg.role !== 'system' && msg.content.includes('!newAction(')
             )?.content?.match(/!newAction\((.*?)\)/)?.[1] || '';
+            const learned = this.agent.learning ? this.agent.learning.codingPromptText(code_task_content) : '';
 
-            prompt = prompt.replaceAll(
-                '$CODE_DOCS',
-                await this.skill_libary.getRelevantSkillDocs(code_task_content, settings.relevant_docs_count)
-                + (this.agent.learning ? this.agent.learning.codingPromptText(code_task_content) : '')
-            );
+            if (prompt.includes('$CODE_DOCS'))
+                prompt = prompt.replaceAll(
+                    '$CODE_DOCS',
+                    await this.skill_libary.getRelevantSkillDocs(code_task_content, settings.relevant_docs_count) + learned
+                );
+            // The skills he saved and the lessons for this job, for a prompt that shows all the
+            // docs in its cached start ($ALL_CODE_DOCS).
+            prompt = prompt.replaceAll('$CODE_LEARNED', () => learned.trim()); // a function, so a $ in code stays as it is
         }
+        if (prompt.includes('$ALL_CODE_DOCS'))
+            prompt = prompt.replaceAll('$ALL_CODE_DOCS', () => this.skill_libary.getAllSkillDocsText());
         if (prompt.includes('$EXAMPLES') && examples !== null)
             prompt = prompt.replaceAll('$EXAMPLES', await examples.createExampleMessage(messages));
         if (prompt.includes('$LEARNED') || prompt.includes('$LESSONS_NOW')) {
@@ -339,6 +369,10 @@ export class Prompter {
 
             if (current_msg_time !== this.most_recent_msg_time) {
                 console.warn(`${this.agent.name} received new message while generating, discarding old response.`);
+                // Shown to him in the next reply's turn notes (see turnNotes).
+                const text = String(generation || '').trim();
+                if (!isNoReply(text) && !/^\W*SAME\W*$/.test(text))
+                    this.dropped_reply = { text, time: Date.now() };
                 return '';
             }
 
@@ -347,6 +381,7 @@ export class Prompter {
                 generation = afterThink
             }
 
+            this.dropped_reply = null; // this reply answers the newest message, with the note in front of it
             return generation;
         }
 
@@ -370,11 +405,19 @@ export class Prompter {
         return resp;
     }
 
+    // Memory notes are all he keeps of older conversation, so they get the stronger chat model
+    // while the budget allows (a Claude chat model; others as before).
+    _memoryRequest(prompt) {
+        return this.chat_model.supportsUtilityUpgrade
+            ? this.chat_model.sendRequest([], prompt, { upgrade: true })
+            : this.chat_model.sendRequest([], prompt);
+    }
+
     async promptMemSaving(to_summarize) {
         await this.checkCooldown();
         let prompt = this.profile.saving_memory;
         prompt = await this.replaceStrings(prompt, null, null, to_summarize);
-        let resp = await this.chat_model.sendRequest([], prompt);
+        let resp = await this._memoryRequest(prompt);
         await this._saveLog(prompt, to_summarize, resp, 'memSaving');
         if (resp?.includes('</think>')) {
             const [_, afterThink] = resp.split('</think>')
@@ -393,7 +436,7 @@ export class Prompter {
             .replaceAll('$LIMIT', String(limit))
             .replaceAll('$TARGET', String(Math.round(limit * 0.9)))
             .replaceAll('$LONG_MEMORY', () => memory);
-        let resp = await this.chat_model.sendRequest([], prompt);
+        let resp = await this._memoryRequest(prompt);
         await this._saveLog(prompt, [], resp, 'memSaving');
         if (resp?.includes('</think>'))
             resp = resp.split('</think>')[1];
