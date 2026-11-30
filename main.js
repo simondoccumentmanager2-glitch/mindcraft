@@ -73,6 +73,14 @@ if (process.env.SETTINGS_JSON) {
 
 Mindcraft.init(false, settings.mindserver_port, settings.auto_open_ui);
 
+// Railway stops the container with SIGTERM a few seconds before it is killed. The agents save when
+// they are stopped (init_agent.js), so stop them first. The Dockerfile starts node directly: through
+// npm, the signal stopped at the "sh -c node main.js" npm runs, and nothing was saved.
+process.once('SIGTERM', () => {
+    console.log('Got SIGTERM: stopping the agents, which save first.');
+    Mindcraft.shutdown();
+});
+
 for (let profile of settings.profiles) {
     const profile_json = JSON.parse(readFileSync(profile, 'utf8'));
     settings.profile = profile_json;

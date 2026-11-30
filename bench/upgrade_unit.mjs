@@ -534,8 +534,11 @@ for (const [ok, msg] of results) check(ok, msg);
     const { rmSync } = await import('fs');
     const name = '_unit_hist_' + Math.random().toString(36).slice(2, 7);
     let calls = 0, release;
-    const agent = { name, prompter: { promptMemSaving: async (turns) => { calls++; await new Promise(r => { release = r; }); return `memory of ${turns.length} turns`; } } };
-    const log = console.log, warn = console.warn; console.log = () => {};
+    const agent = { name, prompter: { promptMemSaving: async (turns) => { calls++; await new Promise(r => { release = r; }); return `memory of ${turns.length} turns`; } },
+        self_prompter: { state: 1, prompt: 'Make more bookshelves', isStopped: () => false }, task: {}, last_sender: null };
+    const { readFileSync: readSaved, existsSync: savedExists } = await import('fs');
+    const onDisk = () => savedExists(`./bots/${name}/memory.json`) ? JSON.parse(readSaved(`./bots/${name}/memory.json`, 'utf8')) : null;
+    const log = console.log, warn = console.warn, error = console.error; console.log = () => {};
     const check = (c, m) => { log((c ? "ok   " : "BAD  ") + m); if (!c) bad++; };
     try {
         const h = new History(agent);
@@ -552,6 +555,9 @@ for (const [ok, msg] of results) check(ok, msg);
         await saving;
         check(h.turns.length === 12 && h.turns[0].content === 'turn 20' && h.turns[0].role === 'system' && h.memory === 'memory of 20 turns',
             `then both change in one step, and what stays starts on a system turn (${h.turns.length} left, first "${h.turns[0].content}", "${h.memory}")`);
+        const saved = onDisk();
+        check(saved?.memory === 'memory of 20 turns' && saved.turns.length === 12 && saved.self_prompt === 'Make more bookshelves',
+            `and they are saved to the file at once, not with the next message (on disk: "${saved?.memory}", ${saved?.turns?.length} turns)`);
         for (let i = 32; h.turns.length < 29; i++) await h.add(i % 2 ? name : 'system', 'turn ' + i);
         const second = h.add(name, 'one more');
         await new Promise(r => setTimeout(r, 10));
@@ -565,8 +571,11 @@ for (const [ok, msg] of results) check(ok, msg);
         release();
         await third;
         check(h.turns[0].role === 'system' && h.memory === 'memory of 21 turns', `when turn 21 is his own, it goes with the summarized ones (${h.turns[0].content}, "${h.memory}")`);
+        const fresh = new History(agent);
+        check(h.loaded === false && fresh.loaded === false && (fresh.load(), fresh.loaded === true && fresh.memory === 'memory of 21 turns'),
+            'a history is marked loaded only once load() has read the file, so a stop during start-up saves nothing over it');
     } finally {
-        console.log = log; console.warn = warn;
+        console.log = log; console.warn = warn; console.error = error;
         rmSync(`./bots/${name}`, { recursive: true, force: true });
     }
 }
