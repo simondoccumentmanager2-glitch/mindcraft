@@ -6,6 +6,15 @@ import settings from './settings.js'
 import convoManager from './conversation.js';
 import { readFileSync, writeFileSync } from 'fs';
 
+function inWater(bot) {
+    const p = bot.entity.position.floored();
+    return bot.entity.isInWater || world.isWet(bot.blockAt(p)) || world.isWet(bot.blockAt(p.offset(0, 1, 0)));
+}
+function belowGround(bot) {
+    // How far your feet are below the open ground around you; 0 or less on open ground.
+    return world.getGroundInfo(bot).depth;
+}
+
 async function say(agent, message) {
     agent.bot.modes.behavior_log += message + '\n';
     if (agent.shut_up || !settings.narrate_behavior) return;
@@ -37,7 +46,15 @@ const modes_list = [
             let blockAbove = bot.blockAt(bot.entity.position.offset(0, 1, 0));
             if (!block) block = {name: 'air'}; // hacky fix when blocks are not loaded
             if (!blockAbove) blockAbove = {name: 'air'};
-            if (blockAbove.name === 'water') {
+            const underwater = blockAbove.name !== 'lava' && world.isWet(blockAbove.position ? blockAbove : null);
+            if (underwater && bot.oxygenLevel != null && bot.oxygenLevel < 8) {
+                // Running out of air (about 6 s left): come up and get out of the water, whatever the job.
+                say(agent, 'I need air!');
+                execute(this, agent, async () => {
+                    await skills.getOut(bot, 15000);
+                });
+            }
+            else if (underwater) {
                 // does not call execute so does not interrupt other actions
                 if (!bot.pathfinder.goal) {
                     bot.setControlState('jump', true);
@@ -130,10 +147,19 @@ const modes_list = [
                 say(agent, 'I\'m stuck!');
                 this.stuck_time = 0;
                 execute(this, agent, async () => {
-                    const crashTimeout = setTimeout(() => { agent.cleanKill("Got stuck and couldn't get unstuck") }, 10000);
-                    await skills.moveAway(bot, 5, 9000); // within the 10 s crash timeout
+                    const crashTimeout = setTimeout(() => { agent.cleanKill("Got stuck and couldn't get unstuck") }, 20000);
+                    const from = bot.entity.position.clone();
+                    if (inWater(bot)) {
+                        // Stuck in water: swim to dry ground, or dig a step out of the bank.
+                        await skills.getOut(bot, 15000);
+                    } else {
+                        await skills.moveAway(bot, 5, 8000);
+                        // Could not move away and below the ground around: a pit or a shaft, so climb out.
+                        if (!bot.interrupt_code && bot.entity.position.distanceTo(from) < 2 && belowGround(bot) >= 2)
+                            await skills.getOut(bot, 10000);
+                    }
                     clearTimeout(crashTimeout);
-                    say(agent, 'I\'m free.');
+                    say(agent, bot.entity.position.distanceTo(from) >= 2 ? 'I\'m free.' : 'Still stuck.');
                 });
             }
             this.last_time = Date.now();
