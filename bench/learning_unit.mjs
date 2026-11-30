@@ -233,7 +233,7 @@ try {
     const wipe = 'Clearing the birch off the eave. !fillBox("air", -579, 68, -749, -569, 68, -741)'; // live 13:29:14
     note = L.checkCommandLessons('!fillBox', wipe, t0);
     check(note?.includes('has not run yet') && note.includes(eaveLesson) && !note.includes(craftLesson), `the 13:29 fillBox is held once with its lesson (${note})`);
-    check(note.includes('send it again exactly as it was') && note.includes("Don't mention this check"), 'the player never sees the check: he repeats his message as it was or improves it');
+    check(note.includes('reply with just SAME and it goes out as it was') && note.includes("Don't mention this check"), 'the player never sees the check: he answers SAME to send his message as it was, or improves it');
     check(L.checkCommandLessons('!fillBox', wipe, t0 + 5000) === null, 'sent again right after the reminder, it runs: no loop');
     check(L.checkCommandLessons('!fillBox', wipe, t0 + 21 * 60 * 1000) !== null, 'after 20 minutes the lesson comes up again');
     const M = 60 * 1000;

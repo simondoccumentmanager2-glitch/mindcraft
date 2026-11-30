@@ -17,6 +17,14 @@ const __dirname = path.dirname(__filename);
 // How long a reply to a player waits for the player's next line (see promptConvo).
 export const SETTLE_MS = 1200;
 
+// For a new memory over its limit (promptMemShortening); a profile's "shortening_memory" replaces it.
+// The summary adds the newest facts at the end, which a cut used to drop.
+export const SHORTENING_MEMORY = "You are a minecraft bot named $NAME. Your memory below is $LENGTH characters, over its limit of $LIMIT. "
+    + "Rewrite it in under $TARGET characters. Keep every fact: places and what is built where (with coordinates), what the players want "
+    + "and how they want you to act, and the newest facts, which are usually at the end. Merge facts that overlap, use short forms and "
+    + "the fewest words, and drop only what the memory itself shows is no longer true. Respond only with the new memory text.\n"
+    + "Memory: '$LONG_MEMORY'";
+
 export class Prompter {
     constructor(agent, profile) {
         this.agent = agent;
@@ -371,6 +379,23 @@ export class Prompter {
             const [_, afterThink] = resp.split('</think>')
             resp = afterThink;
         }
+        return resp;
+    }
+
+    // A new memory over its limit, rewritten shorter (History.fitMemory). Sent with no turns, so the
+    // chat model's base model answers. The memory goes in as it is, not through replaceStrings.
+    async promptMemShortening(memory, limit) {
+        await this.checkCooldown();
+        const prompt = (this.profile.shortening_memory || SHORTENING_MEMORY)
+            .replaceAll('$NAME', this.agent.name)
+            .replaceAll('$LENGTH', String(memory.length))
+            .replaceAll('$LIMIT', String(limit))
+            .replaceAll('$TARGET', String(Math.round(limit * 0.9)))
+            .replaceAll('$LONG_MEMORY', () => memory);
+        let resp = await this.chat_model.sendRequest([], prompt);
+        await this._saveLog(prompt, [], resp, 'memSaving');
+        if (resp?.includes('</think>'))
+            resp = resp.split('</think>')[1];
         return resp;
     }
 
