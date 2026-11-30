@@ -29,6 +29,10 @@ function isSpendLimitError(err) {
 }
 
 const EPHEMERAL = { type: 'ephemeral' }; // the 5-minute cache
+const ANCHOR_EVERY = 16; // blocks between the conversation's fixed cache marks (see _layout)
+// Under this, a prompt's start is surely below the 512-token minimum a cache entry needs on the
+// 5.5 models (text runs about 3 to 4 characters a token), so marking it alone would do nothing.
+const MIN_CACHED_CHARS = 1200;
 
 // Two turns can race (a player's message or a restart notice is added while another turn's reply
 // is being stored), so the history can end on Yosi's own reply. Current Claude models treat a
@@ -206,8 +210,12 @@ export class Claude {
             const r = this.tracker.record(model, used_advisor ? this.advisor.model : null, usage);
             const m = r.month;
             let line = `[spend] ${model} $${r.executor_usd.toFixed(5)}`;
+            // Output tokens too (thinking included): the line has to show whether a code request's
+            // cost is its prompt or its answer.
             if (usage.cache_read_input_tokens || usage.cache_creation_input_tokens)
-                line += ` (cache read ${usage.cache_read_input_tokens || 0}, write ${usage.cache_creation_input_tokens || 0}, uncached ${usage.input_tokens || 0})`;
+                line += ` (cache read ${usage.cache_read_input_tokens || 0}, write ${usage.cache_creation_input_tokens || 0}, uncached ${usage.input_tokens || 0}, out ${usage.output_tokens || 0})`;
+            else
+                line += ` (in ${usage.input_tokens || 0}, out ${usage.output_tokens || 0})`;
             if (r.advisor_calls > 0)
                 line += ` + advisor x${r.advisor_calls} $${r.advisor_usd.toFixed(5)}`;
             line += ` | ${m.month}: $${m.total_usd.toFixed(4)}`;
@@ -269,11 +277,28 @@ export class Claude {
             return { system: this._system(text), messages: endOnUser(strictFormat(turns.map(t => ({ ...t })))), system_message: false };
         const [stable, slow, ...rest] = parts;
         const fast = rest.join('\n').trim();
-        const system = [{ type: 'text', text: stable, cache_control: EPHEMERAL }];
+        // A start too short to be cached on its own (the code prompt's) gets no mark of its own,
+        // which leaves one more of the API's four marks for the conversation.
+        const system = [stable.length >= MIN_CACHED_CHARS || !slow.trim()
+            ? { type: 'text', text: stable, cache_control: EPHEMERAL } : { type: 'text', text: stable }];
         if (slow.trim()) system.push({ type: 'text', text: slow, cache_control: EPHEMERAL });
         const messages = endOnUser(turnBlocks(turns));
         const last = messages[messages.length - 1];
         last.content[last.content.length - 1] = { ...last.content[last.content.length - 1], cache_control: EPHEMERAL };
+        // A request reads an earlier one's cache only at a block where that one put a mark, and it
+        // looks for one at most 20 blocks back from each of its own marks. A code request comes
+        // after many more turns than that (a minute or more of chat and commands since the last
+        // one), and its last turns are the code job's own, which the next job doesn't have. So the
+        // conversation also gets anchors at fixed blocks, the last multiples of ANCHOR_EVERY: the
+        // next request puts its anchors on the same blocks, or further on, still in reach of these.
+        // Marks left after the system ones and the newest turn's (four at most) are anchors.
+        const blocks = messages.flatMap(m => m.content.map((b, i) => [m, i]));
+        const marked = system.filter(b => b.cache_control).length + 1;
+        let anchor = Math.floor((blocks.length - 2) / ANCHOR_EVERY) * ANCHOR_EVERY;
+        for (let n = marked; n < 4 && anchor > 0; n++, anchor -= ANCHOR_EVERY) {
+            const [m, i] = blocks[anchor];
+            m.content[i] = { ...m.content[i], cache_control: EPHEMERAL };
+        }
         let system_message = false;
         if (fast) {
             if (this.system_messages_ok) {
