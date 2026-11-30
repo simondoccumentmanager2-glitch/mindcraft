@@ -458,7 +458,8 @@ try {
     results.push([memR === 'new memory' && memAsked.length === 2 && memAsked.every(([t, o]) => t.length === 0 && o?.upgrade === true),
         'memory saves and shortening ask a Claude chat model for the upgrade']);
     results.push([companion.saving_memory.includes('goals they gave you') && !companion.saving_memory.includes('transient')
-        && companion.conversing.includes('set it with !goal'), 'the memory prompt keeps goals and wishes; the chat prompt says to set a goal he is given']);
+        && companion.conversing.includes('set it with !goal, with their own words and numbers in it') && companion.saving_memory.includes('quoted in their own words'),
+        'the memory prompt keeps goals and wishes in their words; the chat prompt says to set a goal he is given, with its words and numbers']);
 
     // 18. Turn notes for a !newAction: being written (and which try) is not "running". Live at
     // 16:40:33 on 30 Nov he said "The pillar script is still running" while try 3 was being written.
