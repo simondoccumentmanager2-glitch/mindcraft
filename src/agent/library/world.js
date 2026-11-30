@@ -1,4 +1,5 @@
 import pf from 'mineflayer-pathfinder';
+import { safeMovements } from './movement_rules.js';
 import * as mc from '../../utils/mcdata.js';
 import { Vec3 } from 'vec3';
 
@@ -395,7 +396,7 @@ export async function isClearPath(bot, target) {
      * @param {Entity} target - The target to path to.
      * @returns {boolean} - True if there is a clear path, false otherwise.
      */
-    let movements = new pf.Movements(bot)
+    let movements = safeMovements(bot)
     movements.canDig = false;
     movements.canPlaceOn = false;
     movements.canOpenDoors = false;

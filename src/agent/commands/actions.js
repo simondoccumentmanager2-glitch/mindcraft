@@ -56,8 +56,13 @@ function runAsAction (actionFn, resume = false, timeout = -1) {
                 output: clip(code_return.message, 1500),
             });
         }
-        if (code_return.interrupted && !code_return.timedout)
+        if (code_return.interrupted && !code_return.timedout) {
+            // Stopped (by !stop or another command): record what got done before the stop, so
+            // Yosi knows without re-scanning. History only; no extra AI turn.
+            if (code_return.message)
+                await agent.history.add('system', `${command} was stopped partway. ${code_return.message}`);
             return;
+        }
         // Feeds the lesson check in !saveLesson: did this command fail or work?
         if (actionLabel !== 'runSkill')
             agent.coder?.noteRun(!looksFailed(code_return.message), actionLabel, `Command: ${command}\n${code_return.message}`);

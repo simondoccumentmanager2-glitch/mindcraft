@@ -169,7 +169,13 @@ export class ActionManager {
 
     getBotOutputSummary() {
         const { bot } = this.agent;
-        if (bot.interrupt_code && !this.timedout) return '';
+        if (bot.interrupt_code && !this.timedout) {
+            // Interrupted: skip the log lines, but keep the checked results of what was done.
+            const done = ledger.summary(bot);
+            ledger.reset(bot);
+            bot.output = '';
+            return done ? 'Progress before the stop:' + done : '';
+        }
         let output = bot.output;
         // 500 cut off Yosi's wall scans mid-way, so he re-ran them. 1500 fits a full scan.
         const MAX_OUT = 1500;
