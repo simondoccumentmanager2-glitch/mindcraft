@@ -10,6 +10,7 @@ import { initModes } from './modes.js';
 import { initBot } from '../utils/mcdata.js';
 import { containsCommand, commandExists, executeCommand, truncCommandMessage, isAction, blacklistCommands } from './commands/index.js';
 import { ActionManager } from './action_manager.js';
+import * as ledger from './library/ledger.js';
 import { NPCContoller } from './npc/controller.js';
 import { MemoryBank } from './memory_bank.js';
 import { SelfPrompter } from './self_prompter.js';
@@ -282,7 +283,7 @@ export class Agent {
 
     clearBotLogs() {
         this.bot.output = '';
-        this.bot.ledger = [];
+        ledger.reset(this.bot); // result ledger and the world-changes watch
         this.bot.interrupt_code = false;
     }
 

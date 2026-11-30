@@ -590,6 +590,14 @@ function describeShape(bot, xa, ya, za, xb, yb, zb) {
             else if (has.has(x + ',' + z)) inside.push([x, z]);
         }
         const ringSolid = ringN - ringOpen.length;
+        const inN = area - ringN;
+        if (inN > 0 && inside.length > inN * 0.4) {
+            // Mostly solid ground or a slab: the open spots are what matter (holes, shafts, caves).
+            const open = [];
+            for (let x = x0; x <= x1; x++) for (let z = z0; z <= z1; z++) if (!has.has(x + ',' + z)) open.push([x, z]);
+            out.push(`y${y}: solid ${where} except ${open.length} open spot${open.length === 1 ? '' : 's'}: ${list(open)}${oddNote}`);
+            continue;
+        }
         if (x1 - x0 >= 2 && z1 - z0 >= 2 && ringSolid >= ringN * 0.6) {
             let line = `y${y}: walls around ${where}, ${ringSolid}/${ringN} solid`;
             if (ringOpen.length) line += `, gaps: ${list(ringOpen)}`;

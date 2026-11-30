@@ -1,4 +1,4 @@
-import { protectedAreaAt, getProtectedAreas } from './protected_areas.js';
+import { protectedAreaAt } from './protected_areas.js';
 import { craftConfirmed, canConfirmClicks, resyncInventory } from './crafting.js';
 import * as mc from "../../utils/mcdata.js";
 import * as world from "./world.js";
@@ -473,6 +473,20 @@ export async function defendSelf(bot, range=9) {
 
 
 
+// Collecting passes over blocks inside protected areas; say which, so a skipped block that was the
+// one meant isn't reported as done.
+function reportProtectedSkips(bot, blockType, skipped, collectingAt) {
+    const me = bot.entity.position;
+    let list = [...skipped.values()].sort((a, b) => me.distanceTo(a) - me.distanceTo(b));
+    if (collectingAt) list = list.filter(p => me.distanceTo(p) < me.distanceTo(collectingAt));
+    if (list.length === 0) return;
+    const names = [...new Set(list.map(p => protectedAreaAt(p)?.name).filter(Boolean))].join(', ');
+    const where = list.slice(0, 4).map(p => `(${p.x},${p.y},${p.z})`).join(' ') + (list.length > 4 ? ` +${list.length - 4} more` : '');
+    log(bot, `Passed over ${list.length} ${blockType} inside the protected area ${names} at ${where}` +
+        (collectingAt ? `; collecting from (${collectingAt.x},${collectingAt.y},${collectingAt.z}) instead.` : '.') +
+        ' Collecting never takes blocks from protected areas; tools that take exact coordinates (!clearBlocks, !fillBox with air, skills.breakBlockAt) can.');
+}
+
 async function collectBlockRaw(bot, blockType, num=1, exclude=null) {
     /**
      * Collect one of the given block type.
@@ -508,7 +522,7 @@ async function collectBlockRaw(bot, blockType, num=1, exclude=null) {
 
     // Blocks to ignore safety for, usually next to lava/water
     const unsafeBlocks = ['obsidian'];
-    let skipped_protected = 0;
+    const skipped_protected = new Map(); // key -> position of each protected block passed over
 
     for (let i=0; i<num; i++) {
         let blocks = world.getNearestBlocksWhere(bot, block => {
@@ -517,7 +531,7 @@ async function collectBlockRaw(bot, blockType, num=1, exclude=null) {
             }
             // Never strip blocks out of the bot's own builds (this mined the cottage foundation once).
             if (block.position && protectedAreaAt(block.position)) {
-                skipped_protected++;
+                skipped_protected.set(`${block.position.x},${block.position.y},${block.position.z}`, block.position);
                 return false;
             }
             if (exclude) {
@@ -536,8 +550,7 @@ async function collectBlockRaw(bot, blockType, num=1, exclude=null) {
         }, 64, 1);
 
         if (blocks.length === 0) {
-            if (skipped_protected > 0)
-                log(bot, `Left ${blockType} in protected areas alone (${getProtectedAreas().map(a => a.name).join(', ')}). To remove blocks there, use the breakArea skill with exact coordinates.`);
+            if (skipped_protected.size > 0) reportProtectedSkips(bot, blockType, skipped_protected, null);
             if (collected === 0)
                 log(bot, `No ${blockType} nearby to collect.`);
             else
@@ -545,6 +558,7 @@ async function collectBlockRaw(bot, blockType, num=1, exclude=null) {
             break;
         }
         const block = blocks[0];
+        if (skipped_protected.size > 0 && i === 0) reportProtectedSkips(bot, blockType, skipped_protected, block.position);
         await bot.tool.equipForBlock(block);
         if (isLiquid) {
             const bucket = bot.inventory.findInventoryItem('bucket');
@@ -1306,7 +1320,9 @@ async function goToPositionRaw(bot, x, y, z, min_distance=2) {
         clearInterval(progressInterval);
         const distance = bot.entity.position.distanceTo(new Vec3(x, y, z));
         if (distance <= min_distance+1) {
-            log(bot, `You have reached at ${x}, ${y}, ${z}.`);
+            const p = bot.entity.position;
+            if (distance < 1) log(bot, `You have reached ${x}, ${y}, ${z}.`);
+            else log(bot, `Stopped ${distance.toFixed(1)} blocks from ${x}, ${y}, ${z} (closeness asked: ${min_distance}); you are at (${p.x.toFixed(1)}, ${p.y.toFixed(1)}, ${p.z.toFixed(1)}), not on that spot.`);
             return true;
         }
         else {
@@ -2049,21 +2065,63 @@ export async function digDown(bot, distance = 10) {
 
 export async function goToSurface(bot) {
     /**
-     * Navigate to the surface (highest non-air block at current x,z).
+     * Go up to open ground: the nearest spot around you where you can stand under the open sky.
+     * From a cave, a hole or a shaft under a building this is the ground outside, not the top of a
+     * roof or a tree.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
-     * @returns {Promise<boolean>} true if the surface was reached, false otherwise.
+     * @returns {Promise<boolean>} true if you got there, false otherwise.
      **/
-    const pos = bot.entity.position;
-    for (let y = 360; y > -64; y--) { // probably not the best way to find the surface but it works
-        const block = bot.blockAt(new Vec3(pos.x, y, pos.z));
-        if (!block || block.name === 'air' || block.name === 'cave_air') {
-            continue;
+    return ledger.tracked(bot, async (top) => {
+        const me = bot.entity.position;
+        const fx = Math.floor(me.x), fy = Math.floor(me.y), fz = Math.floor(me.z);
+        const AIRLIKE = (b) => b.name === 'air' || b.name === 'cave_air' || b.name === 'void_air'
+            || (b.boundingBox === 'empty' && b.name !== 'water' && b.name !== 'lava');
+        const TREE = /(_leaves|_log|_wood)$/;
+        let open = true;
+        for (let y = fy + 2; y <= Math.min(319, fy + 96) && open; y++) {
+            const b = bot.blockAt(new Vec3(fx, y, fz));
+            if (b && !AIRLIKE(b)) open = false;
         }
-        await goToPosition(bot, block.position.x, block.position.y + 1, block.position.z, 0); // this will probably work most of the time but a custom mining and towering up implementation could be added if needed
-        log(bot, `Going to the surface at y=${y+1}.`);``
-        return true;
-    }
-    return false;
+        if (open && bot.entity.onGround !== false) {
+            log(bot, `You are already on open ground at (${fx}, ${fy}, ${fz}).`);
+            if (top) ledger.record(bot, 'already', 'go to the surface', me);
+            return true;
+        }
+        const cands = [];
+        for (let dx = -12; dx <= 12; dx++) for (let dz = -12; dz <= 12; dz++) {
+            const x = fx + dx, z = fz + dz;
+            let b = null, y = Math.min(319, fy + 96);
+            for (; y >= fy - 1; y--) { b = bot.blockAt(new Vec3(x, y, z)); if (!b || !AIRLIKE(b)) break; }
+            if (!b || y < fy - 1) continue; // not loaded, or no ground at or above your level
+            if (TREE.test(b.name) || b.boundingBox !== 'block' || protectedAreaAt(b.position)) continue;
+            cands.push({ x, y: y + 1, z, horiz: Math.hypot(dx, dz) });
+        }
+        if (cands.length === 0) {
+            log(bot, 'Found no open ground within 12 blocks (every spot nearby is covered, under water, or in a protected area).');
+            if (top) ledger.record(bot, 'failed', 'go to the surface', me, 'no open ground within 12 blocks');
+            return false;
+        }
+        // Prefer the lowest open ground nearby over climbing onto anything tall.
+        const lowest = Math.min(...cands.map(c => c.y));
+        cands.sort((a, b) => (a.horiz + 2 * (a.y - lowest)) - (b.horiz + 2 * (b.y - lowest)));
+        const tried = [];
+        for (const c of cands.slice(0, 3)) {
+            if (bot.interrupt_code) break;
+            log(bot, `Going up to open ground at (${c.x}, ${c.y}, ${c.z}).`);
+            tried.push(`(${c.x}, ${c.y}, ${c.z})`);
+            await goToPosition(bot, c.x + 0.5, c.y, c.z + 0.5, 1);
+            const d = bot.entity.position.distanceTo(new Vec3(c.x + 0.5, c.y, c.z + 0.5));
+            if (d <= 2) {
+                log(bot, `Reached open ground at (${c.x}, ${c.y}, ${c.z}).`);
+                if (top) ledger.record(bot, 'ok', 'go to the surface', new Vec3(c.x, c.y, c.z));
+                return true;
+            }
+        }
+        const p = bot.entity.position;
+        log(bot, `Could not reach open ground; tried ${tried.join(' ')}. You are at (${p.x.toFixed(1)}, ${p.y.toFixed(1)}, ${p.z.toFixed(1)}).`);
+        if (top) ledger.record(bot, 'failed', 'go to the surface', p, `none of ${tried.length} open spots reached, stopped`);
+        return false;
+    });
 }
 
 export async function useToolOn(bot, toolName, targetName) {
@@ -2636,9 +2694,10 @@ export async function buildPlan(bot, plan, timeLimitSeconds=600, onlyEmpty=false
     const rightAtStart = new Set(all.filter(isRight));
     const todo0 = all.length - rightAtStart.size;
     if (kept.length) {
-        const kinds = {};
-        for (const k of kept) { const n = nameAt(k); kinds[n] = (kinds[n] || 0) + 1; }
-        log(bot, `Left ${kept.length} spots that already have other blocks alone (${Object.entries(kinds).map(([n, c]) => `${c} ${n}`).join(', ')}). To replace them, clear them with air first.`);
+        const byKind = {};
+        for (const k of kept) (byKind[nameAt(k)] ??= []).push(k);
+        const where = (l) => l.length <= 6 ? 'at ' + l.map(p => `(${p.x},${p.y},${p.z})`).join(' ') : `in ${['x', 'y', 'z'].map(a => { const v = l.map(p => p[a]); const lo = Math.min(...v), hi = Math.max(...v); return lo === hi ? a + lo : `${a}${lo}..${hi}`; }).join(' ')}`;
+        log(bot, `Left ${kept.length} spots alone that already hold other blocks (this fill only fills empty spots): ${Object.entries(byKind).map(([n, l]) => `${l.length} ${n} ${where(l)}`).join('; ')}.`);
     }
     log(bot, `Plan: ${all.length} spots, ${all.length - todo0} already right, ${todo0} to do.` +
         (Object.keys(missing).length ? ` Short of: ${Object.entries(missing).map(([i, n]) => `${n} ${i}`).join(', ')}.` : ''));
