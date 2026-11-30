@@ -134,7 +134,10 @@ export const queryList = [
             'z2': { type: 'int', description: 'Opposite corner z.', domain: [-Infinity, Infinity] },
         },
         perform: function (agent, x1, y1, z1, x2, y2, z2) {
-            return pad('SCAN\n' + world.renderBox(agent.bot, x1, y1, z1, x2, y2, z2));
+            const map = world.renderBox(agent.bot, x1, y1, z1, x2, y2, z2);
+            if (!map.startsWith('That box is')) // read by the "done" self-check: what did the last look cover?
+                agent.bot.last_scan = { x1: Math.min(x1, x2), x2: Math.max(x1, x2), y1: Math.min(y1, y2), y2: Math.max(y1, y2), z1: Math.min(z1, z2), z2: Math.max(z1, z2), time: Date.now() };
+            return pad('SCAN\n' + map);
         }
     },
     {

@@ -189,7 +189,7 @@ export class ActionManager {
         // The ledger goes after any shortening so the check results are never cut off.
         const c = ledger.counts(bot);
         if (c.ok + c.already + c.failed + c.pass + c.fail > 0)
-            bot.last_outcome = { failed: c.failed, fail: c.fail, pass: c.pass, time: Date.now() }; // read by the "done" self-check
+            bot.last_outcome = { ok: c.ok, already: c.already, failed: c.failed, pass: c.pass, fail: c.fail, time: Date.now() }; // read by the "done" self-check
         output += ledger.summary(bot);
         ledger.reset(bot);
         bot.output = '';

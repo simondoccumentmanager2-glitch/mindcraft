@@ -358,6 +358,9 @@ export class Agent {
 
         if (!self_prompt && this.self_prompter.isActive()) // message is from user during self-prompting
             max_responses = 1; // force only respond to this message, then let self-prompting take over
+        // One extra reply if a self-check or a wrong command name used up the last allowed one,
+        // so the player still gets an answer while a goal runs (only one reply is allowed then).
+        let extra_reply = 1;
         for (let i=0; i<max_responses; i++) {
             if (checkInterrupt()) break;
             let history = this.history.getHistory();
@@ -375,6 +378,7 @@ export class Agent {
             if (done_note) {
                 console.log('[learning] blocked a false done claim:', res);
                 this.history.add('system', done_note);
+                if (i + 1 >= max_responses && extra_reply-- > 0) max_responses++;
                 continue;
             }
 
@@ -385,8 +389,15 @@ export class Agent {
                 this.history.add(this.name, res);
                 
                 if (!commandExists(command_name)) {
-                    this.history.add('system', `Command ${command_name} does not exist.`);
+                    // Seen live: Haiku wrote !plantSeedsOnFarmland(...) for a saved skill.
+                    const skill_name = command_name.substring(1);
+                    const skills = this.learning?.skills;
+                    const skill = skills && !skill_name.startsWith('_') && Object.hasOwn(skills, skill_name) ? skills[skill_name] : null;
+                    this.history.add('system', skill
+                        ? `Command ${command_name} does not exist, but ${skill_name} is one of your saved skills. Run it with !runSkill("${skill_name}", "key=value ..."). It takes: ${this.learning.skillSignature(skill)}`
+                        : `Command ${command_name} does not exist.`);
                     console.warn('Agent hallucinated command:', command_name)
+                    if (i + 1 >= max_responses && extra_reply-- > 0) max_responses++;
                     continue;
                 }
 

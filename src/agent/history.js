@@ -2,6 +2,8 @@ import { writeFileSync, readFileSync, mkdirSync, existsSync } from 'fs';
 import { NPCData } from './npc/data.js';
 import settings from './settings.js';
 
+const MEMORY_CHARS = 1200; // keep in step with "limited to N characters" in the profile's saving_memory prompt
+
 
 export class History {
     constructor(agent) {
@@ -41,9 +43,11 @@ export class History {
         }
         this.memory = summary;
 
-        if (this.memory.length > 500) {
-            this.memory = this.memory.slice(0, 500);
-            this.memory += '...(Memory truncated to 500 chars. Compress it more next time)';
+        // 500 overflowed several times a minute once the base had a few places in it, and cutting
+        // the end drops the newest facts. 1200 costs about 175 more tokens a request.
+        if (this.memory.length > MEMORY_CHARS) {
+            this.memory = this.memory.slice(0, MEMORY_CHARS);
+            this.memory += `...(Memory truncated to ${MEMORY_CHARS} chars. Compress it more next time)`;
         }
 
         console.log("Memory updated to: ", this.memory);

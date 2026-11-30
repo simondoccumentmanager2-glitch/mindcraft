@@ -456,18 +456,45 @@ If the difference was just luck or nothing general can be learned, reply exactly
 
     // ---------- checking "done" claims ----------
 
-    // If Yosi says a job is done while the last result check showed failures, stop the message
-    // and tell him. Returns the note to give him, or null to let the message through.
+    // Self-check before a "done" message goes out. Returns the note to give Yosi (the message is
+    // then not sent), or null to let the message through.
     checkDoneClaim(message, bot) {
+        // "nothing missing" and "nothing left" are claims, not doubts.
+        const m = String(message || '').toLowerCase()
+            .replace(/\b(nothing|none)( else)?('s| is| are)? (missing|left)\b/g, 'all');
+        // An honest "not yet" or partial count goes through. ("n't" has no word break before it.)
+        if (/\b(not|failed|couldn't|missing|except|but|still|almost|nearly)\b|n't\b/.test(m)) return null;
+        const doneWords = /\b(done|finished|complete|completed|built|all set|in place|ready|it's up|tilled|planted|placed)\b/.test(m);
+        if (!doneWords) return null;
+        const now = Date.now();
         const o = bot.last_outcome;
-        if (!o || Date.now() - o.time > 3 * 60 * 1000) return null;
-        if (!(o.failed > 0 || o.fail > 0)) return null;
-        const m = String(message || '').toLowerCase();
-        if (/\b(not|isn't|wasn't|n't|failed|couldn't|missing|except|but)\b/.test(m)) return null;
-        if (!/\b(done|finished|complete|completed|built|all set|in place|ready|it's up|tilled|planted|placed)\b/.test(m)) return null;
-        bot.last_outcome = null; // only once per result
-        return `Self-check: you were about to say the job is done, but the last RESULT CHECK found ${o.failed || 0} failed action(s) and ${o.fail || 0} failed goal check(s). `
-            + 'Tell the player honestly what is not done yet, then fix it or ask.';
+        const recent = o && now - o.time <= 3 * 60 * 1000;
+        if (recent && (o.failed > 0 || o.fail > 0)) {
+            bot.last_outcome = null; // only once per result
+            return `Self-check (your message was not sent): you were about to say the job is done, but the last RESULT CHECK found ${o.failed || 0} failed action(s) and ${o.fail || 0} failed goal check(s). `
+                + 'Tell the player honestly what is not done yet, then fix it or ask.';
+        }
+        // A claim about a whole area needs a check of the whole area. Seen live: a goal check passed
+        // on 2 spots, then "Farm's fully planted"; later "full of wheat, all 24 spots" with 2 left.
+        // At most once every 5 minutes, so a true claim costs one extra turn and it can never loop.
+        if (!/\b(fully|completely|entire|entirely|whole|every|everything|all \d+|all of (it|them|the)|full of|the rest)\b/.test(m)) return null;
+        if (now - (this._whole_claim_note_at || 0) <= 5 * 60 * 1000) return null;
+        this._whole_claim_note_at = now;
+        const seen = [];
+        if (recent) {
+            const actions = (o.ok || 0) + (o.already || 0) + (o.failed || 0);
+            const covered = [actions ? `${actions} action(s)` : '', o.pass ? `${o.pass} passing goal check(s)` : ''].filter(Boolean);
+            if (covered.length) seen.push(`Your last RESULT CHECK covered ${covered.join(' and ')}.`);
+        }
+        const s = bot.last_scan;
+        if (s && now - s.time <= 3 * 60 * 1000)
+            seen.push(`Your last !scan covered x ${s.x1}..${s.x2}, y ${s.y1}..${s.y2}, z ${s.z1}..${s.z2}.`);
+        const head = 'Self-check (your message was not sent): you were about to say the whole job is done.';
+        if (!seen.length)
+            return `${head} No result check or scan ran in the last 3 minutes. Check the whole area first (for example with !scan), `
+                + 'count what is still missing, then tell the player.';
+        return `${head} ${seen.join(' ')} If that covers every spot you mean, say so with the count. `
+            + 'If not, check the rest first (for example !scan over the whole area), count what is still missing, then tell the player.';
     }
 
     // ---------- protected areas ----------
