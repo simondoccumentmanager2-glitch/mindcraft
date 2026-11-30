@@ -21,6 +21,7 @@ const LESSON_MIN_GAP_MS = 3 * 60 * 1000;
 const LESSONS_PER_DAY = 15;
 const MAX_LESSONS = 30;
 const MAX_LESSON_CHARS = 200;
+const REMIND_GAP_MS = 20 * 60 * 1000; // a lesson comes up before its command or claim at most this often
 const NAME_RE = /^[a-zA-Z][a-zA-Z0-9]{1,39}$/;
 const PARAM_RE = /^[a-zA-Z][a-zA-Z0-9_]{0,29}$/;
 
@@ -29,6 +30,63 @@ const PARAM_RE = /^[a-zA-Z][a-zA-Z0-9_]{0,29}$/;
 export function looksFailed(output) {
     return /\b(fail(ed|s|ure)?|error|exception|timed? ?out|refused|cannot|can't|couldn't|could not|did not|unable|not enough|missing|no path)\b/i.test(String(output || ''))
         && !/\bfail(ed|ures?)?:? (none|0)\b/i.test(String(output || ''));
+}
+
+// Whether a lesson is about a command (or saved skill): it names it ("fillBox", "!fillBox"), or,
+// for a name of two or more real words, it uses all of them ("craftRecipe": "crafting ... recipe").
+export function lessonNames(text, cmd) {
+    const t = String(text || '').toLowerCase();
+    const c = String(cmd || '').replace(/^!/, '');
+    if (!/^[a-zA-Z][a-zA-Z0-9]*$/.test(c)) return false;
+    // A one-word name ("stay", "equip") is an everyday word too, so it counts only written as "!stay".
+    const oneWord = !/[a-z0-9][A-Z]/.test(c);
+    if (new RegExp(`(^|[^a-z0-9])${oneWord ? '!' : '!?'}${c.toLowerCase()}(?![a-z0-9])`).test(t)) return true;
+    const parts = c.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/\s+/).filter(p => p.length >= 3);
+    if (parts.length < 2) return false;
+    const words = t.split(/[^a-z0-9]+/);
+    return parts.every(p => words.some(w => w.startsWith(p) && w.length <= p.length + 3));
+}
+
+// The moments a lesson is about: names of commands or saved skills (without "!"), "newAction" for
+// writing code, or "claim" for telling a player a job is finished. His look-back picks them.
+export function normalizeWhen(when) {
+    const list = Array.isArray(when) ? when : typeof when === 'string' ? when.split(/[,\s]+/) : [];
+    const out = [];
+    for (const raw of list) {
+        let w = String(raw ?? '').trim().replace(/^!/, '');
+        if (/^claims?$/i.test(w)) w = 'claim';
+        if (!NAME_RE.test(w)) continue;
+        if (!out.some(o => o.toLowerCase() === w.toLowerCase())) out.push(w);
+    }
+    return out.slice(0, 4);
+}
+
+// The moments of a lesson in words: "before !fillBox, saying a job is finished". Empty when none are set.
+export function whenText(lesson) {
+    const when = Array.isArray(lesson?.when) ? lesson.when : [];
+    if (!when.length) return '';
+    return 'before ' + when.map(w => w === 'claim' ? 'saying a job is finished' : w.toLowerCase() === 'newaction' ? 'writing code' : '!' + w).join(', ');
+}
+
+// Whether a lesson is about one of these moments. A lesson with no moments set is matched by the
+// commands its text names, so lessons from before moments existed still come up.
+export function lessonApplies(lesson, names) {
+    const when = lesson?.when;
+    if (Array.isArray(when) && when.length)
+        return names.some(n => when.some(w => w.toLowerCase() === String(n).toLowerCase()));
+    return names.some(n => n !== 'claim' && n !== 'newAction' && lessonNames(lesson?.text, n));
+}
+
+// Whether a message tells the player a job is finished. An honest partial count ("36 of the 63")
+// or an honest "not yet" is not a claim.
+export function isDoneClaim(message) {
+    const m = String(message || '').toLowerCase()
+        .replace(/\b(nothing|none)( else)?('s| is| are)? (missing|left)\b/g, 'all'); // "nothing missing" is a claim, not a doubt
+    for (const [, a, b] of m.matchAll(/\b(\d+)\s*(?:of|out of|\/)\s*(?:the\s+)?(\d+)\b/g))
+        if (Number(a) < Number(b)) return false;
+    // ("n't" has no word break before it.)
+    if (/\b(not|failed|couldn't|missing|except|but|still|almost|nearly|short|remaining|to go)\b|n't\b|\bneeds?\b[^.!?]{0,30}\bmore\b|\bout of (?!\d)/.test(m)) return false;
+    return /\b(done|finished|complete|completed|built|all set|in place|ready|it's up|tilled|planted|placed|closed|sealed|filled|cleared|removed|fixed)\b/.test(m);
 }
 
 export class Learning {
@@ -446,7 +504,9 @@ If the difference was just luck or nothing general can be learned, reply exactly
         this.agent.prompter.code_model.sendRequest([{ role: 'user', content: user }], system).then(res => {
             const text = String(res || '').replace(/<\/?think>[\s\S]*?(<\/think>)?/g, '').trim().split('\n')[0].trim();
             if (!text || /^none\b/i.test(text) || text.length < 12) { console.log('[learning] no lesson from', kind); return; }
-            const err = this.addLesson(text);
+            // Its moment: the command or saved skill that failed and then worked, or writing code.
+            const k = String(kind);
+            const err = this.addLesson(text, [k.startsWith('writing code') ? 'newAction' : k.replace(/^skill /, '')]);
             if (!err) {
                 console.log(`[learning] auto lesson (${kind}): ${text}`);
                 this.agent.history.add('system', `You learned a lesson from that: ${text}`);
@@ -459,17 +519,11 @@ If the difference was just luck or nothing general can be learned, reply exactly
     // Self-check before a "done" message goes out. Returns the note to give Yosi (the message is
     // then not sent), or null to let the message through.
     checkDoneClaim(message, bot) {
-        // "nothing missing" and "nothing left" are claims, not doubts.
-        const m = String(message || '').toLowerCase()
-            .replace(/\b(nothing|none)( else)?('s| is| are)? (missing|left)\b/g, 'all');
         // An honest partial count goes through: "36 of the 63", "14/16". Seen live at 12:50: the
         // old check stopped "Got 36 of the 63 floor spots placed..." and dropped his next command.
-        for (const [, a, b] of m.matchAll(/\b(\d+)\s*(?:of|out of|\/)\s*(?:the\s+)?(\d+)\b/g))
-            if (Number(a) < Number(b)) return null;
-        // So does an honest "not yet". ("n't" has no word break before it.)
-        if (/\b(not|failed|couldn't|missing|except|but|still|almost|nearly|short|remaining|to go)\b|n't\b|\bneeds?\b[^.!?]{0,30}\bmore\b|\bout of (?!\d)/.test(m)) return null;
-        const doneWords = /\b(done|finished|complete|completed|built|all set|in place|ready|it's up|tilled|planted|placed)\b/.test(m);
-        if (!doneWords) return null;
+        if (!isDoneClaim(message)) return null;
+        const m = String(message || '').toLowerCase()
+            .replace(/\b(nothing|none)( else)?('s| is| are)? (missing|left)\b/g, 'all');
         const now = Date.now();
         const o = bot.last_outcome;
         const recent = o && now - o.time <= 3 * 60 * 1000;
@@ -506,6 +560,71 @@ If the difference was just luck or nothing general can be learned, reply exactly
             + 'If not, check the rest first (for example !scan over the whole area), count what is still missing, then tell the player.';
     }
 
+    // ---------- lessons at the moment of acting ----------
+
+    // A lesson sits in the prompt among many others, and at the moment it matters he may not use it.
+    // Seen live at 13:29: a minute after his look-back learned that a full-footprint fillBox air also
+    // removes the wall ring, he ran exactly that and took out 7 new oak planks. So a lesson is put in
+    // front of him right before the moment it is about: a command or saved skill, or telling a player
+    // a job is finished ("claim"). His look-back picks each lesson's moments; nothing here knows
+    // what any lesson says. The command or message is held once, and he sends it again or a better
+    // one. Each lesson comes up at most once every 20 minutes, so this can never loop.
+
+    _dueLessons(names, now) {
+        return this.lessons.filter(l => lessonApplies(l, names)
+            && now - (l.reminded_at ? Date.parse(l.reminded_at) : 0) > REMIND_GAP_MS);
+    }
+
+    _remind(due, message, field, now) {
+        const shown = due
+            .map(l => ({ l, score: wordOverlapScore(String(message || ''), l.text) + 0.02 * Math.min(l.confirmed || 1, 5) }))
+            .sort((a, b) => b.score - a.score)
+            .slice(0, 3)
+            .map(x => x.l);
+        const at = new Date(now).toISOString();
+        for (const l of shown) { l.reminded = (l.reminded || 0) + 1; l.reminded_at = at; }
+        this._saveLessons();
+        this.agent?.experience?.record('lesson_check', { [field]: String(message || '').slice(0, 300), lessons: shown.map(l => l.text) });
+        return shown;
+    }
+
+    // Before an action command runs. Returns the note to give Yosi (the command is held), or null.
+    checkCommandLessons(commandName, message, now = Date.now()) {
+        const name = String(commandName || '').replace(/^!/, '');
+        // Code jobs get their lessons in the code prompt, and stopping must never wait.
+        if (!name || name === 'newAction' || name === 'stop' || !this.lessons.length) return null;
+        const names = [name];
+        const skill = name === 'runSkill' && /runSkill\(\s*["']([A-Za-z][A-Za-z0-9]*)["']/.exec(String(message || ''));
+        if (skill) names.push(skill[1]);
+        const due = this._dueLessons(names, now);
+        if (!due.length) return null;
+        const shown = this._remind(due, message, 'command', now);
+        const one = shown.length === 1;
+        return `Lesson check (your command has not run yet): you learned ${one ? 'this lesson' : 'these lessons'} about !${skill ? skill[1] : name}:\n`
+            + shown.map(l => `- ${l.text}`).join('\n')
+            + `\nIf your command already fits ${one ? 'it' : 'them'}, send it again unchanged. If not, send a better one.`;
+    }
+
+    // Before he tells a player how a job went: the first message with words in it after an action's
+    // result (under 3 minutes old). A word list can't spot every claim ("I'm up top now" at 13:40,
+    // right after a failed RESULT CHECK), and a greeting must not count, so the moment is set by the
+    // result, not by the words. Returns the note (the message is held), or null.
+    checkClaimLessons(message, bot, now = Date.now()) {
+        const o = bot?.last_outcome;
+        if (!this.lessons.length || !o || now - o.time > 3 * 60 * 1000 || o.claim_checked) return null;
+        const said = String(message || '').replace(/![a-zA-Z]\w*\([\s\S]*$/, '').trim(); // the words before any command
+        if (said.length < 3) return null; // a bare command tells nobody anything
+        o.claim_checked = true; // only the first message after each result
+        const due = this._dueLessons(['claim'], now);
+        if (!due.length) return null;
+        const shown = this._remind(due, message, 'claim', now);
+        const one = shown.length === 1;
+        const quote = said.replace(/\s+/g, ' ');
+        return `Lesson check (your message was not sent yet: "${quote.length > 160 ? quote.slice(0, 160) + '…' : quote}"): you learned ${one ? 'this lesson' : 'these lessons'} about telling a player how a job went:\n`
+            + shown.map(l => `- ${l.text}`).join('\n')
+            + `\nIf what you were about to say already fits ${one ? 'it' : 'them'}, say it again. If not, do what ${one ? 'it says' : 'they say'} first.`;
+    }
+
     // ---------- protected areas ----------
 
     protectArea(name, x1, y1, z1, x2, y2, z2) {
@@ -531,14 +650,18 @@ If the difference was just luck or nothing general can be learned, reply exactly
 
     // ---------- lessons ----------
 
-    addLesson(text) {
+    // when: the moments the lesson is about (see normalizeWhen); none means it is matched by the
+    // commands its text names.
+    addLesson(text, when = null) {
         text = String(text || '').trim().replace(/\s+/g, ' ');
         if (text.length < 8) return 'Lesson is too short to be useful.';
         if (text.length > MAX_LESSON_CHARS) text = text.slice(0, MAX_LESSON_CHARS);
+        const moments = normalizeWhen(when);
         const dup = this.lessons.find(l => wordOverlapScore(l.text, text) > 0.7);
         if (dup) {
             dup.confirmed = (dup.confirmed || 1) + 1;
             dup.updated = new Date().toISOString();
+            if (moments.length) dup.when = normalizeWhen([...(dup.when || []), ...moments]);
             this._saveLessons();
             return null;
         }
@@ -547,9 +670,20 @@ If the difference was just luck or nothing general can be learned, reply exactly
             this.lessons.sort((a, b) => (a.confirmed || 1) - (b.confirmed || 1) || a.created.localeCompare(b.created));
             this.lessons.shift();
         }
-        this.lessons.push({ text, confirmed: 1, created: new Date().toISOString() });
+        this.lessons.push({ text, confirmed: 1, created: new Date().toISOString(), ...(moments.length ? { when: moments } : {}) });
         this._saveLessons();
         return null;
+    }
+
+    // Sets the moments of lesson number num (1-based). An empty list clears them.
+    setLessonWhen(num, when) {
+        const l = this.lessons[num - 1];
+        if (!l) return false;
+        const moments = normalizeWhen(when);
+        if (moments.join() === (l.when || []).join()) return false;
+        if (moments.length) l.when = moments; else delete l.when;
+        this._saveLessons();
+        return true;
     }
 
     forgetLesson(num) {
@@ -577,9 +711,11 @@ If the difference was just luck or nothing general can be learned, reply exactly
             out += '\n#### YOUR LEARNED SKILLS ###\nYou saved these from code that worked. Call them with await, they are already tested:\n';
             out += sk.map(s => this.skillDoc(s)).join('\n### ') + '\n';
         }
-        const ls = this.relevantLessons(task, 6);
+        // Lessons his look-back marked as being about writing code come first, then the most related.
+        const forCode = this.lessons.filter(l => l.when?.some(w => w.toLowerCase() === 'newaction')).slice(-3);
+        const ls = [...forCode, ...this.relevantLessons(task, 6).map(x => x.l).filter(l => !forCode.includes(l))].slice(0, 6);
         if (ls.length) {
-            out += '\n#### LESSONS YOU LEARNED ###\n' + ls.map(x => `- ${x.l.text}`).join('\n') + '\n';
+            out += '\n#### LESSONS YOU LEARNED ###\n' + ls.map(l => `- ${l.text}`).join('\n') + '\n';
         }
         return out;
     }

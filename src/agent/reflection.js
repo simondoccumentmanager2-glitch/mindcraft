@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, writeFileSync, renameSync, mkdirSync } from 'fs';
+import { whenText } from './learning.js';
 
 // Reflection: every so often, the code model (Sonnet) reads back what Yosi did since last time
 // (the experience log) and learns from it the way a player thinks back on a session:
@@ -20,22 +21,24 @@ const MAX_PER_DAY = 8;
 const MAX_INPUT_CHARS = 30000;
 const MAX_NEW_LESSONS = 5;
 const MAX_FORGET = 2;
-const MAX_MEMORY_FIXES = 3;
+const MAX_MEMORY_FIXES = 6; // 3 was used up by stale job notes at 13:28, leaving wrong rules in place
+const MAX_RETAGS = 30;
 
 const SYSTEM = `You are the reflection step of a Minecraft bot that learns from its own play.
 You get the bot's experience log since its last reflection (player messages, what it said, the commands it ran with results, and each code attempt with its result), its current lessons (numbered), its saved skills with use/fail counts, and its memory notes (a summary it keeps between restarts).
 
-Work out what the bot should learn. Only use what the log shows; never invent events. Lines between PRACTICE START and PRACTICE END are practice the bot did on its own: learn from them the same way, and use them to judge whether its practice goals are getting easier.
-- new_lessons: general, reusable lessons (each under 180 characters) from failures that later worked, mistakes that repeated, or things a player had to correct. No coordinates, no player names, no story. Skip anything already covered by a current lesson. Prefer few, strong lessons over many weak ones.
+Work out what the bot should learn. Only use what the log shows; never invent events. Lines between PRACTICE START and PRACTICE END are practice the bot did on its own: learn from them the same way, and use them to judge whether its practice goals are getting easier. A LESSON CHECK line means the bot was reminded of a lesson right before a command, and the lines after it show what it then did. If it made the mistake anyway, the lesson may need clearer wording: add the clearer one as a new lesson and list the old one in wrong_lessons.
+- new_lessons: general, reusable lessons from failures that later worked, mistakes that repeated, or things a player had to correct. Each is {"text": "...", "when": [...]}: text under 180 characters; when lists the moments the lesson is about, because the bot is shown the lesson right before each of them. A moment is the name of a command or saved skill (without "!", like "fillBox"), "newAction" for writing code, or "claim" for telling a player how a job went (that it is finished, where it is, what is left). Name the moment where the mistake was made, not every command the lesson mentions; leave when empty for a lesson about no single moment. No coordinates, no player names, no story. Skip anything already covered by a current lesson. Prefer few, strong lessons over many weak ones.
+- retag: current lessons whose moments are missing or wrong (each current lesson shows its moments and how often it came up), with the right ones: {"num": 3, "when": ["fillBox"]}.
 - wrong_lessons: numbers of current lessons the log shows are wrong or harmful (the bot followed it and it caused a failure, or a player said so). Give the evidence.
 - skills: saved skills that failed in the log, with what went wrong. action is "keep" (worked overall), "fix" (useful but has a bug, describe it), or "hide" (keeps failing, should not be offered).
 - practice: up to 3 small exercises the bot should practise on its own, based on what it failed at or was slow at. Each must work at an empty spot away from its base, with cheap blocks (dirt, cobblestone, planks) or things it can gather there, and say how to check it worked, e.g. "Build a 5x5 ring of cobblestone one block high, then !scan it and count 16 blocks".
 - corrections: things players told the bot it got wrong, quoted word for word.
-- wrong_memory: parts of the memory notes that are wrong or out of date: a player said so, the log shows otherwise (a job the notes call done that the log shows unfinished), or a current lesson learned from a failure contradicts it. Copy each part exactly as it is written in the notes, the shortest part that holds the wrong fact, and give the evidence. Leave out anything the log doesn't show is wrong.
+- wrong_memory: parts of the memory notes that are wrong or out of date: a player said so, the log shows otherwise (a job the notes call done that the log shows unfinished), or a current lesson learned from a failure contradicts it. Copy each part exactly as it is written in the notes, the shortest part that holds the wrong fact, and give the evidence. List the most misleading first (wrong rules and wrong places before old job progress). Leave out anything the log doesn't show is wrong.
 - summary: 2-3 plain sentences on how the session went.
 
 Reply with ONLY a JSON object:
-{"summary":"...","new_lessons":["..."],"wrong_lessons":[{"num":1,"evidence":"..."}],"skills":[{"name":"...","action":"keep|fix|hide","problem":"..."}],"practice":["..."],"corrections":["..."],"wrong_memory":[{"text":"...","evidence":"..."}]}`;
+{"summary":"...","new_lessons":[{"text":"...","when":["..."]}],"retag":[{"num":1,"when":["..."]}],"wrong_lessons":[{"num":1,"evidence":"..."}],"skills":[{"name":"...","action":"keep|fix|hide","problem":"..."}],"practice":["..."],"corrections":["..."],"wrong_memory":[{"text":"...","evidence":"..."}]}`;
 
 function readLines(file) {
     if (!existsSync(file)) return [];
@@ -60,6 +63,7 @@ export function describe(e) {
         case 'practice': return e.phase === 'start'
             ? `${time} PRACTICE START (on his own, nobody asked): ${cut(e.goal, 200)}`
             : `${time} PRACTICE END after ${e.minutes} min: ${cut(e.why, 100)}`;
+        case 'lesson_check': return `${time} LESSON CHECK before ${cut(e.command, 200)}: reminded of ${(e.lessons || []).map(l => `"${cut(l, 200)}"`).join(' and ')}`;
         case 'reflection': return null;
         default: return `${time} ${e.kind}: ${cut(JSON.stringify(e), 200)}`;
     }
@@ -89,7 +93,11 @@ export function parseReflection(text) {
         const r = JSON.parse(s.slice(a, b + 1));
         return {
             summary: typeof r.summary === 'string' ? r.summary : '',
-            new_lessons: Array.isArray(r.new_lessons) ? r.new_lessons.filter(x => typeof x === 'string') : [],
+            // {text, when} objects; plain strings (older answers) are lessons with no moments
+            new_lessons: Array.isArray(r.new_lessons) ? r.new_lessons
+                .map(x => typeof x === 'string' ? { text: x, when: [] } : typeof x?.text === 'string' ? { text: x.text, when: Array.isArray(x.when) ? x.when : [] } : null)
+                .filter(Boolean) : [],
+            retag: Array.isArray(r.retag) ? r.retag.filter(x => Number.isInteger(x?.num) && Array.isArray(x.when)) : [],
             wrong_lessons: Array.isArray(r.wrong_lessons) ? r.wrong_lessons.filter(x => Number.isInteger(x?.num)) : [],
             skills: Array.isArray(r.skills) ? r.skills.filter(x => typeof x?.name === 'string') : [],
             practice: Array.isArray(r.practice) ? r.practice.filter(x => typeof x === 'string').slice(0, 3) : [],
@@ -168,7 +176,10 @@ export class Reflection {
         const L = this.agent.learning;
         let log = lines.map(describe).filter(Boolean).join('\n');
         if (log.length > MAX_INPUT_CHARS) log = '…(older lines left out)\n' + log.slice(log.length - MAX_INPUT_CHARS);
-        const lessons = (L?.lessons || []).map((l, i) => `${i + 1}. ${l.text}`).join('\n') || '(none)';
+        const lessons = (L?.lessons || []).map((l, i) => {
+            const tags = [whenText(l) || 'no moments set', l.reminded ? `came up ${l.reminded}x` : ''].filter(Boolean).join('; ');
+            return `${i + 1}. [${tags}] ${l.text}`;
+        }).join('\n') || '(none)';
         const skills = (L ? L.skillNames() : []).map(n => {
             const s = L.skills[n];
             return `${n}: ${cut(s.description, 120)} (uses ${s.uses || 0}, fails ${s.fails || 0}${s.hidden ? ', hidden' : ''})`;
@@ -206,7 +217,11 @@ export class Reflection {
             exp?.record('reflection', { why, lines: lines.length, cost_usd: cost, summary: r.summary, ...changes, practice: r.practice });
             console.log(`[reflection] ${lines.length} lines: +${changes.added.length} lessons, -${changes.forgot.length}, ${changes.hidden.length} skills hidden, ${changes.unremembered.length} memory facts dropped. ${r.summary}`);
             // Each change on its own line, so the log can be checked for wrong causes.
-            for (const t of changes.added) console.log(`[reflection] + lesson: ${t}`);
+            for (const t of changes.added) {
+                const l = this.agent.learning?.lessons?.find(x => x.text === t);
+                console.log(`[reflection] + lesson (${whenText(l) || 'no moments'}): ${t}`);
+            }
+            for (const t of changes.retagged || []) console.log(`[reflection] lesson now comes up ${t.when}: ${t.text}`);
             for (const f of changes.forgot) console.log(`[reflection] - lesson: ${f.text} (evidence: ${f.evidence || 'none given'})`);
             for (const u of changes.unremembered) console.log(`[reflection] - memory: "${u.text}" (evidence: ${u.evidence || 'none given'})`);
             for (const n of changes.flagged) console.log(`[reflection] skill ${n}: ${this.agent.learning?.skills?.[n]?.problem || ''}`);
@@ -224,7 +239,8 @@ export class Reflection {
         // Wrong facts come out of the memory notes word for word (a phrase that isn't there is skipped).
         const H = this.agent.history;
         if (H && typeof H.memory === 'string') {
-            for (const w of r.wrong_memory.slice(0, MAX_MEMORY_FIXES)) {
+            for (const w of r.wrong_memory) {
+                if (unremembered.length >= MAX_MEMORY_FIXES) break; // a phrase that isn't in the notes uses no place
                 const next = dropFromMemory(H.memory, w.text);
                 if (next === null) continue;
                 H.memory = next;
@@ -235,16 +251,24 @@ export class Reflection {
                 Promise.resolve(H.save?.()).catch(e => console.warn('[reflection] could not save memory:', e?.message));
             }
         }
-        if (!L) return { added, forgot, hidden, flagged, unremembered };
-        // forget first (numbers refer to the list the model saw), highest number first
+        if (!L) return { added, forgot, hidden, flagged, unremembered, retagged: [] };
+        // Moments first, then forgetting: numbers refer to the list the model saw.
+        const retagged = [];
+        if (typeof L.setLessonWhen === 'function') {
+            for (const t of r.retag.slice(0, MAX_RETAGS)) {
+                const l = L.lessons[t.num - 1];
+                if (l && L.setLessonWhen(t.num, t.when)) retagged.push({ text: cut(l.text, 200), when: whenText(l) || 'no moments' });
+            }
+        }
+        // then forget, highest number first
         const nums = [...new Set(r.wrong_lessons.map(w => w.num))].sort((a, b) => b - a).slice(0, MAX_FORGET);
         for (const n of nums) {
             const text = L.lessons[n - 1]?.text;
             if (text && L.forgetLesson(n)) forgot.push({ text, evidence: cut(r.wrong_lessons.find(w => w.num === n)?.evidence, 300) });
         }
-        for (const text of r.new_lessons.slice(0, MAX_NEW_LESSONS)) {
+        for (const nl of r.new_lessons.slice(0, MAX_NEW_LESSONS)) {
             const before = L.lessons.length;
-            if (!L.addLesson(text) && L.lessons.length > before) added.push(L.lessons.at(-1).text);
+            if (!L.addLesson(nl.text, nl.when) && L.lessons.length > before) added.push(L.lessons.at(-1).text);
         }
         for (const s of r.skills) {
             const skill = L.skills[s.name];
@@ -260,7 +284,7 @@ export class Reflection {
             }
         }
         if (flagged.length) L._saveSkills();
-        return { added, forgot, hidden, flagged, unremembered };
+        return { added, forgot, hidden, flagged, unremembered, retagged };
     }
 
     noteFor(r, c) {

@@ -23,12 +23,14 @@ const p2 = parseReflection(JSON.stringify({ summary: 's', wrong_memory: [
   { text: 'No hand digging/tilling.', evidence: 'he tilled by hand at 12:20 and the player asked for it' },
   { text: 'plant y64', evidence: 'lesson: give the y of the farmland block (63)' },
   { text: 'Cottage: y68 ring, y67 roof done', evidence: 'player: the roof is flat' },
-  { text: 'Furnace(-577,64,-747)', evidence: 'over the cap of 3' },
-  { text: 'not in the notes at all', evidence: 'x' } ] }));
+  { text: 'Furnace(-577,64,-747)', evidence: 'the furnace moved' },
+  { text: 'not in the notes at all', evidence: 'x' },
+  { text: 'Dock(-575,62,-739).', evidence: 'f5' }, { text: 'bed(-575,64,-746)', evidence: 'f6' },
+  { text: 'Peaceful server.', evidence: 'over the cap of 6' } ] }));
 const c2 = r2.apply(p2);
 const mem = r2.agent.history.memory;
-ok(c2.unremembered.length === 3 && saves === 1, 'drops at most 3 wrong facts and saves the notes once: ' + c2.unremembered.map(u => u.text).join(' | '));
-ok(!mem.includes('No hand digging') && !mem.includes('plant y64') && !mem.includes('y68 ring') && mem.includes('Furnace(-577,64,-747)'), 'the wrong facts are gone, the 4th (over the cap) stays');
+ok(c2.unremembered.length === 6 && saves === 1, 'drops at most 6 wrong facts (a phrase not in the notes uses no place) and saves the notes once: ' + c2.unremembered.map(u => u.text).join(' | '));
+ok(!mem.includes('No hand digging') && !mem.includes('plant y64') && !mem.includes('y68 ring') && !mem.includes('Furnace(') && !mem.includes('Dock(') && mem.includes('Peaceful server.'), 'the wrong facts are gone, the 7th (over the cap) stays');
 ok(mem.includes('Peaceful server. Walk farm edges') && mem.includes('Wheat only. Floor y63 needs 27 more planks') && mem.includes('x-646..-638,z-781..-773'), 'the text around each cut still reads well, and ranges like x-646..-638 are untouched: ' + mem);
 ok(dropFromMemory(live, 'plant y65') === null && dropFromMemory(live, 'y6') === null, 'a phrase that is not there word for word, or is too short, changes nothing');
 const note2 = r2.noteFor({ summary: 's', practice: [] }, c2);

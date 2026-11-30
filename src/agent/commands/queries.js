@@ -4,6 +4,7 @@ import { getCommandDocs } from './index.js';
 import convoManager from '../conversation.js';
 import { checkLevelBlueprint, checkBlueprint } from '../tasks/construction_tasks.js';
 import { load } from 'cheerio';
+import { whenText } from '../learning.js';
 
 const pad = (str) => {
     return '\n' + str + '\n';
@@ -364,7 +365,7 @@ export const queryList = [
         perform: function (agent) {
             const ls = agent.learning.lessons;
             if (!ls.length) return 'You have no lessons yet.';
-            return pad('LESSONS\n' + ls.map((x, i) => `${i + 1}. ${x.text}` + (x.confirmed > 1 ? ` (confirmed ${x.confirmed}x)` : '')).join('\n'));
+            return pad('LESSONS\n' + ls.map((x, i) => `${i + 1}. ${x.text}` + [x.confirmed > 1 ? `confirmed ${x.confirmed}x` : '', whenText(x)].filter(Boolean).map(t => ` (${t})`).join('')).join('\n'));
         }
     },
     {

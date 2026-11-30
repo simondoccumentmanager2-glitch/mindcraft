@@ -6,7 +6,8 @@ import path from 'path';
 // Runs from the repo (skill checks lint with its eslint config); test bots live in bots/_unit_*.
 const repo = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 process.chdir(repo);
-const { Learning } = await import(path.join(repo, 'src/agent/learning.js'));
+const { Learning, lessonNames, isDoneClaim, normalizeWhen } = await import(path.join(repo, 'src/agent/learning.js'));
+const { Reflection, parseReflection } = await import(path.join(repo, 'src/agent/reflection.js'));
 const made = [];
 process.on('exit', () => { for (const n of made) rmSync(`./bots/${n}`, { recursive: true, force: true }); });
 
@@ -143,6 +144,72 @@ try {
     fresh();
     note = L.checkDoneClaim('The whole farm is planted.', oldBot);
     check(note?.includes('No result check or scan ran in the last 3 minutes. Check the whole area first') && !note.includes('If that covers'), `with no recent check, the note says so and asks for one (${note})`);
+
+    // 7. Lessons come up right before the moment they are about (a command, a saved skill, or a
+    // "done" claim), and his look-back picks the moments. Lessons and messages from the live log of 30 Nov.
+    const eaveLesson = 'Clear only the interior (inset 1): a full-footprint fillBox air also removes the wall ring at that height.';
+    const craftLesson = 'Before crafting, make sure you hold enough ingredients for the full count: the count is the number of recipe crafts (one log makes 4 planks), and each craft uses up its inputs.';
+    check(lessonNames(eaveLesson, 'fillBox') && lessonNames(craftLesson, 'craftRecipe'), 'a lesson is about a command it names, or whose words it uses ("crafting ... recipe")');
+    check(!lessonNames('Walk to the coordinates before placing', 'goToCoordinates') && !lessonNames('Stay near the farm at night', 'stay') && lessonNames('Use !stay(60) while waiting', 'stay'),
+        'everyday words don\'t count: "go", "to", or "stay" without its "!"');
+    check(normalizeWhen(['!fillBox', 'claims', 'bad name!', 'fillbox', 'newAction']).join() === 'fillBox,claim,newAction', 'moments are cleaned: no "!", no duplicates, no junk');
+    check(isDoneClaim('The eave is closed up now, all oak planks around y68, with the birch gone') && !isDoneClaim('Got 36 of the 63 floor spots placed.'),
+        'a "closed up" message is a done claim; an honest partial count is not');
+
+    ({ agent } = makeAgent());
+    const recorded = [];
+    agent.experience = { record: (kind, data) => recorded.push({ kind, ...data }) };
+    L = new Learning(agent);
+    L.addLesson(eaveLesson, ['fillBox']);
+    L.addLesson(craftLesson); // from before moments existed: matched by its words
+    L.addLesson('Before saying a part is finished, check every spot of it with !scan and name what is still missing.', ['claim']);
+    L.addLesson('Build walls with fillWalls, one ring per layer, never with newAction.', ['buildWalls']);
+    L.addLesson('Never use !stop in the middle of a fill; wait for the RESULT CHECK.');
+    const t0 = Date.now();
+    const wipe = 'Clearing the birch off the eave. !fillBox("air", -579, 68, -749, -569, 68, -741)'; // live 13:29:14
+    note = L.checkCommandLessons('!fillBox', wipe, t0);
+    check(note?.includes('has not run yet') && note.includes(eaveLesson) && !note.includes(craftLesson), `the 13:29 fillBox is held once with its lesson (${note})`);
+    check(L.checkCommandLessons('!fillBox', wipe, t0 + 5000) === null, 'sent again right after the reminder, it runs: no loop');
+    check(L.checkCommandLessons('!fillBox', wipe, t0 + 21 * 60 * 1000) !== null, 'after 20 minutes the lesson comes up again');
+    check(L.checkCommandLessons('!craftRecipe', '!craftRecipe("oak_planks", 2)', t0)?.includes(craftLesson), 'an old lesson with no moments set still comes up before the command it names');
+    check(L.checkCommandLessons('!runSkill', '!runSkill("buildWalls", "y=65")', t0)?.includes('about !buildWalls'), 'a lesson about a saved skill comes up before !runSkill of that skill');
+    check(L.checkCommandLessons('!newAction', '!newAction("fill the box with fillBox")', t0) === null && L.checkCommandLessons('!stop', '!stop', t0) === null,
+        'code jobs (lessons go in the code prompt) and !stop are never held');
+    const eave = L.lessons.find(l => l.text === eaveLesson);
+    check(eave.reminded === 2 && recorded.filter(r => r.kind === 'lesson_check').length === 4 && recorded[0].command === wipe && recorded[0].lessons[0] === eaveLesson,
+        'each reminder is counted on the lesson and written to the experience log for the look-back');
+    const gone = 'The eave is closed up now, all oak planks around y68, with the birch gone'; // live 13:30:12, a birch leaf was still there
+    const fillDone = { last_outcome: { ok: 9, already: 0, failed: 0, pass: 1, fail: 0, time: t0 - 10000 } };
+    check(L.checkClaimLessons('!scan(-579, 68, -749, -569, 68, -741)', fillDone, t0) === null, 'a bare command after a result is not a report: not held, and it doesn\'t use up the moment');
+    note = L.checkClaimLessons(gone, fillDone, t0);
+    check(note?.includes('was not sent yet') && note.includes('closed up now') && note.includes('check every spot'), `the 13:30 claim, right after a fill's result, is held with the lesson about claims (${note})`);
+    check(L.checkClaimLessons(gone, fillDone, t0 + 5000) === null, 'said again right after, it goes out: only the first message after each result');
+    const upTop = { last_outcome: { ok: 0, already: 0, failed: 1, pass: 0, fail: 1, time: t0 + 60 * 60 * 1000 - 5000 } }; // live 13:40:05, after goToSurface FAILED
+    check(L.checkClaimLessons("Okay, I'm up top now", upTop, t0 + 60 * 60 * 1000)?.includes("I'm up top now"), 'a claim with no "done" word ("I\'m up top now" after a failed result) is held too');
+    check(L.checkClaimLessons("Hello world! I'm Andy, ready to play.", {}, t0 + 2 * 60 * 60 * 1000) === null
+        && L.checkClaimLessons('The roof is done.', { last_outcome: { ok: 5, time: t0 - 10 * 60 * 1000 } }, t0 + 2 * 60 * 60 * 1000) === null,
+        'no result in the last 3 minutes, no hold (a greeting with "ready" was held in the fake-server run)');
+    const L2 = new Learning(agent);
+    check(L2.lessons.find(l => l.text === eaveLesson)?.reminded === 2 && L2.lessons.find(l => l.text === eaveLesson).when.join() === 'fillBox',
+        'moments and reminders are saved with the lessons, so they survive a restart');
+    L.addLesson('Clear only the interior (inset 1): a full footprint fillBox air also removes the wall ring at that height', ['fillWalls']);
+    check(L.lessons.filter(l => l.text.startsWith('Clear only')).length === 1 && eave.when.join() === 'fillBox,fillWalls', 'a twin lesson adds its moments to the lesson it repeats');
+
+    // The look-back sets moments: new lessons come with theirs, and old ones get retagged.
+    const R = Object.create(Reflection.prototype);
+    R.agent = { learning: L, history: { memory: '' } };
+    const before = L.lessons.length;
+    const answer = parseReflection(JSON.stringify({ summary: 's',
+        new_lessons: [{ text: 'After a fill says it left spots alone, scan for them before saying the layer is done.', when: ['fillWalls', 'claim'] }, 'A plain string lesson still works fine here.'],
+        retag: [{ num: 2, when: ['craftRecipe'] }, { num: 99, when: ['x'] }] }));
+    const ch = R.apply(answer);
+    check(L.lessons[1].when?.join() === 'craftRecipe' && ch.retagged.length === 1, `retag sets the moments of current lessons by number (${JSON.stringify(ch.retagged)})`);
+    check(L.lessons.length === before + 2 && L.lessons.at(-2).when.join() === 'fillWalls,claim' && !L.lessons.at(-1).when, 'new lessons keep the moments the look-back gave them');
+    const prompt = R.buildPrompt([{ t: '2026-11-30T13:29:14Z', kind: 'lesson_check', command: wipe, lessons: [eaveLesson] }]);
+    check(prompt.includes('[before !fillBox, !fillWalls; came up 2x] Clear only') && prompt.includes('[no moments set]') && prompt.includes('LESSON CHECK before Clearing the birch'),
+        'the look-back sees each lesson\'s moments, how often it came up, and the reminders in the log');
+    L.addLesson('In code, wait for each placement to be confirmed before the next one.', ['newAction']);
+    check(L.codingPromptText('build a cobblestone tower 5 high').includes('wait for each placement'), 'a lesson about writing code is in every code prompt, even with no words in common');
 } finally {
     console.log = quiet;
 }

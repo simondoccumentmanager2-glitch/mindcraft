@@ -366,9 +366,9 @@ export class Agent {
 
         if (!self_prompt && this.self_prompter.isActive()) // message is from user during self-prompting
             max_responses = 1; // force only respond to this message, then let self-prompting take over
-        // One extra reply if a self-check or a wrong command name used up the last allowed one,
-        // so the player still gets an answer while a goal runs (only one reply is allowed then).
-        let extra_reply = 1;
+        // Extra replies if a self-check, a lesson check or a wrong command name used up the last
+        // allowed one, so the player still gets an answer while a goal runs (one reply is allowed then).
+        let extra_reply = 3;
         for (let i=0; i<max_responses; i++) {
             if (checkInterrupt()) break;
             let history = this.history.getHistory();
@@ -389,6 +389,14 @@ export class Agent {
                 if (i + 1 >= max_responses && extra_reply-- > 0) max_responses++;
                 continue;
             }
+            // A lesson about telling a player how a job went is shown before the first such message after a result.
+            const claim_note = this.learning.checkClaimLessons(res, this.bot);
+            if (claim_note) {
+                console.log('[learning] held a message to show a lesson:', res);
+                this.history.add('system', claim_note);
+                if (i + 1 >= max_responses && extra_reply-- > 0) max_responses++;
+                continue;
+            }
 
             let command_name = containsCommand(res);
 
@@ -405,6 +413,15 @@ export class Agent {
                         ? `Command ${command_name} does not exist, but ${skill_name} is one of your saved skills. Run it with !runSkill("${skill_name}", "key=value ..."). It takes: ${this.learning.skillSignature(skill)}`
                         : `Command ${command_name} does not exist.`);
                     console.warn('Agent hallucinated command:', command_name)
+                    if (i + 1 >= max_responses && extra_reply-- > 0) max_responses++;
+                    continue;
+                }
+
+                // A lesson about this command is shown before it runs (each lesson once per 20 minutes).
+                const lesson_note = isAction(command_name) ? this.learning.checkCommandLessons(command_name, res) : null;
+                if (lesson_note) {
+                    console.log('[learning] held a command to show a lesson:', res);
+                    this.history.add('system', lesson_note);
                     if (i + 1 >= max_responses && extra_reply-- > 0) max_responses++;
                     continue;
                 }
