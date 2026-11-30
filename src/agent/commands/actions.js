@@ -431,7 +431,10 @@ export const actionsList = [
         },
         perform: runAsAction(async (agent, item_name, num) => {
             let success = await skills.smeltItem(agent.bot, item_name, num);
-            if (success) {
+            // smeltItem reloads the inventory from the server after using the furnace and says
+            // whether the server confirmed it. Only an unconfirmed reload still needs the restart
+            // upstream did after every successful smelt.
+            if (success && agent.bot._smelt_inventory_confirmed !== true) {
                 setTimeout(() => {
                     agent.cleanKill('Safely restarting to update inventory.');
                 }, 500);

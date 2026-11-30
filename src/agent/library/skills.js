@@ -333,6 +333,22 @@ export async function wait(bot, milliseconds) {
     return true;
 }
 
+async function reloadInventoryAfterSmelting(bot, itemName) {
+    // Reload the whole inventory from the server, confirmed, after using a furnace, so what comes
+    // next (taking back a furnace I put down, the result, the next command) reads the server's
+    // inventory. Upstream's !smeltItem restarted the whole bot after every successful smelt instead
+    // ("Safely restarting to update inventory."); it still does when this reload isn't confirmed,
+    // and on servers older than 1.17.1, where the server can't be asked to confirm it.
+    let confirmed = false;
+    try {
+        confirmed = await resyncInventory(bot, `after smelting ${itemName}`) && canConfirmClicks(bot);
+    } catch (err) {
+        console.log(`couldn't reload the inventory after smelting ${itemName}: ${err.message}`);
+    }
+    bot._smelt_inventory_confirmed = confirmed;
+    return confirmed;
+}
+
 async function smeltItemRaw(bot, itemName, num=1) {
     /**
      * Puts 1 coal in furnace and smelts the given item name, waits until the furnace runs out of fuel or input items.
@@ -351,6 +367,7 @@ async function smeltItemRaw(bot, itemName, num=1) {
         return false;
     }
 
+    bot._smelt_inventory_confirmed = null; // set below once the inventory is reloaded after using the furnace
     let placedFurnace = null; // where I put down my own furnace, to take that one back afterwards
     let furnaceBlock = undefined;
     const furnaceRange = 16;
@@ -462,12 +479,14 @@ async function smeltItemRaw(bot, itemName, num=1) {
     await bot.closeWindow(furnace);
     } catch (err) {
         closeFurnace();
+        await reloadInventoryAfterSmelting(bot, itemName);
         if (placedFurnace) await takeBackTempBlock(bot, placedFurnace, 'furnace');
         throw err;
     } finally {
         closeFurnace();
     }
 
+    await reloadInventoryAfterSmelting(bot, itemName);
     if (placedFurnace) await takeBackTempBlock(bot, placedFurnace, 'furnace');
     if (total === 0) {
         log(bot, `Failed to smelt ${itemName}.`);
