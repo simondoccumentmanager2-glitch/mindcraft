@@ -326,6 +326,20 @@ try {
     tp.agent.actions = { executing: true, currentActionLabel: 'action:discard' };
     await Prompter.prototype.promptConvo.call(fakePrompter, [{ role: 'user', content: 'simon: drop it' }, { role: 'assistant', content: 'Dropping it. !discard("cobblestone", 128)' }]);
     results.push([sent[0]?.at(-1)?.role === 'assistant', 'the turns are sent as they are, with nothing added after the last one']);
+    // A goal reminder gets no "just a tab" option: three answers without a command end the goal.
+    tp.agent.actions = { executing: false };
+    tp.agent.recent_said = [{ text: "I'm back at the cottage with the whole diamond set.", time: t - 3000 }];
+    const n3 = Prompter.prototype.turnNotes.call(tp, [{ role: 'system', content: "You are self-prompting with the goal: 'x'. Your next response MUST contain a command" }], t);
+    results.push([n3.includes('otherwise give just your next command.') && !n3.includes('tab'), `a goal reminder is answered with a command, chat only if new (${JSON.stringify(n3)})`]);
+    // A burst of player lines: only the reply to the last line is asked for.
+    const asked = [];
+    const burst = { ...fakePrompter, agent: { actions: { executing: false } }, chat_model: { sendRequest: async (m) => { asked.push(m.at(-1).content); return 'ok'; } } };
+    const p1 = Prompter.prototype.promptConvo.call(burst, [{ role: 'user', content: 'simon: stop' }]);
+    await new Promise(r => setTimeout(r, 300));
+    const p2 = Prompter.prototype.promptConvo.call(burst, [{ role: 'user', content: 'simon: stop' }, { role: 'user', content: 'simon: mining' }]);
+    const [r1, r2] = await Promise.all([p1, p2]);
+    results.push([r1 === '' && r2 === 'ok' && asked.length === 1 && asked[0] === 'simon: mining',
+        `lines a player sends in a row get one reply, asked for once (${JSON.stringify({ r1, r2, asked })})`]);
     const realP = Object.create(Prompter.prototype);
     Object.assign(realP, { agent: { name: 'Yosi', actions: { executing: true, currentActionLabel: 'action:discard' }, recent_said: [] } });
     const filled = await realP.replaceStrings('A$CACHE_SPLITB$TURN_NOTES', [{ role: 'user', content: 'x' }]);
