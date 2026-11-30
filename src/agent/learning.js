@@ -108,6 +108,25 @@ export function isDoneClaim(message) {
     return /\b(done|finished|complete|completed|built|all set|in place|ready|it's up|tilled|planted|placed|closed|sealed|filled|cleared|removed|fixed)\b/.test(m);
 }
 
+// Whether two lessons say the same thing in other words. Seen live: "To free inventory slots,
+// discard whole stacks of your most plentiful junk item. Dropping part of a stack leaves the slot
+// occupied..." (14:26) and "...discard an item's entire stack or full count. Dropping only part of
+// a stack leaves the slot occupied..." (14:29) both went in: their plain word overlap was 0.54,
+// under the 0.7 bar. Counting only the words that carry meaning, twins score 0.65 or more and
+// different lessons at most 0.17 (all 17 live lessons on 30 Nov).
+const LESSON_STOP_WORDS = new Set('a an the to of and or for in on at by with is are be it its your you that this so as from not no if when then than only one'.split(' '));
+function lessonWords(text) {
+    return [...new Set(String(text || '').toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 1 && !LESSON_STOP_WORDS.has(w)))];
+}
+export function isTwinLesson(a, b) {
+    if (wordOverlapScore(String(a || ''), String(b || '')) > 0.7) return true;
+    const x = lessonWords(a), y = lessonWords(b);
+    const shared = x.filter(w => y.includes(w)).length;
+    if (!shared) return false;
+    const shorter = Math.min(x.length, y.length);
+    return shared / (x.length + y.length - shared) >= 0.5 || (shorter >= 6 && shared / shorter >= 0.75);
+}
+
 export class Learning {
     constructor(agent) {
         this.agent = agent;
@@ -525,10 +544,15 @@ If the difference was just luck or nothing general can be learned, reply exactly
             if (!text || /^none\b/i.test(text) || text.length < 12) { console.log('[learning] no lesson from', kind); return; }
             // Its moment: the command or saved skill that failed and then worked, or writing code.
             const k = String(kind);
+            const before = this.lessons.length;
             const err = this.addLesson(text, [k.startsWith('writing code') ? 'newAction' : k.replace(/^skill /, '')]);
-            if (!err) {
+            if (err) return;
+            if (this.lessons.length > before || !this.last_twin) {
                 console.log(`[learning] auto lesson (${kind}): ${text}`);
                 this.agent.history.add('system', `You learned a lesson from that: ${text}`);
+            } else { // the same lesson in other words: it was counted again, not added
+                console.log(`[learning] auto lesson (${kind}) repeats lesson ${this.lessons.indexOf(this.last_twin) + 1}, confirmed ${this.last_twin.confirmed}x: ${text}`);
+                this.agent.history.add('system', `That confirms a lesson you already had: ${this.last_twin.text}`);
             }
         }).catch(e => console.warn('[learning] auto lesson error:', e.message));
     }
@@ -684,7 +708,8 @@ If the difference was just luck or nothing general can be learned, reply exactly
         if (text.length < 8) return 'Lesson is too short to be useful.';
         if (text.length > MAX_LESSON_CHARS) text = text.slice(0, MAX_LESSON_CHARS);
         const moments = normalizeWhen(when);
-        const dup = this.lessons.find(l => wordOverlapScore(l.text, text) > 0.7);
+        const dup = this.lessons.find(l => isTwinLesson(l.text, text));
+        this.last_twin = dup || null;
         if (dup) {
             dup.confirmed = (dup.confirmed || 1) + 1;
             dup.updated = new Date().toISOString();

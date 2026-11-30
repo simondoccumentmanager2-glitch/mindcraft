@@ -6,7 +6,7 @@ import path from 'path';
 // Runs from the repo (skill checks lint with its eslint config); test bots live in bots/_unit_*.
 const repo = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 process.chdir(repo);
-const { Learning, lessonNames, isDoneClaim, normalizeWhen, whenText, lessonApplies } = await import(path.join(repo, 'src/agent/learning.js'));
+const { Learning, lessonNames, isDoneClaim, normalizeWhen, whenText, lessonApplies, isTwinLesson } = await import(path.join(repo, 'src/agent/learning.js'));
 const { Reflection, parseReflection } = await import(path.join(repo, 'src/agent/reflection.js'));
 const made = [];
 process.on('exit', () => { for (const n of made) rmSync(`./bots/${n}`, { recursive: true, force: true }); });
@@ -156,6 +156,17 @@ try {
     check(normalizeWhen(['fillBox Air', '!fillBox("farmland")', 'claim farm', 'fillBox a b c d']).join() === 'fillBox air,fillBox farmland,claim farm',
         'a moment can name words its command must contain ("fillBox air")');
     check(whenText({ when: ['fillBox air', 'claim'] }) === 'before !fillBox (air), saying a job is finished', 'narrowed moments read clearly');
+    {
+        // Live 14:26:22 and 14:29:31: the same discard lesson went in twice in other words.
+        const d1 = 'To free inventory slots, discard whole stacks of your most plentiful junk item. Dropping part of a stack leaves the slot occupied, so the inventory stays full.';
+        const d2 = "To free inventory slots, discard an item's entire stack or full count. Dropping only part of a stack leaves the slot occupied and the inventory stays full.";
+        const c1 = 'Free an inventory slot before crafting that needs a table, or craft beside an already placed table, so a placed crafting table isn\'t left behind when your inventory is full.';
+        const c2 = 'If collecting fails with "Inventory full", free some slots first or ask for only as many blocks as there is room for. A large count can fail and collect nothing.';
+        check(isTwinLesson(d1, d2) && !isTwinLesson(d1, c1) && !isTwinLesson(c1, c2) && !isTwinLesson(d2, c2),
+            'the two live discard lessons are twins; the live lessons about crafting with a full bag and collecting with a full bag are not');
+        check(!isTwinLesson('Check the ground before building.', 'Check the ground with inspectArea before building, the top layer is grass at y63.'),
+            'a short lesson is not swallowed by a longer, more specific one');
+    }
     check(lessonApplies({ when: ['fillBox air'] }, ['fillBox'], '!fillBox("air", 1, 2, 3, 4, 5, 6)') && !lessonApplies({ when: ['fillBox air'] }, ['fillBox'], '!fillBox("farmland", 1, 2, 3, 4, 5, 6)')
         && lessonApplies({ when: ['placeHere plank'] }, ['placeHere'], '!placeHere("oak_planks")') && !lessonApplies({ when: ['fillBox air'] }, ['fillBox'], '!fillBox("stairs", 1, 2, 3, 4, 5, 6)'),
         'a narrowed lesson comes up only for commands with its words (air, not farmland or stairs)');

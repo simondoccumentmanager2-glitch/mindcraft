@@ -135,8 +135,32 @@ export class Prompter {
         }
     }
 
+    // Examples and lessons picked for the recent talk, kept until the memory, the goal or the lessons
+    // change. They sit in the cached part of the chat prompt, which changes when the memory is saved
+    // anyway (old turns leave the conversation then), so everything after them stays cached. Picked
+    // every turn, they were about 500 tokens a reply at full price after the conversation.
+    async steadyPicks(messages, examples) {
+        const sp = this.agent.self_prompter;
+        const goal = sp && !sp.isStopped() ? sp.prompt : '';
+        const L = this.agent.learning;
+        const key = [this.agent.history?.memory || '', goal, L ? L.lessons.map(l => l.text).join('\n') : ''].join('\u0000');
+        if (!this._steady || this._steady.key !== key || this._steady.from !== examples) {
+            const recent = (messages || []).slice(-3).map(m => m.content).join(' ');
+            this._steady = {
+                key, from: examples,
+                examples: examples ? await examples.createExampleMessage(messages) : '',
+                lessons: L ? L.lessonsPromptText(recent) : '',
+            };
+        }
+        return this._steady;
+    }
+
     async replaceStrings(prompt, messages, examples=null, to_summarize=[], last_goals=null) {
         prompt = prompt.replaceAll('$NAME', this.agent.name);
+        if (prompt.includes('$STEADY_EXAMPLES') || prompt.includes('$STEADY_LESSONS')) {
+            const steady = await this.steadyPicks(messages, examples);
+            prompt = prompt.replaceAll('$STEADY_EXAMPLES', steady.examples).replaceAll('$STEADY_LESSONS', steady.lessons);
+        }
 
         if (prompt.includes('$STATS')) {
             let stats = await getCommand('!stats').perform(this.agent) + '\n';
@@ -229,6 +253,13 @@ export class Prompter {
     async promptConvo(messages) {
         this.most_recent_msg_time = Date.now();
         let current_msg_time = this.most_recent_msg_time;
+        // Two turns can overlap: a player's message is answered while his last command is still
+        // running, and the history ends on that command with no result yet. Seen live at 14:17:13
+        // on 30 Nov: he told the player the !discard had worked before its result came back. Say
+        // what is true there, instead of leaving it to the model (or a bare "Continue.") to guess.
+        const acts = this.agent.actions;
+        if (messages?.length && messages[messages.length - 1].role === 'assistant' && acts?.executing)
+            messages = [...messages, { role: 'system', content: `Your command is still running (${acts.currentActionLabel || 'an action'}); its result is not back yet, so don't say how it went.` }];
 
         for (let i = 0; i < 3; i++) { // try 3 times to avoid hallucinations
             await this.checkCooldown();

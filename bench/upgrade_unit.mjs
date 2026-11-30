@@ -189,10 +189,10 @@ try {
     const names = (t) => [...new Set(t.match(/\$[A-Z_]+/g) || [])].sort().join(' ');
     results.push([parts.length === 3 && names(parts[0]) === '$COMMAND_DOCS $NAME',
         `profile: only unchanging parts before the first cache split (found: ${names(parts[0])})`]);
-    results.push([names(parts[1] || '') === '$MEMORY $SELF_PROMPT $SKILLS_AND_AREAS',
-        `profile: goal, memory and skills between the splits (found: ${names(parts[1] || '')})`]);
-    results.push([names(parts[2] || '') === '$EXAMPLES $INVENTORY $LESSONS_NOW $STATS',
-        `profile: what changes every turn after the second split (found: ${names(parts[2] || '')})`]);
+    results.push([names(parts[1] || '') === '$MEMORY $SELF_PROMPT $SKILLS_AND_AREAS $STEADY_EXAMPLES $STEADY_LESSONS',
+        `profile: goal, memory, skills, and the examples and lessons picked when those change, between the splits (found: ${names(parts[1] || '')})`]);
+    results.push([names(parts[2] || '') === '$INVENTORY $STATS',
+        `profile: only his stats, surroundings and inventory change every turn (found: ${names(parts[2] || '')})`]);
     for (const k of ['model', 'code_model']) {
         const b = profile[k].params.budget;
         results.push([b.monthly_usd === 85 && b.by_month['2026-11'] === 35 && b.play_days_per_month === 8,
@@ -284,6 +284,38 @@ try {
     calls = fakeApi(c);
     await c.sendRequest([{ role: 'user', content: 'a' }, { role: 'system', content: 'b' }], 'sys');
     results.push([calls.length === 2 && calls[1].messages[0].content === 'a\nSYSTEM: b', `retry after a rejected upgrade sends the turns once (got ${JSON.stringify(calls[1]?.messages)})`]);
+
+    // 13. Examples and lessons for the cached middle part are picked again only when the memory,
+    // the goal or the lessons change, so the cached conversation after them stays valid.
+    const { Prompter } = await import('../src/models/prompter.js');
+    let picks = 0;
+    const ex = { createExampleMessage: async (m) => `examples for ${m.at(-1).content} #${++picks}` };
+    const me = { agent: { history: { memory: 'mem 1' }, self_prompter: { isStopped: () => true }, learning: { lessons: [{ text: 'L1' }], lessonsPromptText: (r) => `lessons for ${r}\n` } } };
+    const turnsA = [{ role: 'user', content: 'simon: dig here' }];
+    let a = await Prompter.prototype.steadyPicks.call(me, turnsA, ex);
+    let b = await Prompter.prototype.steadyPicks.call(me, [...turnsA, { role: 'assistant', content: 'ok' }, { role: 'user', content: 'simon: now there' }], ex);
+    results.push([a.examples === b.examples && b.lessons === a.lessons && picks === 1, `steady picks: the same examples and lessons while nothing changes (${picks} pick(s))`]);
+    me.agent.history.memory = 'mem 2';
+    b = await Prompter.prototype.steadyPicks.call(me, [{ role: 'user', content: 'simon: now there' }], ex);
+    results.push([picks === 2 && b.examples.includes('now there'), 'steady picks: picked again from the recent talk once the memory is saved']);
+    me.agent.learning.lessons.push({ text: 'L2' });
+    await Prompter.prototype.steadyPicks.call(me, [{ role: 'user', content: 'simon: now there' }], ex);
+    results.push([picks === 3, 'steady picks: picked again when a lesson is added or forgotten']);
+
+    // 14. A turn that overlaps a running command: the model is told the result isn't back yet.
+    const sent = [];
+    const fakePrompter = {
+        agent: { actions: { executing: true, currentActionLabel: 'action:discard' } },
+        profile: { conversing: 'sys' }, convo_examples: null, cooldown: 0, last_prompt_time: 0,
+        checkCooldown: async () => {}, replaceStrings: async (p) => p, _saveLog: async () => {},
+        chat_model: { sendRequest: async (m) => { sent.push(m); return 'ok'; } },
+    };
+    await Prompter.prototype.promptConvo.call(fakePrompter, [{ role: 'user', content: 'simon: drop it' }, { role: 'assistant', content: 'Dropping it. !discard("cobblestone", 128)' }]);
+    results.push([sent[0]?.at(-1)?.role === 'system' && sent[0].at(-1).content.includes('still running (action:discard)'),
+        `a turn while his command still runs says its result isn't back yet (${JSON.stringify(sent[0]?.at(-1))})`]);
+    fakePrompter.agent.actions.executing = false;
+    await Prompter.prototype.promptConvo.call(fakePrompter, [{ role: 'user', content: 'simon: hi' }, { role: 'assistant', content: 'Hey!' }]);
+    results.push([sent[1]?.at(-1)?.role === 'assistant', 'with nothing running, the turns are sent as they are']);
 } finally {
     console.warn = quiet; console.log = log;
 }
