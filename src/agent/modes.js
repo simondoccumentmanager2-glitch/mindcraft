@@ -117,8 +117,11 @@ const modes_list = [
         stuck_time: 0,
         last_time: Date.now(),
         max_stuck_time: 20,
-        prev_dig_block: null,
         prev_progress: 0,
+        dig_bot: null,
+        dug: new Set(), // blocks dug since he last got somewhere, by position
+        dig_count: 0,
+        prev_dig_count: 0,
         update: async function (agent) {
             if (agent.isIdle()) { 
                 this.prev_location = null;
@@ -126,32 +129,47 @@ const modes_list = [
                 return; // don't get stuck when idle
             }
             const bot = agent.bot;
-            const cur_dig_block = bot.targetDigBlock;
-            if (cur_dig_block && !this.prev_dig_block) {
-                this.prev_dig_block = cur_dig_block;
+            if (this.dig_bot !== bot) {
+                this.dig_bot = bot;
+                bot.on('diggingCompleted', (block) => {
+                    // A block he has not dug before here: a block dug again and again is a loop, not progress.
+                    const key = block?.position?.toString();
+                    if (key && !this.dug.has(key)) {
+                        this.dug.add(key);
+                        this.dig_count++;
+                    }
+                });
             }
-            // Placing or breaking blocks from one spot is work, not being stuck (Yosi's roof and
-            // wall jobs were cut off every ~20 s by this mode).
-            const progressed = (bot.progress_tick || 0) !== this.prev_progress;
+            const pos = bot.entity.position;
+            // Stuck means trying to get somewhere and not getting there. Mining or chopping from one spot,
+            // crafting, smelting or waiting is not (this used to cut off such jobs after about 20 s).
+            const goal = bot.pathfinder?.goal;
+            const c = bot.controlState;
+            const walking = (goal && !goal.isEnd(pos.floored())) || c.forward || c.back || c.left || c.right;
+            const moved = !this.prev_location || this.prev_location.distanceTo(pos) >= this.distance;
+            // Blocks dug or placed on the way, and other work done, are progress too (ledger.markProgress).
+            const progressed = (bot.progress_tick || 0) !== this.prev_progress || this.dig_count !== this.prev_dig_count;
             this.prev_progress = bot.progress_tick || 0;
-            if (!progressed && this.prev_location && this.prev_location.distanceTo(bot.entity.position) < this.distance && cur_dig_block == this.prev_dig_block) {
+            this.prev_dig_count = this.dig_count;
+            if (walking && !moved && !progressed) {
                 this.stuck_time += (Date.now() - this.last_time) / 1000;
             }
             else {
-                this.prev_location = bot.entity.position.clone();
+                if (moved) this.dug.clear();
+                this.prev_location = pos.clone();
                 this.stuck_time = 0;
-                this.prev_dig_block = null;
             }
-            const max_stuck_time = cur_dig_block?.name === 'obsidian' ? this.max_stuck_time * 2 : this.max_stuck_time;
+            const max_stuck_time = bot.targetDigBlock?.name === 'obsidian' ? this.max_stuck_time * 2 : this.max_stuck_time;
             if (this.stuck_time > max_stuck_time) {
                 say(agent, 'I\'m stuck!');
                 this.stuck_time = 0;
                 execute(this, agent, async () => {
-                    const crashTimeout = setTimeout(() => { agent.cleanKill("Got stuck and couldn't get unstuck") }, 20000);
+                    const crashTimeout = setTimeout(() => { agent.cleanKill("Got stuck and couldn't get unstuck") }, 35000);
                     const from = bot.entity.position.clone();
                     if (inWater(bot)) {
-                        // Stuck in water: swim to dry ground, or dig a step out of the bank.
-                        await skills.getOut(bot, 15000);
+                        // Stuck in water: swim to dry ground, or dig a step out of the bank. Dry ground can be
+                        // 30 or more blocks off in a lake: 15 s was too short for that swim.
+                        await skills.getOut(bot, 25000);
                     } else {
                         await skills.moveAway(bot, 5, 8000);
                         // Could not move away and below the ground around: a pit or a shaft, so climb out.
@@ -167,7 +185,6 @@ const modes_list = [
         unpause: function () {
             this.prev_location = null;
             this.stuck_time = 0;
-            this.prev_dig_block = null;
         }
     },
     {

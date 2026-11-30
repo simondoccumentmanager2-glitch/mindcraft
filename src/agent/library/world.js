@@ -704,11 +704,12 @@ export function isWet(b) {
     try { return b.getProperties?.()?.waterlogged === true; } catch (e) { return false; }
 }
 
-export function dryStandingSpots(bot, center, R, yMin, yMax) {
+export function dryStandingSpots(bot, center, R, yMin, yMax, enough = Infinity) {
     // Spots within R blocks (sideways) where you can stand dry: a solid dry floor, and room for your
-    // feet and head out of any water. Nearest first.
+    // feet and head out of any water. Nearest first. Searched in rings from the center outwards, and
+    // done after the ring in which `enough` spots are found (so a far search costs little near a shore).
     const spots = [];
-    for (let dx = -R; dx <= R; dx++) for (let dz = -R; dz <= R; dz++) {
+    const column = (dx, dz) => {
         const x = center.x + dx, z = center.z + dz;
         const col = [];
         for (let y = yMin - 1; y <= yMax + 1; y++) col.push(bot.blockAt(new Vec3(x, y, z)));
@@ -721,6 +722,13 @@ export function dryStandingSpots(bot, center, R, yMin, yMax) {
             const y = yMin - 1 + i;
             spots.push({ x, y, z, d: Math.hypot(dx, dz) + Math.abs(y - center.y) * 0.5 });
         }
+    };
+    for (let r = 0; r <= R; r++) {
+        if (r === 0) column(0, 0);
+        for (let k = -r; k < r; k++) { // the ring at distance r, each column once
+            column(k, -r); column(r, k); column(-k, r); column(-r, -k);
+        }
+        if (spots.length >= enough) break;
     }
     return spots.sort((a, b) => a.d - b.d);
 }
@@ -775,10 +783,10 @@ export function describeRadar(bot, places = []) {
     if (feetWet || headWet || bot.entity.isInWater) {
         let surf = f.y;
         while (surf < f.y + 24 && isWet(at(f.x, surf + 1, f.z))) surf++;
-        const spot = dryStandingSpots(bot, f, 10, f.y - 3, surf + 3)[0];
+        const spot = dryStandingSpots(bot, f, 32, f.y - 3, surf + 3, 1)[0];
         where = `IN WATER, ${headWet ? `head under water, air ${bot.oxygenLevel ?? '?'} of 20` : 'head above the water'}. ` +
             (spot ? `Nearest dry ground (${spot.x},${spot.y},${spot.z}), ${Math.round(Math.hypot(spot.x - f.x, spot.z - f.z))} ${directionName(spot.x - f.x, spot.z - f.z)}.`
-                : 'No dry ground within 10 blocks.') + ' !getOut gets you out.';
+                : 'No dry ground within 32 blocks.') + ' !getOut gets you out.';
     } else if (g.depth >= 3 && g.roof != null) {
         where = `Underground, about ${g.depth} blocks below the ground (y=${g.land}). !getOut climbs out.`;
     } else if (g.depth >= 2) {
