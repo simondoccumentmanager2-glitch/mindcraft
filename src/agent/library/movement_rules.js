@@ -50,10 +50,11 @@ export function pathDigTool(bot, block) {
     return ench ?? notTool;
 }
 
-export function safeMovements(bot) {
+// breakCrops: for choosing what to harvest only. Paths still never break crops or farmland.
+export function safeMovements(bot, { breakCrops = false } = {}) {
     const m = new pf.Movements(bot);
     m.canOpenDoors = true; // walk in through doors instead of digging through walls
-    m.exclusionAreasBreak.push((b) => (b && (FARM.has(b.name) || protectedAreaAt(b.position))) ? FORBIDDEN : 0);
+    m.exclusionAreasBreak.push((b) => (b && ((!breakCrops && FARM.has(b.name)) || protectedAreaAt(b.position))) ? FORBIDDEN : 0);
     m.exclusionAreasBreak.push((b) => {
         if (!b || !b.position) return 0;
         const above = bot.blockAt(b.position.offset(0, 1, 0));

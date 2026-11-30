@@ -692,12 +692,19 @@ async function collectBlockRaw(bot, blockType, num=1, exclude=null) {
     let collected = 0;
     const minedAt = []; // where the collected blocks were, to find the rest of their vein afterwards
 
-    const movements = safeMovements(bot);
+    // Only for choosing targets. The asked-for crop gets past the rule that keeps paths off fields:
+    // that rule stopped every harvest ("No wheat nearby to collect." beside a ripe field, 20:34).
+    const movements = safeMovements(bot, { breakCrops: true });
     movements.dontMineUnderFallingBlock = false;
     movements.dontCreateFlow = true;
 
     // Blocks to ignore safety for, usually next to lava/water
     const unsafeBlocks = ['obsidian'];
+    // Crops are taken only when ripe: a young one gives back little more than its seed.
+    const RIPE = { wheat: 7, carrots: 7, potatoes: 7, beetroots: 3, nether_wart: 3, cocoa: 2 };
+    const ageOf = (block) => { try { return block.getProperties?.().age; } catch (err) { return undefined; } };
+    const skipped_unripe = new Map(); // key -> growth stage of each crop not ripe yet
+    const skipped_unsafe = new Map(); // key -> position of each block not safe to break
     const skipped_protected = new Map(); // key -> position of each protected block passed over
     const skipped_mine = new Map(); // key -> position of each block he put down himself, passed over
     let mineReported = false;
@@ -736,17 +743,35 @@ async function collectBlockRaw(bot, blockType, num=1, exclude=null) {
                 // collect only source blocks
                 return block.metadata === 0;
             }
-            
-            return movements.safeToBreak(block) || unsafeBlocks.includes(block.name);
+            // findBlocks first asks about each kind in a chunk section, with no position: look inside.
+            if (!block.position) return true;
+            const key = `${block.position.x},${block.position.y},${block.position.z}`;
+            if (RIPE[block.name] !== undefined) {
+                const age = ageOf(block);
+                if (age !== undefined && age < RIPE[block.name]) { skipped_unripe.set(key, age); return false; }
+            }
+            if (movements.safeToBreak(block) || unsafeBlocks.includes(block.name)) return true;
+            skipped_unsafe.set(key, block.position);
+            return false;
         }, 64, 1);
 
         if (blocks.length === 0) {
             if (skipped_protected.size > 0) reportProtectedSkips(bot, blockType, skipped_protected, null);
             reportMine();
+            // Say what was there and why it was left: "No wheat nearby" beside a field sent him guessing.
+            const notes = [];
+            if (skipped_unripe.size) {
+                const ages = [...skipped_unripe.values()];
+                const ripeAt = RIPE[blockType] ?? Math.max(...Object.values(RIPE));
+                notes.push(`${skipped_unripe.size} ${blockType} within 64 blocks ${skipped_unripe.size === 1 ? 'is' : 'are'} not ripe yet (growth ${Math.min(...ages)}${Math.max(...ages) > Math.min(...ages) ? ` to ${Math.max(...ages)}` : ''} of ${ripeAt})`);
+            }
+            if (skipped_unsafe.size)
+                notes.push(`${skipped_unsafe.size} ${skipped_unsafe.size === 1 ? 'was' : 'were'} left because breaking ${skipped_unsafe.size === 1 ? 'it' : 'them'} isn't safe (next to water or lava, or holding up something placed)`);
+            const why = notes.length ? `: ${notes.join('; ')}` : '';
             if (collected === 0)
-                log(bot, `No ${blockType} nearby to collect.`);
+                log(bot, `No ${blockType} nearby to collect${why}.`);
             else
-                log(bot, `No more ${blockType} nearby to collect.`);
+                log(bot, `No more ${blockType} nearby to collect${why}.`);
             break;
         }
         const block = blocks[0];
