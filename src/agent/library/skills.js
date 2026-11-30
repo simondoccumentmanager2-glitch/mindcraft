@@ -1250,7 +1250,15 @@ export async function consume(bot, itemName="") {
         return false;
     }
     await bot.equip(item, 'hand');
-    await bot.consume();
+    try {
+        await bot.consume();
+    } catch (err) {
+        if (/food is full/i.test(err.message)) {
+            log(bot, `Not eaten: your food bar is full (${bot.food ?? 20}/20), and ${item.name} can only be eaten when you are hungry.`);
+            return false;
+        }
+        throw err;
+    }
     log(bot, `Consumed ${item.name}.`);
     return true;
 }
@@ -2226,9 +2234,9 @@ export async function digDown(bot, distance = 10) {
 
 export async function goToSurface(bot) {
     /**
-     * Go up to open ground: the nearest spot around you where you can stand under the open sky.
-     * From a cave, a hole or a shaft under a building this is the ground outside, not the top of a
-     * roof or a tree.
+     * Go up to open ground: the nearest spot around you where you stand under the open sky at the
+     * level of the land around it. From a cave, a hole, a mine shaft or a building this is the
+     * ground outside, not the bottom of a shaft, the top of a roof or a tree.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
      * @returns {Promise<boolean>} true if you got there, false otherwise.
      **/
@@ -2238,28 +2246,55 @@ export async function goToSurface(bot) {
         const AIRLIKE = (b) => b.name === 'air' || b.name === 'cave_air' || b.name === 'void_air'
             || (b.boundingBox === 'empty' && b.name !== 'water' && b.name !== 'lava');
         const TREE = /(_leaves|_log|_wood)$/;
-        let open = true;
-        for (let y = fy + 2; y <= Math.min(319, fy + 96) && open; y++) {
-            const b = bot.blockAt(new Vec3(fx, y, fz));
-            if (b && !AIRLIKE(b)) open = false;
-        }
-        if (open && bot.entity.onGround !== false) {
+        const R = 12, N = 2;
+        // The top block of each column (looking down from the sky), cached.
+        const tops = new Map();
+        const topOf = (x, z) => {
+            const k = x + ',' + z;
+            if (tops.has(k)) return tops.get(k);
+            let found = null;
+            for (let y = 319; y >= Math.min(fy - 1, 300); y--) {
+                const b = bot.blockAt(new Vec3(x, y, z));
+                if (!b) break; // not loaded
+                if (!AIRLIKE(b) && !TREE.test(b.name)) { found = { y, b }; break; }
+            }
+            tops.set(k, found);
+            return found;
+        };
+        // The level of the land around a column: the median top of its neighbours. A spot far
+        // below it is a hole or a shaft, even if the sky shows straight up.
+        const landLevel = (x, z) => {
+            const ys = [];
+            for (let dx = -N; dx <= N; dx++) for (let dz = -N; dz <= N; dz++) {
+                if (!dx && !dz) continue;
+                const t = topOf(x + dx, z + dz);
+                if (t) ys.push(t.y);
+            }
+            if (!ys.length) return null;
+            ys.sort((a, b) => a - b);
+            return ys[Math.floor(ys.length / 2)];
+        };
+        const own = topOf(fx, fz);
+        const ownLand = landLevel(fx, fz);
+        if (own && own.y <= fy - 1 && ownLand != null && fy - 1 >= ownLand - 2 && bot.entity.onGround !== false) {
             log(bot, `You are already on open ground at (${fx}, ${fy}, ${fz}).`);
             if (top) ledger.record(bot, 'already', 'go to the surface', me);
             return true;
         }
         const cands = [];
-        for (let dx = -12; dx <= 12; dx++) for (let dz = -12; dz <= 12; dz++) {
+        for (let dx = -R; dx <= R; dx++) for (let dz = -R; dz <= R; dz++) {
             const x = fx + dx, z = fz + dz;
-            let b = null, y = Math.min(319, fy + 96);
-            for (; y >= fy - 1; y--) { b = bot.blockAt(new Vec3(x, y, z)); if (!b || !AIRLIKE(b)) break; }
-            if (!b || y < fy - 1) continue; // not loaded, or no ground at or above your level
-            if (TREE.test(b.name) || b.boundingBox !== 'block' || protectedAreaAt(b.position)) continue;
-            cands.push({ x, y: y + 1, z, horiz: Math.hypot(dx, dz) });
+            const t = topOf(x, z);
+            if (!t) continue;
+            const b = t.b;
+            if (b.boundingBox !== 'block' || b.name === 'water' || b.name === 'lava' || protectedAreaAt(b.position)) continue;
+            const land = landLevel(x, z);
+            if (land == null || t.y < land - 2) continue; // a pit or a shaft, not the land
+            cands.push({ x, y: t.y + 1, z, horiz: Math.hypot(dx, dz) });
         }
         if (cands.length === 0) {
-            log(bot, 'Found no open ground within 12 blocks (every spot nearby is covered, under water, or in a protected area).');
-            if (top) ledger.record(bot, 'failed', 'go to the surface', me, 'no open ground within 12 blocks');
+            log(bot, `Found no open ground within ${R} blocks (every spot nearby is covered, under water, in a pit, or in a protected area).`);
+            if (top) ledger.record(bot, 'failed', 'go to the surface', me, `no open ground within ${R} blocks`);
             return false;
         }
         // Prefer the lowest open ground nearby over climbing onto anything tall.
@@ -2268,7 +2303,7 @@ export async function goToSurface(bot) {
         const tried = [];
         for (const c of cands.slice(0, 3)) {
             if (bot.interrupt_code) break;
-            log(bot, `Going up to open ground at (${c.x}, ${c.y}, ${c.z}).`);
+            log(bot, `Going up to open ground at (${c.x}, ${c.y}, ${c.z}), ${c.y - fy} blocks ${c.y >= fy ? 'up' : 'down'}.`);
             tried.push(`(${c.x}, ${c.y}, ${c.z})`);
             await goToPosition(bot, c.x + 0.5, c.y, c.z + 0.5, 1);
             const d = bot.entity.position.distanceTo(new Vec3(c.x + 0.5, c.y, c.z + 0.5));

@@ -272,7 +272,12 @@ export function getInventoryCounts(bot) {
      * let hasWoodenPickaxe = inventory['wooden_pickaxe'] > 0;
      **/
     let inventory = {};
-    for (const slot of bot.inventory.slots) {
+    // Carried items only: armor you wear (slots 5 to 8) and the 2x2 crafting grid (0 to 4) are not
+    // in your bag. The off hand (45) is.
+    const start = bot.inventory.inventoryStart;
+    const slots = start == null ? bot.inventory.slots
+        : bot.inventory.slots.filter((s, i) => i >= start && i <= 45);
+    for (const slot of slots) {
         if (slot != null && slot.name) {
             if (inventory[slot.name] == null) {
                 inventory[slot.name] = 0;
