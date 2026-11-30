@@ -670,7 +670,11 @@ export const actionsList = [
         name: '!endGoal',
         description: 'Call when you have accomplished your goal. It will stop self-prompting and the current action. ',
         perform: async function (agent) {
-            agent.self_prompter.stop();
+            // Waits for the goal to stop, so the save after this command writes it as ended. Live on
+            // 30 Nov at 19:18:05 a player froze him and he ended his goal, but the save right after
+            // came while the stop still waited for his !stay(-1), wrote the goal as running, and the
+            // restart at 19:47 started it again by itself.
+            await agent.self_prompter.stop();
             return 'Self-prompting stopped.';
         }
     },
