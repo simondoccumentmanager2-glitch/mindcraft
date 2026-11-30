@@ -55,8 +55,16 @@ export function inventoryText(bot) {
             minus.push(`${d} ${n}${note}`);
         }
     }
-    if (!plus.length && !minus.length) return '';
-    return `\nINVENTORY CHANGES during this action: ${[...plus, ...minus].join(', ')}.`;
+    // Tools still there but worn: digs on a walk wear tools without any item coming or going.
+    const worn = [];
+    for (const n of names) {
+        if (!a.uses[n]?.length || !b.uses[n]?.length || a.uses[n].length !== b.uses[n].length) continue;
+        const used = a.uses[n].reduce((x, y) => x + y, 0) - b.uses[n].reduce((x, y) => x + y, 0);
+        if (used > 0) worn.push(`${n} used ${used} time${used === 1 ? '' : 's'} (${Math.min(...b.uses[n])} use${Math.min(...b.uses[n]) === 1 ? '' : 's'} left)`);
+    }
+    if (!plus.length && !minus.length && !worn.length) return '';
+    return `\nINVENTORY CHANGES during this action: ${[...plus, ...minus].join(', ') || 'none'}` +
+        (worn.length ? `; tools worn: ${worn.join(', ')}` : '') + '.';
 }
 
 // World changes near Yosi during an action, read from the server's block updates. The output then

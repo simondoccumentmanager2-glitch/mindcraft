@@ -6,7 +6,7 @@ import * as world from "./world.js";
 import * as ledger from "./ledger.js";
 import * as sightings from "./sightings.js";
 import pf from 'mineflayer-pathfinder';
-import { safeMovements } from './movement_rules.js';
+import { safeMovements, nearlyBroken } from './movement_rules.js';
 import Vec3 from 'vec3';
 import settings from "../../../settings.js";
 
@@ -618,13 +618,13 @@ export async function defendSelf(bot, range=9) {
         await equipHighestAttack(bot);
         if (bot.entity.position.distanceTo(enemy.position) >= 4 && enemy.name !== 'creeper' && enemy.name !== 'phantom') {
             try {
-                bot.pathfinder.setMovements(safeMovements(bot));
+                bot.pathfinder.setMovements(walkingMovements(bot)); // chase on foot, never dig after it
                 await bot.pathfinder.goto(new pf.goals.GoalFollow(enemy, 3.5), true);
             } catch (err) {/* might error if entity dies, ignore */}
         }
         if (bot.entity.position.distanceTo(enemy.position) <= 2) {
             try {
-                bot.pathfinder.setMovements(safeMovements(bot));
+                bot.pathfinder.setMovements(walkingMovements(bot));
                 let inverted_goal = new pf.goals.GoalInvert(new pf.goals.GoalFollow(enemy, 2));
                 await bot.pathfinder.goto(inverted_goal, true);
             } catch (err) {/* might error if entity dies, ignore */}
@@ -761,6 +761,12 @@ async function collectBlockRaw(bot, blockType, num=1, exclude=null) {
                 success = true;
             }
             else {
+                // Walk to it the way walks go, around rather than through: the plugin's own rules dug
+                // at 1 per block, so it tunnelled whenever that was a little shorter.
+                const m = safeMovements(bot);
+                m.digCost = 10;
+                m.placeCost = 10;
+                bot.collectBlock.movements = m;
                 await bot.collectBlock.collect(block);
                 success = true;
             }
@@ -1460,48 +1466,87 @@ export async function walkToGoal(bot, goal, timeoutMs = 60000) {
 
 export async function goToGoal(bot, goal) {
     /**
-     * Navigate to the given goal. Use doors and attempt minimally destructive movements.
+     * Navigate to the given goal on foot: no digging and no blocks placed, so it goes around hills and
+     * the long way over gaps. It digs or places blocks only while nothing walkable leads anywhere (shut
+     * in a pit or a sealed cave), and walks again as soon as a way on foot opens. When the goal can't
+     * be reached on foot, it gets as close as walking allows and says so.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
      * @param {pf.goals.Goal} goal, the goal to navigate to.
      **/
-
-    const nonDestructiveMovements = safeMovements(bot);
-    const dontBreakBlocks = ['glass', 'glass_pane'];
-    for (let block of dontBreakBlocks) {
-        nonDestructiveMovements.blocksCantBreak.add(mc.getBlockId(block));
-    }
-    nonDestructiveMovements.placeCost = 2;
-    nonDestructiveMovements.digCost = 10;
-
-    const destructiveMovements = safeMovements(bot);
-
-    let final_movements = destructiveMovements;
-
-    // Prefer a way with little digging when one turns up within a second. (getPathTo stops after its first 40 ms
-    // slice, so this check used to fail on most trips and the walk dug through whatever was in the way.)
-    const careful = await searchPath(bot, nonDestructiveMovements, goal, 1000);
-    if (careful?.status === 'success') {
-        final_movements = nonDestructiveMovements;
-        log(bot, `Found non-destructive path.`);
-    }
-    else {
-        log(bot, `No path with little digging found within 1 s; digging and placing blocks where it is shorter.`);
-    }
-
+    // Walks dug through hills and bridged dips with dirt whenever that was a little shorter, even
+    // after he was told many times to go around (2026-11-30). Digging now needs a reason: no way out.
+    const onFoot = walkingMovements(bot);
     const doorCheckInterval = startDoorInterval(bot);
-
-    bot.pathfinder.setMovements(final_movements);
+    let watch = null;
     try {
-        await bot.pathfinder.goto(goal);
+        for (let attempt = 0; ; attempt++) {
+            const found = await searchPath(bot, onFoot, goal, 1500);
+            if (bot.interrupt_code) throw new Error('you were told to stop');
+            let movements = onFoot;
+            if (found?.status === 'noPath') {
+                movements = digOutMovements(bot);
+                log(bot, `No way on foot from here: ${found.visitedNodes > 1 ? `all ${found.visitedNodes} spots you can walk to were searched, and none leads there` : 'there is nowhere to walk from this spot'}. Digging or placing blocks only to get out, then walking again.`);
+                watch = watchForWayOnFoot(bot, goal, onFoot);
+            }
+            else if (attempt === 0) {
+                if (found?.status === 'success') log(bot, `Found a way on foot (no digging or building).`);
+                else log(bot, `No whole way on foot found in 1.5 s; walking the best part found, still without digging or building, and looking further on the way.`);
+            }
+            bot.pathfinder.setMovements(movements);
+            try {
+                await bot.pathfinder.goto(goal);
+                return true;
+            } catch (err) {
+                // A stop ends the walk with the pathfinder's "goal was changed" or "path was stopped".
+                if (bot.interrupt_code) throw new Error('you were told to stop');
+                // A walk on foot can drop into a pit with no way out on foot: search again from there,
+                // which digs out if it must.
+                if (err?.name === 'NoPath' && movements === onFoot && attempt < 2) continue;
+                const why = ' (walks go on foot: they dig or place blocks only to get out of a closed-in spot)';
+                const closer = /came no closer \(about (\d+) blocks/.exec(err?.message || '');
+                if (closer) throw new Error(`no way closer than about ${closer[1]} blocks from the goal was found from here${why}`);
+                if (err?.name === 'Timeout') throw new Error(`no way closer to the goal was found from here${why}`);
+                if (err?.name === 'NoPath') throw new Error(movements === onFoot ? `no way on foot leads there from here${why}` : 'no way there, even digging and placing blocks');
+                throw err;
+            } finally {
+                watch?.stop();
+                watch = null;
+            }
+        }
+    } finally {
         clearInterval(doorCheckInterval);
-        return true;
-    } catch (err) {
-        clearInterval(doorCheckInterval);
-        // we need to catch so we can clean up the door check interval, then rethrow the error
-        // A stop ends the walk with the pathfinder's "goal was changed" or "path was stopped".
-        if (bot.interrupt_code) throw new Error('you were told to stop');
-        throw err;
     }
+}
+
+function digOutMovements(bot) {
+    // For a bot shut in: digging and placing allowed, each block costing like a 10-block detour times
+    // how slow the block is to break, so it digs as little as it can.
+    const m = safeMovements(bot);
+    for (const name of ['glass', 'glass_pane']) m.blocksCantBreak.add(mc.getBlockId(name));
+    m.digCost = 10;
+    m.placeCost = 10;
+    return m;
+}
+
+function watchForWayOnFoot(bot, goal, onFoot) {
+    // While digging out, look every 1.5 s for a way on foot from where he is now, and walk again
+    // (no more digging or building) as soon as one opens.
+    let stopped = false, busy = false;
+    const timer = setInterval(async () => {
+        if (stopped || busy || bot.targetDigBlock || !bot.entity.onGround) return;
+        busy = true;
+        try {
+            const r = await searchPath(bot, onFoot, goal, 1500);
+            if (!stopped && r && r.status !== 'noPath' && !bot.interrupt_code) {
+                stopped = true;
+                clearInterval(timer);
+                log(bot, `A way on foot opened at ${bot.entity.position.floored()}; walking on from there without digging or building.`);
+                bot.pathfinder.setMovements(onFoot);
+            }
+        } catch (err) { /* the next check tries again */ }
+        finally { busy = false; }
+    }, 1500);
+    return { stop() { stopped = true; clearInterval(timer); } };
 }
 
 async function searchPath(bot, movements, goal, budgetMs) {
@@ -1585,6 +1630,24 @@ function startDoorInterval(bot) {
     return doorCheckInterval;
 }
 
+function insideGroundNote(bot, x, y, z) {
+    // When the spot asked for is inside solid ground, say so and where the open space above it
+    // starts: walks don't dig, so they stop near it (spots guessed at y=66 were 7 blocks into a hill).
+    try {
+        const p = new Vec3(Math.floor(x), Math.floor(y), Math.floor(z));
+        const b = bot.blockAt(p);
+        if (!b || b.boundingBox !== 'block') return '';
+        for (let dy = 1; dy <= 64; dy++) {
+            const here = bot.blockAt(p.offset(0, dy, 0));
+            if (!here) break;
+            const above = bot.blockAt(p.offset(0, dy + 1, 0));
+            if (here.boundingBox === 'empty' && (!above || above.boundingBox === 'empty'))
+                return ` (${p.x}, ${p.y}, ${p.z}) is inside the ground (${b.name}); the first open space above it is at y=${p.y + dy}${here.name === 'water' ? ', in water' : ''}.`;
+        }
+        return ` (${p.x}, ${p.y}, ${p.z}) is inside the ground (${b.name}).`;
+    } catch (err) { return ''; }
+}
+
 async function goToPositionRaw(bot, x, y, z, min_distance=2) {
     /**
      * Navigate to the given position.
@@ -1610,14 +1673,20 @@ async function goToPositionRaw(bot, x, y, z, min_distance=2) {
     }
     
     const checkDigProgress = () => {
-        if (bot.targetDigBlock) {
-            const targetBlock = bot.targetDigBlock;
-            const itemId = bot.heldItem ? bot.heldItem.type : null;
-            if (!targetBlock.canHarvest(itemId)) {
-                log(bot, `Pathfinding stopped: Cannot break ${targetBlock.name} with current tools.`);
-                bot.pathfinder.stop();
-                bot.stopDigging();
-            }
+        const target = bot.targetDigBlock;
+        if (!target || target.canHarvest(bot.heldItem ? bot.heldItem.type : null)) return;
+        // The thing in hand does not get this block: the tool held just broke, or the walk spares the
+        // only one that would. This looked only at the hand and said "Cannot break stone with current
+        // tools" with an iron pickaxe in the bag.
+        if (bot.inventory.items().some(it => it.maxDurability && !nearlyBroken(it) && target.canHarvest(it.type))) {
+            bot.stopDigging(); // dug again with a tool from the bag
+            return;
+        }
+        const secs = bot.digTime(target) / 1000;
+        if (secs > 15) {
+            log(bot, `Pathfinding stopped: breaking ${target.name} at ${target.position} without a tool that fits would take ${Math.round(secs)} s, and no tool in your inventory fits (tools with their last uses are spared on walks).`);
+            bot.pathfinder.stop();
+            bot.stopDigging();
         }
     };
     
@@ -1636,11 +1705,11 @@ async function goToPositionRaw(bot, x, y, z, min_distance=2) {
             return true;
         }
         else {
-            log(bot, `Unable to reach ${x}, ${y}, ${z}, you are ${Math.round(distance)} blocks away.`);
+            log(bot, `Unable to reach ${x}, ${y}, ${z}, you are ${Math.round(distance)} blocks away.${insideGroundNote(bot, x, y, z)}`);
             return false;
         }
     } catch (err) {
-        log(bot, `Pathfinding stopped: ${err.message}.`);
+        log(bot, `Pathfinding stopped: ${err.message}.${err.message === 'you were told to stop' ? '' : insideGroundNote(bot, x, y, z)}`);
         clearInterval(progressInterval);
         return false;
     }
@@ -1857,9 +1926,8 @@ export async function followPlayer(bot, username, distance=4) {
     if (!player)
         return false;
 
-    const move = safeMovements(bot);
-    move.digCost = 10;
-    bot.pathfinder.setMovements(move);
+    // On foot: where a player walked there is a way on foot (following used to dig after him).
+    bot.pathfinder.setMovements(walkingMovements(bot));
     let doorCheckInterval = startDoorInterval(bot);
 
     bot.pathfinder.setGoal(new pf.goals.GoalFollow(player, distance), true);
@@ -1980,7 +2048,7 @@ export async function moveAwayFromEntity(bot, entity, distance=16) {
      **/
     let goal = new pf.goals.GoalFollow(entity, distance);
     let inverted_goal = new pf.goals.GoalInvert(goal);
-    bot.pathfinder.setMovements(safeMovements(bot));
+    bot.pathfinder.setMovements(walkingMovements(bot)); // run on foot; digging while fleeing is slow
     await bot.pathfinder.goto(inverted_goal);
     return true;
 }
@@ -1999,7 +2067,7 @@ export async function avoidEnemies(bot, distance=16) {
     while (enemy) {
         const follow = new pf.goals.GoalFollow(enemy, distance+1); // move a little further away
         const inverted_goal = new pf.goals.GoalInvert(follow);
-        bot.pathfinder.setMovements(safeMovements(bot));
+        bot.pathfinder.setMovements(walkingMovements(bot));
         bot.pathfinder.setGoal(inverted_goal, true);
         await new Promise(resolve => setTimeout(resolve, 500));
         enemy = world.getNearestEntityWhere(bot, entity => mc.isHostile(entity), distance);
@@ -3065,6 +3133,68 @@ export async function enchantItem(bot, itemName, option) {
         if (top) ledger.record(bot, res.ok ? 'ok' : 'failed', what, table.position, res.ok ? '' : res.message);
         return res.ok;
     });
+}
+
+export function standingSpot(bot, x, y, z, closeness = 2) {
+    /**
+     * Where to stand for coordinates whose height may be a guess: the spot itself when it is open and
+     * near the ground; the open ground above it when it is inside the ground (up to 12 blocks); the
+     * ground under it when it hangs in the air higher than the closeness allows (up to 24 blocks).
+     * @returns {{y: number, note: string}|null} null when that column is not loaded yet.
+     **/
+    const fx = Math.floor(x), fy = Math.floor(y), fz = Math.floor(z);
+    const at = (yy) => bot.blockAt(new Vec3(fx, yy, fz));
+    const feet = at(fy);
+    if (!feet) return null;
+    const solid = (b) => b && b.boundingBox === 'block';
+    const open = (b) => b && b.boundingBox === 'empty' && !['water', 'lava', 'bubble_column'].includes(b.name);
+    const tree = (b) => b && /(_leaves|_log|_wood|_stem|_hyphae|mangrove_roots)$/.test(b.name);
+    const here = `(${fx}, ${fy}, ${fz})`;
+    if (solid(feet) && !tree(feet)) {
+        for (let yy = fy + 1; yy <= fy + 12; yy++) {
+            const f = at(yy);
+            if (!f) break;
+            if (open(f) && (open(at(yy + 1)) || !at(yy + 1)))
+                return { y: yy, note: `${here} is inside the ground (${feet.name}); going to the open ground above it at y=${yy} instead.` };
+        }
+        return { y: fy, note: '' };
+    }
+    if (solid(feet) || open(feet)) { // in a tree, or in the air: the ground under it
+        for (let yy = fy - 1; yy >= fy - 24; yy--) {
+            const b = at(yy);
+            if (!b || b.name === 'lava') break;
+            if ((solid(b) && !tree(b)) || b.name === 'water') {
+                const ground = yy + 1;
+                if (tree(feet)) return { y: ground, note: `${here} is in a tree (${feet.name}); going to the ground under it at y=${ground} instead.` };
+                if (fy - ground > closeness + 1) return { y: ground, note: `${here} is ${fy - ground} blocks up in the air; going to the ground under it at y=${ground} instead.` };
+                break;
+            }
+        }
+    }
+    return { y: fy, note: '' };
+}
+
+export async function goToCoordinates(bot, x, y, z, closeness = 2) {
+    /**
+     * Go to coordinates whose height may be a guess: a height inside the ground or up in the air is
+     * moved to where one can stand in that column, and said so. Far away, where that column is not
+     * loaded yet, it first walks to within 16 blocks of it, then picks the height.
+     * @returns {Promise<boolean>} true if the spot was reached.
+     **/
+    // Hop targets guessed at y=64..68 on hills were inside the ground, so getting within the closeness
+    // meant digging down to them (2026-11-30, 19:12-19:17).
+    if (x == null || y == null || z == null || bot.modes.isOn('cheat')) return await goToPosition(bot, x, y, z, closeness);
+    let spot = standingSpot(bot, x, y, z, closeness);
+    if (!spot) {
+        try {
+            await goToGoal(bot, new pf.goals.GoalNearXZ(x, z, 16));
+        } catch (err) {
+            if (bot.interrupt_code) { log(bot, 'Pathfinding stopped: you were told to stop.'); return false; }
+        }
+        spot = standingSpot(bot, x, y, z, closeness);
+    }
+    if (spot?.note) log(bot, spot.note);
+    return await goToPosition(bot, x, spot ? spot.y : y, z, closeness);
 }
 
 export async function goToPosition(bot, x, y, z, min_distance=2) {
