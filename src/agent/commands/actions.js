@@ -672,4 +672,15 @@ export const actionsList = [
             return agent.learning.forgetLesson(number) ? `Forgot lesson ${number}.` : `There is no lesson ${number}.`;
         }
     },
+    {
+        name: '!reflect',
+        description: 'Think back over your recent play now: learn lessons from failures, drop wrong lessons, spot failing skills. It also happens on its own every so often.',
+        params: {},
+        perform: async function (agent) {
+            const r = await agent.reflection.reflect('asked');
+            if (r.skipped) return `Did not reflect: ${r.skipped}.`;
+            return `Reflected. ${r.summary} New lessons: ${r.added.length}, dropped: ${r.forgot.length}, skills hidden: ${r.hidden.length}.`
+                + (r.practice?.length ? ` Worth practising: ${r.practice.join('; ')}.` : '');
+        }
+    },
 ];

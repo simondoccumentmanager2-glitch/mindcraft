@@ -106,7 +106,7 @@ export class Learning {
 
     // Skills shown to the model: not retired, not failing.
     visibleSkills() {
-        return this.skillNames().map(k => this.skills[k]).filter(s => !s.retired && this.isReliable(s));
+        return this.skillNames().map(k => this.skills[k]).filter(s => !s.retired && !s.hidden && this.isReliable(s));
     }
 
     // ---------- skills ----------
@@ -125,7 +125,8 @@ export class Learning {
         const params = (s.params || []).map(p => `  ${p.name} (${p.type}): ${p.description}`).join('\n');
         const record = (s.uses || s.fails ? ` [worked ${s.uses}x, failed ${s.fails}x` : ' [not used yet')
             + (s.praised ? `, praised ${s.praised}x]` : ']');
-        return `learned.${s.name}(bot, {${(s.params || []).map(p => p.name).join(', ')}})\n${s.description}${record}\n${params}`;
+        const problem = s.problem ? `\nKnown problem (from reflection): ${s.problem}` : '';
+        return `learned.${s.name}(bot, {${(s.params || []).map(p => p.name).join(', ')}})\n${s.description}${record}${problem}\n${params}`;
     }
 
     relevantSkills(text, n) {
@@ -196,6 +197,7 @@ export class Learning {
         const s = this.skills[name];
         if (!s) return;
         if (ok) s.uses = (s.uses || 0) + 1; else s.fails = (s.fails || 0) + 1;
+        if (ok && s.hidden && s.uses > s.fails) delete s.hidden; // hidden by reflection, but working again
         s.last_used = new Date().toISOString();
         this._saveSkills();
     }

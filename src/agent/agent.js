@@ -2,6 +2,7 @@ import { History } from './history.js';
 import { Coder } from './coder.js';
 import { Learning } from './learning.js';
 import { Experience, clip } from './experience.js';
+import { Reflection } from './reflection.js';
 import { VisionInterpreter } from './vision/vision_interpreter.js';
 import { Prompter } from '../models/prompter.js';
 import { initModes } from './modes.js';
@@ -46,6 +47,7 @@ export class Agent {
         this.history = new History(this);
         this.learning = new Learning(this);
         this.experience = new Experience(this);
+        this.reflection = new Reflection(this);
         this.coder = new Coder(this);
         this.npc = new NPCContoller(this);
         this.memory_bank = new MemoryBank();
@@ -138,6 +140,7 @@ export class Agent {
               
                 this._setupEventHandlers(save_data, init_message);
                 this.startEvents();
+                this.reflection.start();
               
                 if (!load_mem) {
                     if (settings.task) {
@@ -294,8 +297,10 @@ export class Agent {
 
         const self_prompt = source === 'system' || source === this.name;
         const from_other_bot = convoManager.isOtherAgent(source);
-        if (!self_prompt)
+        if (!self_prompt) {
             this.experience.record('player', { from: source, text: clip(message, 2000) });
+            this.reflection.noteActivity();
+        }
 
         if (!self_prompt && !from_other_bot) { // from user, check for forced commands
             const user_command_name = containsCommand(message);

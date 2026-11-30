@@ -1,0 +1,232 @@
+import { existsSync, readFileSync, writeFileSync, renameSync, mkdirSync } from 'fs';
+
+// Reflection: every so often, the code model (Sonnet) reads back what Yosi did since last time
+// (the experience log) and learns from it the way a player thinks back on a session:
+//   - new lessons from failures that later worked, or failures that kept repeating
+//   - lessons that turned out wrong (a later attempt followed one and failed for that reason)
+//   - skills that keep failing, with what goes wrong (badly failing ones get hidden)
+//   - what to practise next (kept for the curriculum)
+//   - what players corrected, word for word
+// It only uses what the log shows. It runs at most MAX_PER_DAY times a day, and only when
+// enough new play has happened, so it costs a few Sonnet calls a day.
+
+const CHECK_EVERY_MS = 5 * 60 * 1000;
+const MIN_GAP_MS = 30 * 60 * 1000;        // at most every 30 min of play
+const MIN_NEW_LINES = 25;                  // and only with this much new experience
+const IDLE_MS = 10 * 60 * 1000;            // or when idle 10 min with at least MIN_IDLE_LINES
+const MIN_IDLE_LINES = 10;
+const MAX_PER_DAY = 8;
+const MAX_INPUT_CHARS = 30000;
+const MAX_NEW_LESSONS = 5;
+const MAX_FORGET = 2;
+
+const SYSTEM = `You are the reflection step of a Minecraft bot that learns from its own play.
+You get the bot's experience log since its last reflection (player messages, what it said, the commands it ran with results, and each code attempt with its result), its current lessons (numbered) and its saved skills with use/fail counts.
+
+Work out what the bot should learn. Only use what the log shows; never invent events.
+- new_lessons: general, reusable lessons (each under 180 characters) from failures that later worked, mistakes that repeated, or things a player had to correct. No coordinates, no player names, no story. Skip anything already covered by a current lesson. Prefer few, strong lessons over many weak ones.
+- wrong_lessons: numbers of current lessons the log shows are wrong or harmful (the bot followed it and it caused a failure, or a player said so). Give the evidence.
+- skills: saved skills that failed in the log, with what went wrong. action is "keep" (worked overall), "fix" (useful but has a bug, describe it), or "hide" (keeps failing, should not be offered).
+- practice: up to 3 short goals the bot should practise, based on what it failed at or was slow at.
+- corrections: things players told the bot it got wrong, quoted word for word.
+- summary: 2-3 plain sentences on how the session went.
+
+Reply with ONLY a JSON object:
+{"summary":"...","new_lessons":["..."],"wrong_lessons":[{"num":1,"evidence":"..."}],"skills":[{"name":"...","action":"keep|fix|hide","problem":"..."}],"practice":["..."],"corrections":["..."]}`;
+
+function readLines(file) {
+    if (!existsSync(file)) return [];
+    const out = [];
+    for (const line of readFileSync(file, 'utf8').split('\n')) {
+        if (!line.trim()) continue;
+        try { out.push(JSON.parse(line)); } catch { /* half-written line */ }
+    }
+    return out;
+}
+
+const cut = (t, n) => { t = String(t ?? ''); return t.length > n ? t.slice(0, n) + '…' : t; };
+
+// One experience line as short text for the model.
+export function describe(e) {
+    const time = String(e.t || '').slice(11, 19);
+    switch (e.kind) {
+        case 'player': return `${time} PLAYER ${e.from}: ${cut(e.text, 400)}`;
+        case 'said': return `${time} BOT SAID: ${cut(e.text, 300)}`;
+        case 'command': return `${time} COMMAND ${e.command ? cut(e.command, 200) : e.label} -> ${e.interrupted ? 'interrupted' : e.ok ? 'ok' : 'FAILED'} (${Math.round((e.ms || 0) / 1000)}s)\n  ${cut(e.output, 400).replace(/\n/g, '\n  ')}`;
+        case 'code': return `${time} CODE attempt ${e.attempt} for "${cut(e.task, 150)}" -> ${e.result}${e.error ? ': ' + cut(e.error, 200) : ''}\n  code: ${cut(e.code, e.result === 'goal_passed' ? 300 : 600).replace(/\n/g, '\n  ')}\n  output: ${cut(e.output, 300).replace(/\n/g, '\n  ')}`;
+        case 'reflection': return null;
+        default: return `${time} ${e.kind}: ${cut(JSON.stringify(e), 200)}`;
+    }
+}
+
+export function parseReflection(text) {
+    const s = String(text || '');
+    const a = s.indexOf('{'), b = s.lastIndexOf('}');
+    if (a < 0 || b <= a) return null;
+    try {
+        const r = JSON.parse(s.slice(a, b + 1));
+        return {
+            summary: typeof r.summary === 'string' ? r.summary : '',
+            new_lessons: Array.isArray(r.new_lessons) ? r.new_lessons.filter(x => typeof x === 'string') : [],
+            wrong_lessons: Array.isArray(r.wrong_lessons) ? r.wrong_lessons.filter(x => Number.isInteger(x?.num)) : [],
+            skills: Array.isArray(r.skills) ? r.skills.filter(x => typeof x?.name === 'string') : [],
+            practice: Array.isArray(r.practice) ? r.practice.filter(x => typeof x === 'string').slice(0, 3) : [],
+            corrections: Array.isArray(r.corrections) ? r.corrections.filter(x => typeof x === 'string') : [],
+        };
+    } catch {
+        return null;
+    }
+}
+
+export class Reflection {
+    constructor(agent) {
+        this.agent = agent;
+        this.state_fp = `./bots/${agent.name}/learned/reflection.json`;
+        this.state = this._load();
+        this.running = false;
+        this.last_activity = Date.now();
+    }
+
+    _load() {
+        try {
+            if (existsSync(this.state_fp)) return { last_t: null, runs: [], practice: [], corrections: [], ...JSON.parse(readFileSync(this.state_fp, 'utf8')) };
+        } catch (err) {
+            console.warn('[reflection] could not read state:', err.message);
+        }
+        return { last_t: null, runs: [], practice: [], corrections: [] };
+    }
+
+    _save() {
+        try {
+            mkdirSync(this.state_fp.replace(/\/[^/]+$/, ''), { recursive: true });
+            writeFileSync(this.state_fp + '.tmp', JSON.stringify(this.state, null, 2));
+            renameSync(this.state_fp + '.tmp', this.state_fp);
+        } catch (err) {
+            console.warn('[reflection] could not save state:', err.message);
+        }
+    }
+
+    start() {
+        this.timer = setInterval(() => this.maybeReflect().catch(e => console.warn('[reflection]', e.message)), CHECK_EVERY_MS);
+        this.timer.unref?.();
+    }
+
+    stop() {
+        clearInterval(this.timer);
+    }
+
+    noteActivity() {
+        this.last_activity = Date.now();
+    }
+
+    newLines() {
+        const lines = readLines(this.agent.experience?.file);
+        const since = this.state.last_t;
+        return lines.filter(e => e.kind !== 'reflection' && (!since || e.t > since));
+    }
+
+    runsToday() {
+        const day = new Date().toISOString().slice(0, 10);
+        return this.state.runs.filter(r => String(r.t).startsWith(day)).length;
+    }
+
+    async maybeReflect() {
+        if (this.running || this.runsToday() >= MAX_PER_DAY) return null;
+        const last = this.state.runs.at(-1);
+        if (last && Date.now() - Date.parse(last.t) < MIN_GAP_MS) return null;
+        const lines = this.newLines();
+        const idle = Date.now() - this.last_activity > IDLE_MS && !this.agent.actions?.executing;
+        if (lines.length >= MIN_NEW_LINES || (idle && lines.length >= MIN_IDLE_LINES))
+            return this.reflect('auto');
+        return null;
+    }
+
+    buildPrompt(lines) {
+        const L = this.agent.learning;
+        let log = lines.map(describe).filter(Boolean).join('\n');
+        if (log.length > MAX_INPUT_CHARS) log = '…(older lines left out)\n' + log.slice(log.length - MAX_INPUT_CHARS);
+        const lessons = (L?.lessons || []).map((l, i) => `${i + 1}. ${l.text}`).join('\n') || '(none)';
+        const skills = (L ? L.skillNames() : []).map(n => {
+            const s = L.skills[n];
+            return `${n}: ${cut(s.description, 120)} (uses ${s.uses || 0}, fails ${s.fails || 0}${s.hidden ? ', hidden' : ''})`;
+        }).join('\n') || '(none)';
+        return `CURRENT LESSONS:\n${lessons}\n\nSAVED SKILLS:\n${skills}\n\nEXPERIENCE LOG:\n${log}`;
+    }
+
+    // Runs one reflection now. Returns what it changed, or a reason it didn't run.
+    async reflect(why = 'manual') {
+        if (this.running) return { skipped: 'already reflecting' };
+        const lines = this.newLines();
+        if (lines.length < 3) return { skipped: 'not enough new experience since the last reflection' };
+        this.running = true;
+        const exp = this.agent.experience;
+        const spend0 = exp?.spendNow();
+        const upto = lines.at(-1).t;
+        try {
+            const model = this.agent.prompter.code_model || this.agent.prompter.chat_model;
+            const res = await model.sendRequest([{ role: 'user', content: this.buildPrompt(lines) }], SYSTEM);
+            const r = parseReflection(res);
+            if (!r) {
+                console.warn('[reflection] the model did not return usable JSON');
+                return { skipped: 'no usable answer' };
+            }
+            const changes = this.apply(r);
+            const spend1 = exp?.spendNow();
+            const cost = spend0 != null && spend1 != null ? Math.round((spend1 - spend0) * 1e5) / 1e5 : null;
+            this.state.last_t = upto;
+            this.state.runs.push({ t: new Date().toISOString(), why, lines: lines.length, cost_usd: cost, summary: r.summary, ...changes });
+            this.state.runs = this.state.runs.slice(-200);
+            if (r.practice.length) this.state.practice = r.practice;
+            this.state.corrections = [...this.state.corrections, ...r.corrections.map(text => ({ t: upto, text }))].slice(-100);
+            this._save();
+            exp?.record('reflection', { why, lines: lines.length, cost_usd: cost, summary: r.summary, ...changes, practice: r.practice });
+            console.log(`[reflection] ${lines.length} lines: +${changes.added.length} lessons, -${changes.forgot.length}, ${changes.hidden.length} skills hidden. ${r.summary}`);
+            const note = this.noteFor(r, changes);
+            if (note) this.agent.history?.add('system', note);
+            return { ...changes, summary: r.summary, practice: r.practice };
+        } finally {
+            this.running = false;
+        }
+    }
+
+    apply(r) {
+        const L = this.agent.learning;
+        const added = [], forgot = [], hidden = [], flagged = [];
+        if (!L) return { added, forgot, hidden, flagged };
+        // forget first (numbers refer to the list the model saw), highest number first
+        const nums = [...new Set(r.wrong_lessons.map(w => w.num))].sort((a, b) => b - a).slice(0, MAX_FORGET);
+        for (const n of nums) {
+            const text = L.lessons[n - 1]?.text;
+            if (text && L.forgetLesson(n)) forgot.push({ text, evidence: cut(r.wrong_lessons.find(w => w.num === n)?.evidence, 300) });
+        }
+        for (const text of r.new_lessons.slice(0, MAX_NEW_LESSONS)) {
+            const before = L.lessons.length;
+            if (!L.addLesson(text) && L.lessons.length > before) added.push(L.lessons.at(-1).text);
+        }
+        for (const s of r.skills) {
+            const skill = L.skills[s.name];
+            if (!skill) continue;
+            if (s.action === 'fix' || s.action === 'hide') {
+                skill.problem = cut(s.problem, 300);
+                flagged.push(s.name);
+            }
+            // only hide a skill the counts also say is bad, so one bad session can't bury a good one
+            if (s.action === 'hide' && (skill.fails || 0) >= 2 && (skill.fails || 0) > (skill.uses || 0)) {
+                skill.hidden = true;
+                hidden.push(s.name);
+            }
+        }
+        if (flagged.length) L._saveSkills();
+        return { added, forgot, hidden, flagged };
+    }
+
+    noteFor(r, c) {
+        const parts = [];
+        if (c.added.length) parts.push(`new lessons: ${c.added.join(' | ')}`);
+        if (c.forgot.length) parts.push(`dropped wrong lessons: ${c.forgot.map(f => f.text).join(' | ')}`);
+        if (c.hidden.length) parts.push(`stopped offering skills that keep failing: ${c.hidden.join(', ')}`);
+        if (r.practice.length) parts.push(`worth practising: ${r.practice.join('; ')}`);
+        if (!parts.length) return null;
+        return `You thought back over your recent play. ${r.summary} ${parts.join('. ')}.`;
+    }
+}
