@@ -1735,8 +1735,11 @@ async function goToPositionRaw(bot, x, y, z, min_distance=2) {
 // When a search finds nothing in range, the memory of places may still know one farther away.
 function seenBeforeNote(bot, what) {
     try {
-        const list = sightings.find(bot, what);
-        if (!list.length) return '';
+        const all = sightings.find(bot, what);
+        // Creatures wander off: a creature spot older than 20 minutes is not worth walking to (he
+        // walked to 7 cow spots 2 hours old, all empty).
+        const list = all.filter(o => !o.mob || Date.now() - (o.t || 0) < 20 * 60000);
+        if (!list.length) return all.length ? ` The ${what} you saw before were all seen over 20 minutes ago, and creatures wander off, so !explore("${what}") finds where they are now.` : '';
         return ` You have seen ${what} before: ${sightings.describeOne(list[0])}. (!whereSeen("${what}") lists more.)`;
     } catch (err) { return ''; }
 }

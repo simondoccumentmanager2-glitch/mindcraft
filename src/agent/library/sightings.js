@@ -379,9 +379,11 @@ export function describeFind(bot, what, max = 6) {
         if (picked.length >= max) break;
     }
     const kinds = [...new Set(list.map(o => o.what))];
+    const oldMobs = picked.some(o => o.mob && Date.now() - (o.t || 0) > 20 * 60000);
     return `${what}: seen in ${list.length} chunk${list.length === 1 ? '' : 's'}`
         + (kinds.length > 1 || kinds[0] !== String(what).toLowerCase() ? ` (as ${kinds.slice(0, 8).join(', ')})` : '')
-        + `. Nearest places first:\n` + picked.map(o => '- ' + describeOne(o)).join('\n');
+        + `. Nearest places first:\n` + picked.map(o => '- ' + describeOne(o)).join('\n')
+        + (oldMobs ? '\nCreatures wander off: a creature seen more than 20 minutes ago is often not there any more, and !explore finds where they are now.' : '');
 }
 
 // Chunks never seen, around a spot, for choosing where to explore.
