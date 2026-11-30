@@ -544,30 +544,53 @@ export function renderBox(bot, x1, y1, z1, x2, y2, z2, maxBlocks = 600) {
         + describeShape(bot, xa, ya, za, xb, yb, zb);
 }
 
-// A plain-words reading of a box, so the model doesn't have to decode the grid: per y level, how
-// full it is, the open spots on its four sides (gaps in walls) and the solid spots inside it
-// (pillars, leftovers, roof steps).
+// A plain-words reading of a box, so the model doesn't have to decode the grid: per y level, where
+// the solid blocks are (their own extent, not the scanned box's edge), whether they form a ring of
+// walls (with its gaps), a filled layer, or scattered spots.
 function describeShape(bot, xa, ya, za, xb, yb, zb) {
     if (xb - xa < 2 || zb - za < 2) return '';
     const solid = (x, y, z) => { const b = bot.blockAt(new Vec3(x, y, z)); return b && !SEE_THROUGH.has(b.name) && b.name !== 'water' && b.name !== 'lava'; };
-    const ranges = (pts) => { // compress a list of [x,z] into short text
-        if (pts.length > 12) return `${pts.length} spots, e.g. ` + pts.slice(0, 6).map(([x, z]) => `(${x},${z})`).join(' ');
-        return pts.map(([x, z]) => `(${x},${z})`).join(' ');
-    };
-    const out = ['\nReading by level (x,z spots):'];
+    const list = (pts) => (pts.length > 12 ? `${pts.length} spots, e.g. ` + pts.slice(0, 6).map(([x, z]) => `(${x},${z})`).join(' ')
+        : pts.map(([x, z]) => `(${x},${z})`).join(' '));
+    const span = (a, b, axis) => a === b ? `${axis}${a}` : `${axis}${a}..${b}`;
+    const out = ['\nReading by level (x,z spots; extents are of the solid blocks, not of the scanned box):'];
     for (let y = yb; y >= ya; y--) {
-        const sideOpen = [], inside = [];
-        let sideN = 0, sideSolid = 0, inN = 0;
-        for (let x = xa; x <= xb; x++) for (let z = za; z <= zb; z++) {
-            const onSide = x === xa || x === xb || z === za || z === zb;
-            const s = solid(x, y, z);
-            if (onSide) { sideN++; if (s) sideSolid++; else sideOpen.push([x, z]); }
-            else { inN++; if (s) inside.push([x, z]); }
+        const pts = [];
+        for (let x = xa; x <= xb; x++) for (let z = za; z <= zb; z++) if (solid(x, y, z)) pts.push([x, z]);
+        if (pts.length === 0) { out.push(`y${y}: empty`); continue; }
+        const [x0, x1] = [Math.min(...pts.map(p => p[0])), Math.max(...pts.map(p => p[0]))];
+        const [z0, z1] = [Math.min(...pts.map(p => p[1])), Math.max(...pts.map(p => p[1]))];
+        const area = (x1 - x0 + 1) * (z1 - z0 + 1);
+        const where = `${span(x0, x1, 'x')} ${span(z0, z1, 'z')}`;
+        if (pts.length === area) { out.push(`y${y}: filled layer ${where} (${area} of ${area})`); continue; }
+        const has = new Set(pts.map(([x, z]) => x + ',' + z));
+        const rowsAlong = (axis) => { // all spots on up to 3 full straight rows?
+            const key = axis === 'x' ? (p) => p[1] : (p) => p[0];
+            const len = axis === 'x' ? x1 - x0 + 1 : z1 - z0 + 1;
+            const groups = {};
+            for (const p of pts) groups[key(p)] = (groups[key(p)] || 0) + 1;
+            const ks = Object.keys(groups).map(Number).sort((a, b) => a - b);
+            return len >= 3 && ks.length <= 3 && ks.every(k => groups[k] === len) ? ks : null;
+        };
+        const rx = rowsAlong('x'), rz = rx ? null : rowsAlong('z');
+        if (rx) { out.push(`y${y}: ${rx.length === 1 ? 'one row' : rx.length + ' rows'} along x (${span(x0, x1, 'x')}) at ${rx.map(k => 'z' + k).join(', ')}`); continue; }
+        if (rz) { out.push(`y${y}: ${rz.length === 1 ? 'one row' : rz.length + ' rows'} along z (${span(z0, z1, 'z')}) at ${rz.map(k => 'x' + k).join(', ')}`); continue; }
+        const ringOpen = [], inside = [];
+        let ringN = 0;
+        for (let x = x0; x <= x1; x++) for (let z = z0; z <= z1; z++) {
+            const onRing = x === x0 || x === x1 || z === z0 || z === z1;
+            if (onRing) { ringN++; if (!has.has(x + ',' + z)) ringOpen.push([x, z]); }
+            else if (has.has(x + ',' + z)) inside.push([x, z]);
         }
-        let line = `y${y}: sides ${sideSolid}/${sideN} solid`;
-        if (sideOpen.length && sideSolid > 0) line += `, open: ${ranges(sideOpen)}`;
-        line += inside.length === 0 ? ', inside empty' : inside.length === inN ? ', inside fully solid' : `, inside solid at: ${ranges(inside)}`;
-        out.push(line);
+        const ringSolid = ringN - ringOpen.length;
+        if (x1 - x0 >= 2 && z1 - z0 >= 2 && ringSolid >= ringN * 0.6) {
+            let line = `y${y}: walls around ${where}, ${ringSolid}/${ringN} solid`;
+            if (ringOpen.length) line += `, gaps: ${list(ringOpen)}`;
+            line += inside.length === 0 ? ', inside empty' : `, inside solid at: ${list(inside)}`;
+            out.push(line);
+        } else {
+            out.push(`y${y}: ${pts.length} solid spots within ${where}: ${list(pts)}`);
+        }
     }
     return out.join('\n');
 }
