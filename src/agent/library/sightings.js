@@ -45,7 +45,52 @@ export function init(bot, name) {
     bot.on('blockUpdate', (o, nw) => noteChange(bot, o, nw));
     s.timer = setInterval(() => work(bot), 100);
     s.timer.unref?.();
+    s.creatureTimer = setInterval(() => { try { refreshCreatures(bot); } catch (err) { /* next time */ } }, 2000);
+    s.creatureTimer.unref?.();
     return s;
+}
+
+// Creatures move and die, so their remembered spots go stale (he was sent to cow spots 20-40 minutes
+// old where no cow was left). Every 2 s: where each creature in view is now, and spots near him where
+// that kind is no longer to be seen are forgotten.
+const CHECK_NEAR = 24; // a remembered spot this close to him is well inside the range creatures show up in
+export function refreshCreatures(bot) {
+    const s = store(bot);
+    const me = bot.entity?.position;
+    if (!s || !me) return;
+    const now = Date.now();
+    const living = Object.values(bot.entities || {}).filter(e => e !== bot.entity && e.position && e.name && LIVING.has(e.type));
+    for (const e of living) {
+        const key = `${Math.floor(e.position.x / 16)},${Math.floor(e.position.z / 16)}`;
+        let rec = s.chunks.get(key);
+        if (!rec) { rec = { t: 0, k: {} }; s.chunks.set(key, rec); }
+        rec.m ??= {};
+        const m = rec.m[e.name];
+        rec.m[e.name] = [Math.floor(e.position.x), Math.floor(e.position.y), Math.floor(e.position.z), m?.[3] || 1, now];
+    }
+    if (living.length) s.dirty = true;
+    const cx0 = Math.floor(me.x / 16), cz0 = Math.floor(me.z / 16);
+    for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) {
+        const rec = s.chunks.get(`${cx0 + dx},${cz0 + dz}`);
+        if (!rec?.m) continue;
+        for (const [name, v] of Object.entries(rec.m)) {
+            if (now - (v[4] || 0) < 3000 || Math.hypot(v[0] + 0.5 - me.x, v[2] + 0.5 - me.z) > CHECK_NEAR) continue;
+            if (living.some(e => e.name === name && Math.hypot(e.position.x - v[0], e.position.z - v[2]) < 16)) continue;
+            delete rec.m[name];
+            s.dirty = true;
+        }
+        if (!Object.keys(rec.m).length) delete rec.m;
+    }
+}
+
+// How far away creatures show up: the server only sends creatures within its tracking range (48
+// blocks for animals on Paper), and they show up as they come into it, so that is where most first
+// appear. A search for a creature can't see farther than this.
+export function creatureRange(bot) {
+    const d = store(bot)?.edge;
+    if (!d || d.length < 10) return 48;
+    const sorted = [...d].sort((a, b) => a - b);
+    return Math.max(24, Math.min(160, Math.round(sorted[Math.floor(sorted.length / 2)])));
 }
 
 function enqueue(bot, cx, cz, force = false) {
@@ -245,6 +290,11 @@ export function scanColumn(bot, cx, cz) {
 function noteEntity(bot, e) {
     const s = store(bot);
     if (!s || !e?.position || !e.name || !LIVING.has(e.type)) return;
+    const me = bot.entity?.position;
+    if (me) { // how far away it showed up; past 24 blocks that is about the edge of the range
+        const d = Math.hypot(e.position.x - me.x, e.position.z - me.z);
+        if (d > 24) { s.edge ??= []; s.edge.push(d); if (s.edge.length > 60) s.edge.shift(); }
+    }
     const key = `${Math.floor(e.position.x / 16)},${Math.floor(e.position.z / 16)}`;
     let rec = s.chunks.get(key);
     if (!rec) { rec = { t: 0, k: {} }; s.chunks.set(key, rec); } // scanned when its chunk is

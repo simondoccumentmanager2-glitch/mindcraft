@@ -699,6 +699,14 @@ async function collectBlockRaw(bot, blockType, num=1, exclude=null) {
     // Blocks to ignore safety for, usually next to lava/water
     const unsafeBlocks = ['obsidian'];
     const skipped_protected = new Map(); // key -> position of each protected block passed over
+    const skipped_mine = new Map(); // key -> position of each block he put down himself, passed over
+    let mineReported = false;
+    const reportMine = () => {
+        if (mineReported || !skipped_mine.size) return;
+        mineReported = true;
+        const list = [...skipped_mine.values()].slice(0, 6).map(p => `(${p.x}, ${p.y}, ${p.z})`).join(', ');
+        log(bot, `Left ${skipped_mine.size} ${blockType} that you put down yourself (${list}${skipped_mine.size > 6 ? ', ...' : ''}): collecting doesn't take blocks you placed. To take one of those, use !clearBlocks with its coordinates.`);
+    };
 
     for (let i=0; i<num; i++) {
         let blocks = world.getNearestBlocksWhere(bot, block => {
@@ -709,6 +717,13 @@ async function collectBlockRaw(bot, blockType, num=1, exclude=null) {
             if (block.position && protectedAreaAt(block.position)) {
                 skipped_protected.set(`${block.position.x},${block.position.y},${block.position.z}`, block.position);
                 return false;
+            }
+            // Nor a block he put down himself: the nearest one is often part of what he built (it took a
+            // bookshelf from around his enchanting table instead of the misplaced one). !clearBlocks
+            // with coordinates takes a chosen one.
+            if (block.position) {
+                const key = `${block.position.x},${block.position.y},${block.position.z}`;
+                if (bot.placed_by_me?.get(key) === block.name) { skipped_mine.set(key, block.position); return false; }
             }
             if (exclude) {
                 for (let position of exclude) {
@@ -727,6 +742,7 @@ async function collectBlockRaw(bot, blockType, num=1, exclude=null) {
 
         if (blocks.length === 0) {
             if (skipped_protected.size > 0) reportProtectedSkips(bot, blockType, skipped_protected, null);
+            reportMine();
             if (collected === 0)
                 log(bot, `No ${blockType} nearby to collect.`);
             else
@@ -735,6 +751,7 @@ async function collectBlockRaw(bot, blockType, num=1, exclude=null) {
         }
         const block = blocks[0];
         if (skipped_protected.size > 0 && i === 0) reportProtectedSkips(bot, blockType, skipped_protected, block.position);
+        if (i === 0) reportMine();
         await bot.tool.equipForBlock(block);
         if (isLiquid) {
             const bucket = bot.inventory.findInventoryItem('bucket');
@@ -1785,7 +1802,8 @@ export async function explore(bot, lookFor = 'anything', distance = 200) {
     }
     await sightings.catchUp(bot, 5000);
     if (wants) {
-        const known = sightings.find(bot, target).filter(o => o.dist <= Math.max(distance, 64));
+        // Creatures wander off: only a sighting from the last 10 minutes counts as already seen.
+        const known = sightings.find(bot, target).filter(o => o.dist <= Math.max(distance, 64) && (!o.mob || Date.now() - (o.t || 0) < 10 * 60000));
         if (known.length) {
             log(bot, `Not exploring: you have already seen ${target} within ${Math.max(distance, 64)} blocks. Nearest: ${sightings.describeOne(known[0])}. (!whereSeen("${target}") lists more.)`);
             return true;
@@ -1867,7 +1885,11 @@ export async function goToNearestEntity(bot, entityType, min_distance=2, range=6
      **/
     let entity = world.getNearestEntityWhere(bot, entity => entity.name === entityType, range);
     if (!entity) {
-        log(bot, `Could not find any ${entityType} in ${range} blocks.` + seenBeforeNote(bot, entityType));
+        // The server sends creatures only within its tracking range, so "none in 100 blocks" overstated it.
+        const seen = sightings.creatureRange(bot);
+        log(bot, range > seen
+            ? `Could not find any ${entityType} within about ${seen} blocks, as far as creatures can be seen from here (the server doesn't show them farther away, so there may be some beyond that).` + seenBeforeNote(bot, entityType)
+            : `Could not find any ${entityType} in ${range} blocks.` + seenBeforeNote(bot, entityType));
         return false;
     }
     let distance = bot.entity.position.distanceTo(entity.position);

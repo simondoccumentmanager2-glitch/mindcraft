@@ -11,6 +11,8 @@ const FARM = new Set(['farmland', 'wheat', 'carrots', 'potatoes', 'beetroots', '
 const PLACED = /^(enchanting_table|crafting_table|furnace|blast_furnace|smoker|chest|trapped_chest|barrel|anvil|chipped_anvil|damaged_anvil|brewing_stand|lectern|bookshelf|chiseled_bookshelf|jukebox|note_block|loom|cartography_table|fletching_table|smithing_table|grindstone|stonecutter|composter|beacon|ender_chest|respawn_anchor|lodestone|bell|campfire|soul_campfire|cauldron|.*_bed|.*_shulker_box|shulker_box|.*_banner|.*_sign|.*_hanging_sign|flower_pot|potted_.*|armor_stand|decorated_pot|crafter)$/;
 const FORBIDDEN = 100;    // the pathfinder never breaks or places where the cost is 100 or more
 const KEEP_OFF_FARM = 10; // walking on farmland still possible when there is no other way
+const UNDER_WATER = 4;    // per block of a path with water over it, so a path through deep water is the last choice
+const WATERY = new Set(['water', 'bubble_column', 'seagrass', 'tall_seagrass', 'kelp', 'kelp_plant']);
 
 // A tool with its last uses (10%, at least 3) left: a walk never digs with it.
 export function nearlyBroken(item) {
@@ -80,6 +82,13 @@ export function safeMovements(bot) {
             if (now - (p.t || 0) < 5 * 60000 && Math.abs(p.x - (b.position.x + 0.5)) < 1.5
                 && Math.abs(p.z - (b.position.z + 0.5)) < 1.5 && Math.abs(p.y - b.position.y) < 2) return 20;
         return 0;
+    });
+    // Under water he runs out of air: paths keep his head above water where they can (an explore
+    // leg took him along the bottom of a lake until he was down to 5 of 20 air).
+    m.exclusionAreasStep.push((b) => {
+        if (!b?.position || !WATERY.has(b.name)) return 0;
+        const above = bot.blockAt(b.position.offset(0, 1, 0));
+        return above && WATERY.has(above.name) ? UNDER_WATER : 0;
     });
     m.exclusionAreasStep.push((b) => {
         if (!b || !b.position) return 0;

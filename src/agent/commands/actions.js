@@ -378,6 +378,14 @@ export const actionsList = [
             const ok = await skills.discard(bot, item_name, num);
             if (!ok) return;
             const tossed = had - count();
+            // Step off where they land before the 2 s pickup delay ends: standing there picks them
+            // straight back up (they came back while he stood on the drop spot).
+            {
+                const me = bot.entity.position;
+                const land = open.run >= 2 ? me.offset(open.dx * 2, 0, open.dz * 2) : me.clone();
+                await skills.walkToGoal(bot, new pf.goals.GoalInvert(new pf.goals.GoalNear(land.x, land.y, land.z, 3)), 3000);
+                if (bot.interrupt_code) return;
+            }
             await new Promise(r => setTimeout(r, 2500)); // dropped items can be picked up after 2 s
             // Where the items landed. Item collecting leaves them alone from now on.
             const droppedName = (e) => { try { return e.getDroppedItem?.()?.name; } catch (err) { return undefined; } };
