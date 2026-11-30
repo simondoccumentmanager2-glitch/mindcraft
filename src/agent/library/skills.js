@@ -233,7 +233,7 @@ async function craftRecipeRaw(bot, itemName, num=1) {
                 recipes = bot.recipesFor(mc.getItemId(itemName), null, 1, craftingTable);
             }
             else {
-                log(bot, `Crafting ${itemName} requires a crafting table.`)
+                log(bot, `Crafting ${itemName} requires a crafting table, and there is none within ${craftingTableRange} blocks and none in your inventory. Craft one, then run !craftRecipe again: it puts your table down for the job and picks it back up after.`)
                 return false;
             }
         }
@@ -383,7 +383,7 @@ async function smeltItemRaw(bot, itemName, num=1) {
         }
     }
     if (!furnaceBlock){
-        log(bot, `There is no furnace nearby and you have no furnace.`)
+        log(bot, `There is no furnace within ${furnaceRange} blocks and you have no furnace. Craft one, then run !smeltItem again: it puts your furnace down for the job and picks it back up after if you have a pickaxe.`)
         return false;
     }
     let furnace;
