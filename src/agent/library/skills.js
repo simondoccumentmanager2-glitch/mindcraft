@@ -37,6 +37,156 @@ async function equipHighestAttack(bot) {
         await bot.equip(weapon, 'hand');
 }
 
+// ---- The crafting table and furnace that craftRecipe and smeltItem put down for a job ----
+// They used to be taken back with collectBlock(name), which goes for the nearest such block it may
+// break within 64 blocks and leaves blocks in protected areas alone. On 30 Nov 2026 Yosi put a
+// table down inside the protected cottage, crafted, logged "Collected 1 crafting_table", and the
+// table he had put down was still there. Now the exact block put down is taken back, and checked.
+
+// A block on farmland turns it back to dirt, and a chest with a block on top can't be opened.
+const NO_TEMP_BLOCK_ON = new Set(['farmland', 'chest', 'trapped_chest', 'ender_chest']);
+const BLOCKS_PLACING = new Set(['player', 'mob', 'animal', 'living', 'ambient', 'hostile', 'passive']);
+const PICKUP_MS = 6000;
+
+function entityInBlock(bot, spot) {
+    // a player or mob standing in that block: the server refuses to place a block there
+    for (const e of Object.values(bot.entities)) {
+        if (!e || !e.position || !BLOCKS_PLACING.has(e.type)) continue;
+        const w = (e.width ?? 0.6) / 2, h = e.height ?? 1.8, p = e.position;
+        if (p.x + w > spot.x && p.x - w < spot.x + 1 && p.y + h > spot.y && p.y < spot.y + 1
+                && p.z + w > spot.z && p.z - w < spot.z + 1)
+            return true;
+    }
+    return false;
+}
+
+function inView(bot, target) {
+    // nothing solid between Yosi's eyes and target (so not through a wall)
+    const eye = bot.entity.position.offset(0, bot.entity.eyeHeight ?? 1.62, 0);
+    const d = target.minus(eye);
+    const len = d.norm();
+    return len === 0 || !bot.world.raycast(eye, d.scaled(1 / len), len);
+}
+
+function spotForTempBlock(bot, distance) {
+    // The nearest free spot on solid ground. Preferred: one outside the protected areas that Yosi
+    // can use from where he stands, so that he doesn't walk to put it down, craft or take it back
+    // (placeBlock steps away from a spot closer than 1.1, and the others walk beyond 4).
+    // Otherwise the nearest free spot, as before.
+    const feet = bot.entity.position;
+    const spots = bot.findBlocks({ matching: b => b && b.name === 'air', maxDistance: distance, count: 1000 });
+    let nearest = null;
+    for (const spot of spots) {
+        const below = bot.blockAt(spot.offset(0, -1, 0));
+        if (!below || below.boundingBox !== 'block' || !below.diggable || below.drops.length === 0
+                || NO_TEMP_BLOCK_ON.has(below.name) || entityInBlock(bot, spot))
+            continue;
+        if (!nearest) nearest = spot;
+        const d = spot.distanceTo(feet);
+        if (protectedAreaAt(spot) || d > 4 || d < 1.1 || spot.distanceTo(feet.offset(0, 1, 0)) < 1.1
+                || !inView(bot, spot.offset(0.5, 0.05, 0.5)))
+            continue;
+        return spot;
+    }
+    return nearest;
+}
+
+async function putDownTempBlock(bot, name, distance, job) {
+    // Puts a crafting table or furnace from the inventory down for a job. Returns where, or null.
+    const pos = spotForTempBlock(bot, distance);
+    if (!pos) {
+        log(bot, `${job} needs a ${name}, and there is no free spot within ${distance} blocks to put mine down.`);
+        return null;
+    }
+    if (!await placeBlock(bot, name, pos.x, pos.y, pos.z)) {
+        log(bot, `${job} needs a ${name}, and I couldn't put mine down at (${pos.x}, ${pos.y}, ${pos.z}).`);
+        return null;
+    }
+    return pos;
+}
+
+async function pickUpDropsAt(bot, pos, known, name, before) {
+    // Walks onto the items that dropped from the block at pos (items not in `known`) until none are
+    // left. Says whether the inventory now has more `name` than `before`.
+    const center = pos.offset(0.5, 0.5, 0.5);
+    const gotIt = () => (world.getInventoryCounts(bot)[name] || 0) > before;
+    const drops = () => Object.values(bot.entities).filter(e =>
+        e.name === 'item' && !known.has(e.id) && e.position.distanceTo(center) <= 3);
+    const walkOnly = safeMovements(bot);
+    walkOnly.canDig = false; // nothing broken or built on the way
+    walkOnly.allow1by1towers = false;
+    walkOnly.scafoldingBlocks = [];
+    bot.pathfinder.setMovements(walkOnly);
+    const start = Date.now();
+    let target = null, goalAt = null;
+    try {
+        while (Date.now() - start < PICKUP_MS && !bot.interrupt_code) {
+            const left = drops();
+            if (left.length === 0 && (gotIt() || Date.now() - start > 1500)) break;
+            if (left.length > 0) {
+                if (!left.includes(target)) {
+                    const me = bot.entity.position;
+                    target = left.sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me))[0];
+                }
+                // Stand in the item's own block. Not GoalFollow: mineflayer adds up the server's moves,
+                // so an item lying on a block can be a hair below its top, and flooring that gives
+                // the block underneath (collectBlock dug it up to get there).
+                const p = target.position;
+                const cell = `${Math.floor(p.x)},${Math.floor(p.y + 0.5)},${Math.floor(p.z)}`;
+                if (cell !== goalAt) {
+                    goalAt = cell;
+                    bot.pathfinder.setGoal(new pf.goals.GoalBlock(Math.floor(p.x), Math.floor(p.y + 0.5), Math.floor(p.z)));
+                }
+            }
+            await new Promise(resolve => setTimeout(resolve, 100));
+        }
+    } finally {
+        if (goalAt) bot.pathfinder.setGoal(null);
+    }
+    return gotIt();
+}
+
+async function takeBackTempBlock(bot, pos, name) {
+    // Breaks the block put down at pos and picks it up. Returns true if it is back in the inventory.
+    const where = `(${pos.x}, ${pos.y}, ${pos.z})`;
+    const stillThere = (why) => {
+        log(bot, `${why} The ${name} I put down is still at ${where}.`);
+        ledger.record(bot, 'failed', `take back the ${name} I put down`, pos, why);
+        return false;
+    };
+    if (bot.interrupt_code) return stillThere('Stopped before taking it back.');
+    const block = bot.blockAt(pos);
+    if (!block || block.name !== name) {
+        log(bot, `The ${name} I put down at ${where} is already gone (${block ? block.name : 'not loaded'} there now).`);
+        return false;
+    }
+    // With no room for it, breaking it would leave it on the ground, where items vanish after 5 minutes.
+    if (bot.game.gameMode !== 'creative' && !bot.modes.isOn('cheat') && bot.inventory.emptySlotCount() === 0
+            && !bot.inventory.items().some(it => it.name === name && it.count < it.stackSize))
+        return stillThere('My inventory is full, so I left it standing.');
+    const before = world.getInventoryCounts(bot)[name] || 0;
+    const known = new Set(Object.values(bot.entities).filter(e => e.name === 'item').map(e => e.id));
+    try {
+        await breakBlockAt(bot, pos.x, pos.y, pos.z);
+    } catch (err) { // a path or dig that was cut off: what counts is whether the block is gone
+        console.log(`taking back the ${name} at ${where}: ${err.message}`);
+    }
+    if (bot.blockAt(pos)?.name === name)
+        return stillThere(bot.interrupt_code ? 'Stopped before taking it back.' : `Couldn't break it.`);
+    if (bot.modes.isOn('cheat') || bot.game.gameMode === 'creative') {
+        log(bot, `Removed the ${name} I put down at ${where}.`); // nothing drops, and none was used up
+        return true;
+    }
+    if (await pickUpDropsAt(bot, pos, known, name, before)) {
+        log(bot, `Took back the ${name} I put down at ${where}.`);
+        return true;
+    }
+    const why = bot.interrupt_code ? 'stopped before picking it up' : `couldn't pick it up within ${PICKUP_MS / 1000} seconds`;
+    log(bot, `Broke the ${name} I put down at ${where}, but ${why}; it is on the ground there.`);
+    ledger.record(bot, 'failed', `pick up the ${name} I put down`, pos, why);
+    return false;
+}
+
 async function craftRecipeRaw(bot, itemName, num=1) {
     /**
      * Attempt to craft the given item name from a recipe. May craft many items.
@@ -47,7 +197,7 @@ async function craftRecipeRaw(bot, itemName, num=1) {
      * await skills.craftRecipe(bot, "stick");
      **/
 
-    let placedTable = false;
+    let placedTable = null; // where I put down my own table, to take that one back afterwards
 
     if (mc.getItemCraftingRecipes(itemName).length == 0) {
         log(bot, `${itemName} is either not an item, or it does not have a crafting recipe!`);
@@ -75,13 +225,10 @@ async function craftRecipeRaw(bot, itemName, num=1) {
             // Try to place crafting table
             let hasTable = world.getInventoryCounts(bot)['crafting_table'] > 0;
             if (hasTable) {
-                let pos = world.getNearestFreeSpace(bot, 1, 6);
-                await placeBlock(bot, 'crafting_table', pos.x, pos.y, pos.z);
-                craftingTable = world.getNearestBlock(bot, 'crafting_table', craftingTableRange);
-                if (craftingTable) {
-                    recipes = bot.recipesFor(mc.getItemId(itemName), null, 1, craftingTable);
-                    placedTable = true;
-                }
+                placedTable = await putDownTempBlock(bot, 'crafting_table', 6, `Crafting ${itemName}`);
+                if (!placedTable) return false;
+                craftingTable = bot.blockAt(placedTable);
+                recipes = bot.recipesFor(mc.getItemId(itemName), null, 1, craftingTable);
             }
             else {
                 log(bot, `Crafting ${itemName} requires a crafting table.`)
@@ -93,15 +240,19 @@ async function craftRecipeRaw(bot, itemName, num=1) {
         }
     }
     if (!recipes || recipes.length === 0) {
+        if (placedTable) await takeBackTempBlock(bot, placedTable, 'crafting_table');
+        // last, so the reason is the last line, which the result check quotes
         log(bot, `You do not have the resources to craft a ${itemName}. It requires: ${Object.entries(mc.getItemCraftingRecipes(itemName)[0][0]).map(([key, value]) => `${key}: ${value}`).join(', ')}.`);
-        if (placedTable) {
-            await collectBlock(bot, 'crafting_table', 1);
-        }
         return false;
     }
     
     if (craftingTable && bot.entity.position.distanceTo(craftingTable.position) > 4) {
-        await goToNearestBlock(bot, 'crafting_table', 4, craftingTableRange);
+        try {
+            await goToNearestBlock(bot, 'crafting_table', 4, craftingTableRange);
+        } catch (err) {
+            if (placedTable) await takeBackTempBlock(bot, placedTable, 'crafting_table');
+            throw err;
+        }
     }
 
     let recipe = recipes[0];
@@ -132,6 +283,9 @@ async function craftRecipeRaw(bot, itemName, num=1) {
         }
         await resyncInventory(bot, `after crafting ${itemName}`);
     }
+    // Take my table back before the result line, so the result stays the last line (the result
+    // check quotes the last line as the reason when a craft fails).
+    if (placedTable) await takeBackTempBlock(bot, placedTable, 'crafting_table');
     const have = world.getInventoryCounts(bot)[itemName] || 0;
     if (crafted === times && times < num)
         log(bot, `Not enough ${craftLimit.limitingResource} to craft ${num}, crafted ${times}. You now have ${have} ${itemName}.`);
@@ -145,9 +299,6 @@ async function craftRecipeRaw(bot, itemName, num=1) {
         log(bot, `Crafting ${itemName} failed because ${reason}. You have ${have} ${itemName}.`);
     if (crafted > 0 && have <= before)
         console.log(`crafting ${itemName}: ${crafted} crafts reported but the count went ${before}->${have}`);
-    if (placedTable) {
-        await collectBlock(bot, 'crafting_table', 1);
-    }
 
     //Equip any armor the bot may have crafted.
     //There is probablly a more efficient method than checking the entire inventory but this is all mineflayer-armor-manager provides. :P
@@ -199,7 +350,7 @@ async function smeltItemRaw(bot, itemName, num=1) {
         return false;
     }
 
-    let placedFurnace = false;
+    let placedFurnace = null; // where I put down my own furnace, to take that one back afterwards
     let furnaceBlock = undefined;
     const furnaceRange = 16;
     furnaceBlock = world.getNearestBlock(bot, 'furnace', furnaceRange);
@@ -207,24 +358,29 @@ async function smeltItemRaw(bot, itemName, num=1) {
         // Try to place furnace
         let hasFurnace = world.getInventoryCounts(bot)['furnace'] > 0;
         if (hasFurnace) {
-            let pos = world.getNearestFreeSpace(bot, 1, furnaceRange);
-            await placeBlock(bot, 'furnace', pos.x, pos.y, pos.z);
-            furnaceBlock = world.getNearestBlock(bot, 'furnace', furnaceRange);
-            placedFurnace = true;
+            placedFurnace = await putDownTempBlock(bot, 'furnace', furnaceRange, `Smelting ${itemName}`);
+            if (!placedFurnace) return false;
+            furnaceBlock = bot.blockAt(placedFurnace);
         }
     }
     if (!furnaceBlock){
         log(bot, `There is no furnace nearby and you have no furnace.`)
         return false;
     }
-    if (bot.entity.position.distanceTo(furnaceBlock.position) > 4) {
-        await goToNearestBlock(bot, 'furnace', 4, furnaceRange);
-    }
-    bot.modes.pause('unstuck');
-    await bot.lookAt(furnaceBlock.position);
+    let furnace;
+    try {
+        if (bot.entity.position.distanceTo(furnaceBlock.position) > 4) {
+            await goToNearestBlock(bot, 'furnace', 4, furnaceRange);
+        }
+        bot.modes.pause('unstuck');
+        await bot.lookAt(furnaceBlock.position);
 
-    console.log('smelting...');
-    const furnace = await bot.openFurnace(furnaceBlock);
+        console.log('smelting...');
+        furnace = await bot.openFurnace(furnaceBlock);
+    } catch (err) {
+        if (placedFurnace) await takeBackTempBlock(bot, placedFurnace, 'furnace');
+        throw err;
+    }
     // Close the furnace window on every way out: while it stays open, mineflayer sends all
     // inventory clicks (crafting, equipping, eating) into the furnace's slots.
     const closeFurnace = () => { if (bot.currentWindow === furnace) bot.closeWindow(furnace); };
@@ -236,19 +392,17 @@ async function smeltItemRaw(bot, itemName, num=1) {
     if (input_item && input_item.type !== mc.getItemId(itemName) && input_item.count > 0) {
         // TODO: check if furnace is currently burning fuel. furnace.fuel is always null, I think there is a bug.
         // This only checks if the furnace has an input item, but it may not be smelting it and should be cleared.
-        log(bot, `The furnace is currently smelting ${mc.getItemName(input_item.type)}.`);
         closeFurnace();
-        if (placedFurnace)
-            await collectBlock(bot, 'furnace', 1);
+        if (placedFurnace) await takeBackTempBlock(bot, placedFurnace, 'furnace');
+        log(bot, `The furnace is currently smelting ${mc.getItemName(input_item.type)}.`);
         return false;
     }
     // check if the bot has enough items to smelt
     let inv_counts = world.getInventoryCounts(bot);
     if (!inv_counts[itemName] || inv_counts[itemName] < num) {
-        log(bot, `You do not have enough ${itemName} to smelt.`);
         closeFurnace();
-        if (placedFurnace)
-            await collectBlock(bot, 'furnace', 1);
+        if (placedFurnace) await takeBackTempBlock(bot, placedFurnace, 'furnace');
+        log(bot, `You do not have enough ${itemName} to smelt.`);
         return false;
     }
 
@@ -256,10 +410,9 @@ async function smeltItemRaw(bot, itemName, num=1) {
     if (!furnace.fuelItem()) {
         let fuel = mc.getSmeltingFuel(bot);
         if (!fuel) {
-            log(bot, `You have no fuel to smelt ${itemName}, you need coal, charcoal, or wood.`);
             closeFurnace();
-            if (placedFurnace)
-                await collectBlock(bot, 'furnace', 1);
+            if (placedFurnace) await takeBackTempBlock(bot, placedFurnace, 'furnace');
+            log(bot, `You have no fuel to smelt ${itemName}, you need coal, charcoal, or wood.`);
             return false;
         }
         log(bot, `Using ${fuel.name} as fuel.`);
@@ -267,10 +420,9 @@ async function smeltItemRaw(bot, itemName, num=1) {
         const put_fuel = Math.ceil(num / mc.getFuelSmeltOutput(fuel.name));
 
         if (fuel.count < put_fuel) {
-            log(bot, `You don't have enough ${fuel.name} to smelt ${num} ${itemName}; you need ${put_fuel}.`);
             closeFurnace();
-            if (placedFurnace)
-                await collectBlock(bot, 'furnace', 1);
+            if (placedFurnace) await takeBackTempBlock(bot, placedFurnace, 'furnace');
+            log(bot, `You don't have enough ${fuel.name} to smelt ${num} ${itemName}; you need ${put_fuel}.`);
             return false;
         }
         await furnace.putFuel(fuel.type, null, put_fuel);
@@ -307,13 +459,15 @@ async function smeltItemRaw(bot, itemName, num=1) {
     }
 
     await bot.closeWindow(furnace);
+    } catch (err) {
+        closeFurnace();
+        if (placedFurnace) await takeBackTempBlock(bot, placedFurnace, 'furnace');
+        throw err;
     } finally {
         closeFurnace();
     }
 
-    if (placedFurnace) {
-        await collectBlock(bot, 'furnace', 1);
-    }
+    if (placedFurnace) await takeBackTempBlock(bot, placedFurnace, 'furnace');
     if (total === 0) {
         log(bot, `Failed to smelt ${itemName}.`);
         return false;
