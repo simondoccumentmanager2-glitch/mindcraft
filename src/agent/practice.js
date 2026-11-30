@@ -26,6 +26,12 @@ export class Practice {
         this.state = this._load();
         this.current = null;
         this.last_player_at = Date.now(); // a restart counts as activity: no practice for 10 minutes
+        // When he was last seen doing something (a command running, a goal, a drill that just
+        // ended). Idle minutes count from this, his own last chat line and a player's last line.
+        // Live on 30 Nov the drills ran at 17:12, 17:13 and 17:16, each a minute after the last,
+        // because only a player's line restarted the clock; the third started 20 s after he
+        // asked Simon "What are we up to today?".
+        this.last_busy_at = 0;
     }
 
     _load() {
@@ -83,22 +89,32 @@ export class Practice {
     // Why practice can't start right now, or null if it can.
     blocker(now = Date.now()) {
         const a = this.agent;
+        const idle = this.cfg.idle_minutes * 60 * 1000;
         if (!this.cfg.enabled) return 'turned off';
         if (this.current) return 'already practising';
-        if (now - this.last_player_at < this.cfg.idle_minutes * 60 * 1000) return 'a player talked recently';
+        if (now - this.last_player_at < idle) return 'a player talked recently';
         if (!a.self_prompter?.isStopped()) return 'has a goal';
         if (a.actions?.executing) return 'busy';
         if (convoManager.inConversation?.()) return 'in a conversation';
+        const said = Math.max(0, ...(a.recent_said || []).map(x => x.time || 0));
+        if (now - Math.max(this.last_busy_at, said) < idle) return `not idle for ${this.cfg.idle_minutes} minutes yet`;
         if (this.runsToday().length >= this.cfg.per_day) return 'enough practice today';
         if (this.spentToday() >= this.cfg.usd_per_day) return 'practice budget for today used';
         if (a.prompter?.chat_model?._overMonthlyBudget?.()) return 'monthly budget used';
-        if (!this.pickGoal()) return 'nothing to practise yet';
+        if (!this.goals().length) return 'nothing to practise yet';
+        if (!this.pickGoal()) return 'everything on the list was practised today';
         return null;
     }
 
-    // The look-back's practice list, least recently practised first.
+    goals() {
+        return (this.agent.reflection?.state?.practice || []).filter(g => typeof g === 'string' && g.trim());
+    }
+
+    // The look-back's practice list, least recently practised first, leaving out what was already
+    // practised today (live on 30 Nov the third drill repeated the first word for word).
     pickGoal() {
-        const goals = (this.agent.reflection?.state?.practice || []).filter(g => typeof g === 'string' && g.trim());
+        const done = new Set(this.runsToday().map(r => r.goal));
+        const goals = this.goals().filter(g => !done.has(g));
         if (!goals.length) return null;
         const last = (g) => {
             const r = [...this.state.runs].reverse().find(x => x.goal === g);
@@ -156,6 +172,8 @@ export class Practice {
             await this.checkRunning();
             return;
         }
+        const a = this.agent;
+        if (a.actions?.executing || !a.self_prompter?.isStopped()) this.last_busy_at = Date.now();
         if (this.blocker()) return;
         const goal = this.pickGoal();
         const spot = this.findSpot();
@@ -191,6 +209,7 @@ export class Practice {
         const c = this.current;
         if (!c) return;
         this.current = null;
+        this.last_busy_at = Date.now(); // the next drill waits for 10 idle minutes again
         const cost = Math.round(this._costSoFar(c) * 1e5) / 1e5;
         const minutes = Math.round((Date.now() - c.started) / 6000) / 10;
         this.state.runs.push({ t: new Date(c.started).toISOString(), goal: c.goal, minutes, why, cost_usd: cost });

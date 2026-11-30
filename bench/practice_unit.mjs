@@ -125,5 +125,40 @@ t.setSpend(6.5);
 quiet(); await P.tick(); loud();
 check(!P.current && t.sp.state === 'stopped' && P.state.runs.at(-1).why.includes('budget'), 'it stops when today\'s $1 is used');
 
+// 4. Idle means idle. Live on 30 Nov the drills ran at 17:12, 17:13 and 17:16, each a minute after
+// the last, and the third began 20 s after he asked Simon "What are we up to today?".
+t = makeAgent();
+P = new Practice(t.agent);
+P.last_player_at = 0;
+quiet(); await P.tick(); loud();
+t.sp.state = 'stopped'; // he said what he learned and used !endGoal
+quiet(); await P.tick(); loud();
+check(!P.current && P.blocker() === 'not idle for 10 minutes yet', `after a drill ends, the next one waits 10 idle minutes (${P.blocker()})`);
+quiet(); await P.tick(); loud();
+check(!P.current && P.state.runs.length === 1, 'so a check a minute later starts nothing');
+P.last_busy_at = Date.now() - 11 * 60 * 1000;
+t.agent.recent_said = [{ text: 'Morning, Backcraft_! What are we up to today?', time: Date.now() - 20 * 1000 }];
+check(P.blocker() === 'not idle for 10 minutes yet', 'his own chat line 20 s ago counts as activity');
+t.agent.recent_said = [{ text: 'old line', time: Date.now() - 12 * 60 * 1000 }];
+check(P.blocker() === null, `10 minutes after his last line and his last drill it may start again (${P.blocker()})`);
+t.agent.actions.executing = true;
+quiet(); await P.tick(); loud();
+t.agent.actions.executing = false;
+check(!P.current && P.blocker() === 'not idle for 10 minutes yet', 'a check that finds a command running restarts the clock');
+P.last_busy_at = Date.now() - 11 * 60 * 1000;
+t.sp.state = 'active'; t.sp.prompt = 'a goal from Simon';
+quiet(); await P.tick(); loud();
+t.sp.state = 'stopped';
+check(P.blocker() === 'not idle for 10 minutes yet', 'and so does one that finds him working on a goal');
+
+// 5. A drill already practised today is not picked again (the third drill on 30 Nov repeated the first).
+t = makeAgent();
+P = new Practice(t.agent);
+P.last_player_at = 0;
+P.state.runs = [{ t: `${day}T01:00:00.000Z`, goal: 'Placing blocks on the north side of a wall', cost_usd: 0.2 }];
+check(P.pickGoal() === 'Planting seeds on farmland', `the other goal is picked (${P.pickGoal()})`);
+P.state.runs.push({ t: `${day}T02:00:00.000Z`, goal: 'Planting seeds on farmland', cost_usd: 0.2 });
+check(P.pickGoal() === null && P.blocker() === 'everything on the list was practised today', `with both done today, nothing starts (${P.blocker()})`);
+
 console.log(bad ? `\n${bad} problem(s)` : '\nAll practice checks passed');
 process.exit(bad ? 1 : 0);

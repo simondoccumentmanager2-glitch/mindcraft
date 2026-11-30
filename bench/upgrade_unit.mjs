@@ -189,10 +189,12 @@ try {
     const names = (t) => [...new Set(t.match(/\$[A-Z_]+/g) || [])].sort().join(' ');
     results.push([parts.length === 3 && names(parts[0]) === '$COMMAND_DOCS $NAME',
         `profile: only unchanging parts before the first cache split (found: ${names(parts[0])})`]);
-    results.push([names(parts[1] || '') === '$MEMORY $SELF_PROMPT $SKILLS_AND_AREAS $STEADY_EXAMPLES $STEADY_LESSONS',
-        `profile: goal, memory, skills, and the examples and lessons picked when those change, between the splits (found: ${names(parts[1] || '')})`]);
-    results.push([names(parts[2] || '') === '$INVENTORY $STATS $TURN_NOTES',
-        `profile: only his stats, surroundings, inventory and notes about the moment change every turn (found: ${names(parts[2] || '')})`]);
+    results.push([names(parts[1] || '') === '$MEMORY $SKILLS_AND_AREAS $STEADY_EXAMPLES $STEADY_LESSONS',
+        `profile: memory, skills, and the examples and lessons picked when those change, between the splits (found: ${names(parts[1] || '')})`]);
+    // The goal changes with every drill and every goal Simon gives: after the conversation, setting
+    // or ending one doesn't make the next request write the whole conversation to the cache again.
+    results.push([names(parts[2] || '') === '$INVENTORY $SELF_PROMPT $STATS $TURN_NOTES',
+        `profile: only his goal, stats, surroundings, inventory and notes about the moment come after the conversation (found: ${names(parts[2] || '')})`]);
     for (const k of ['model', 'code_model']) {
         const b = profile[k].params.budget;
         results.push([b.monthly_usd === 85 && b.by_month['2026-11'] === 35 && b.play_days_per_month === 8,
@@ -390,8 +392,8 @@ try {
     const [cp0, cp1, cp2] = codeSent[0].split(CACHE_SPLIT);
     results.push([codeSent[0].split(CACHE_SPLIT).length === 3 && cp0.startsWith(defaults.coding.split('\n$SELF_PROMPT')[0].trim())
         && cp0.includes('$ALL_CODE_DOCS') && !/\$[A-Z]/.test(cp0.replace('$NAME', '').replace('$ALL_CODE_DOCS', '')) && !companion.coding.includes('$CODE_DOCS')
-        && cp1.includes('$SELF_PROMPT') && cp1.includes('$MEMORY') && ['$CODE_LEARNED', '$EXAMPLES', '$STATS', '$INVENTORY'].every(k => cp2.includes(k) && !cp0.includes(k) && !cp1.includes(k)),
-        'code prompt: the default instructions word for word and all the skill docs, then goal and memory, and after the conversation his learned skills, examples, stats and inventory']);
+        && cp1.includes('$MEMORY') && ['$SELF_PROMPT', '$CODE_LEARNED', '$EXAMPLES', '$STATS', '$INVENTORY'].every(k => cp2.includes(k) && !cp0.includes(k) && !cp1.includes(k)),
+        'code prompt: the default instructions word for word and all the skill docs, then memory, and after the conversation his goal, learned skills, examples, stats and inventory']);
     results.push([!codeSent[1].includes(CACHE_SPLIT) && !codeSent[1].includes('$CACHE_SPLIT'), 'a code model without cache splits gets the code prompt without them']);
 
     // 15. All the skill docs, in the code prompt's cached start. With Claude there are no embeddings,
