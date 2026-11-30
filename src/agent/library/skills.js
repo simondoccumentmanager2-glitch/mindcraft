@@ -228,6 +228,8 @@ async function smeltItemRaw(bot, itemName, num=1) {
     // Close the furnace window on every way out: while it stays open, mineflayer sends all
     // inventory clicks (crafting, equipping, eating) into the furnace's slots.
     const closeFurnace = () => { if (bot.currentWindow === furnace) bot.closeWindow(furnace); };
+    let total = 0; // declared outside the try: the report after it reads them
+    let smelted_item = null;
     try {
     // check if the furnace is already smelting something
     let input_item = furnace.inputItem();
@@ -278,8 +280,6 @@ async function smeltItemRaw(bot, itemName, num=1) {
     // put the items in the furnace
     await furnace.putInput(mc.getItemId(itemName), null, num);
     // wait for the items to smelt
-    let total = 0;
-    let smelted_item = null;
     await new Promise(resolve => setTimeout(resolve, 200));
     let last_collected = Date.now();
     while (total < num) {
@@ -1505,7 +1505,7 @@ export async function moveAway(bot, distance) {
      * @example
      * await skills.moveAway(bot, 8);
      **/
-    const pos = bot.entity.position;
+    const pos = bot.entity.position.clone();
     let goal = new pf.goals.GoalNear(pos.x, pos.y, pos.z, distance);
     let inverted_goal = new pf.goals.GoalInvert(goal);
     bot.pathfinder.setMovements(safeMovements(bot));
@@ -2419,13 +2419,28 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
      **/
     return ledger.tracked(bot, async (top, reasonOf) => {
         let ret;
+        const before = world.getInventoryCounts(bot);
         try {
             ret = await collectBlockRaw(bot, blockType, num, exclude);
         } catch (err) {
             if (top) ledger.record(bot, 'failed', `collect ${num} ${blockType}`, null, err.message);
             throw err;
         }
-        if (top) ledger.record(bot, ret ? 'ok' : 'failed', `collect ${num} ${blockType}`, null, ret ? '' : reasonOf());
+        // "Collected" means dug; say what really reached the inventory (a full bag leaves drops on the ground).
+        let why = '';
+        if (ret) {
+            const after = world.getInventoryCounts(bot);
+            const gained = Object.entries(after).filter(([n, c]) => c > (before[n] || 0)).map(([n, c]) => `${c - (before[n] || 0)} ${n}`);
+            const free = typeof bot.inventory?.emptySlotCount === 'function' ? bot.inventory.emptySlotCount() : null;
+            if (gained.length) log(bot, `Into your inventory: ${gained.join(', ')}.`);
+            else if (free === 0) {
+                why = 'dug, but nothing reached your inventory: it is full (0 free slots), so the drops are still on the ground';
+                log(bot, `Nothing reached your inventory: it is full (0 free slots), so the drops are still on the ground.`);
+                ret = false;
+            }
+            else log(bot, 'Nothing new reached your inventory.');
+        }
+        if (top) ledger.record(bot, ret ? 'ok' : 'failed', `collect ${num} ${blockType}`, null, ret ? '' : (why || reasonOf()));
         return ret;
     });
 }

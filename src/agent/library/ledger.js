@@ -226,6 +226,8 @@ export function summary(bot) {
         }
     }
     out += changes;
+    if (actions > 0 && typeof bot.inventory?.emptySlotCount === 'function' && bot.inventory.emptySlotCount() === 0)
+        out += '\nYour inventory is full (0 free slots): new items cannot be picked up.';
     const checks = list.filter(e => e.check);
     for (const e of checks)
         out += `\nGOAL CHECK ${e.status === 'pass' ? 'PASS' : 'FAIL'}: ${e.what}${e.reason ? ' (' + e.reason + ')' : ''}`;

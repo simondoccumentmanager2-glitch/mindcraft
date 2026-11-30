@@ -1,4 +1,5 @@
 import * as skills from '../library/skills.js';
+import * as world from '../library/world.js';
 import Vec3 from 'vec3';
 import settings from '../settings.js';
 import convoManager from '../conversation.js';
@@ -311,10 +312,28 @@ export const actionsList = [
             'num': { type: 'int', description: 'The number of items to discard.', domain: [1, Number.MAX_SAFE_INTEGER] }
         },
         perform: runAsAction(async (agent, item_name, num) => {
-            const start_loc = agent.bot.entity.position;
-            await skills.moveAway(agent.bot, 5);
-            await skills.discard(agent.bot, item_name, num);
-            await skills.goToPosition(agent.bot, start_loc.x, start_loc.y, start_loc.z, 0);
+            const bot = agent.bot;
+            const start_loc = bot.entity.position.clone();
+            // Step away first so the items aren't picked straight back up; in a tight spot drop in place.
+            let moved = false;
+            for (const d of [5, 3]) {
+                try { await skills.moveAway(bot, d); } catch (err) { /* no path from here */ }
+                if (bot.interrupt_code) return;
+                if (bot.entity.position.distanceTo(start_loc) >= d - 0.5) { moved = true; break; }
+            }
+            if (!moved) skills.log(bot, `No room to move away from (${start_loc.floored().x}, ${start_loc.floored().y}, ${start_loc.floored().z}); dropping where you stand.`);
+            const count = () => world.getInventoryCounts(bot)[item_name] || 0;
+            const had = count();
+            const ok = await skills.discard(bot, item_name, num);
+            if (!ok) return;
+            if (!moved) {
+                const left = count();
+                await new Promise(r => setTimeout(r, 2500)); // dropped items can be picked up after 2 s
+                const back = count() - left;
+                if (back > 0) skills.log(bot, `${back} of the ${had - left} ${item_name} came back into your inventory: you are standing on them.`);
+                return;
+            }
+            try { await skills.goToPosition(bot, start_loc.x, start_loc.y, start_loc.z, 0); } catch (err) { /* stay here */ }
         })
     },
     {
