@@ -272,8 +272,10 @@ export class Claude {
                     // Mindcraft reads an empty answer as "say nothing"; never put a filler line in chat.
                     res = '';
                 } else {
-                    console.warn('No text content found in the response.');
-                    res = 'No response from Claude.';
+                    // No text block at all. Seen live at 13:33:55 right after "Agent stopped.": the old
+                    // filler "No response from Claude." went to chat as if Yosi had said it.
+                    console.warn(`[claude] The reply had no text (stop_reason ${stop_reason}); saying nothing.`);
+                    res = '';
                 }
                 break;
             }

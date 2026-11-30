@@ -145,6 +145,12 @@ try {
     r = await c.sendRequest(turns, 'sys');
     results.push([r === 'out of money' && calls.length === 1, `spend limit: budget reply, no retry (got "${r}")`]);
 
+    // 8b. A reply with no text block says nothing. Live at 13:33:55 the filler "No response from Claude." went to chat.
+    c = new Claude('claude-haiku-5-5', null, { budget: { monthly_usd: 80 } });
+    calls = fakeApi(c, { 'claude-haiku-5-5': () => ({ content: [], stop_reason: 'end_turn', usage: {}, model: 'claude-haiku-5-5' }) });
+    r = await c.sendRequest(turns, 'sys');
+    results.push([r === '' && calls.length === 1, `a reply with no text says nothing, no filler line (got "${r}")`]);
+
     // 9. Prompt caching: the unchanging start of the chat prompt goes as its own cached block.
     c = new Claude('claude-haiku-5-5', null, { budget: { monthly_usd: 80 } });
     calls = fakeApi(c);
