@@ -57,7 +57,7 @@ async function realign(t) {
     t.broken = false;
 }
 
-async function serverCaughtUp(bot, timeout_ms = ANSWER_TIMEOUT_MS) {
+export async function serverCaughtUp(bot, timeout_ms = ANSWER_TIMEOUT_MS) {
     // true once the server has handled everything this bot sent before the call
     const t = tracker(bot);
     if (t.broken) await realign(t);
@@ -73,6 +73,11 @@ async function serverCaughtUp(bot, timeout_ms = ANSWER_TIMEOUT_MS) {
         w.finish = (ok) => { clearTimeout(timer); resolve(ok); };
         t.waiting.push(w);
     });
+}
+
+export function fullWindowCount(bot, windowId) {
+    // how many times the server has sent this window whole (window_items) since the bot started
+    return tracker(bot).fullWindows.get(windowId) || 0;
 }
 
 async function confirmedClick(bot, window, slot, button, mode) {
@@ -92,7 +97,7 @@ async function confirmedClick(bot, window, slot, button, mode) {
     if ((t.fullWindows.get(window.id) || 0) === before) throw new CraftStop('the server ignored a click in the crafting window');
 }
 
-async function confirmedSync(bot, window) {
+export async function confirmedSync(bot, window) {
     // ask for the whole window again: a drag that ends without starting does nothing, but state id -1
     // makes the server resend everything
     const t = tracker(bot);

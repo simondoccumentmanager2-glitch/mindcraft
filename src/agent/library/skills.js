@@ -1,5 +1,6 @@
 import { protectedAreaAt } from './protected_areas.js';
 import { craftConfirmed, canConfirmClicks, resyncInventory } from './crafting.js';
+import * as enchanting from './enchanting.js';
 import * as mc from "../../utils/mcdata.js";
 import * as world from "./world.js";
 import * as ledger from "./ledger.js";
@@ -2944,6 +2945,94 @@ export async function smeltItem(bot, itemName, num=1) {
         }
         if (top) ledger.record(bot, ret ? 'ok' : 'failed', `smelt ${itemName}`, null, ret ? '' : reasonOf());
         return ret;
+    });
+}
+
+const ENCHANTING_TABLE_RANGE = 32;
+
+async function goToEnchantingTable(bot) {
+    // the nearest enchanting table within 32 blocks, walked to until it is within reach
+    const near = (b) => b && bot.entity.position.distanceTo(b.position.offset(0.5, 0.5, 0.5)) <= 4;
+    let table = world.getNearestBlock(bot, 'enchanting_table', ENCHANTING_TABLE_RANGE);
+    if (!table) {
+        log(bot, `There is no enchanting table within ${ENCHANTING_TABLE_RANGE} blocks.` + seenBeforeNote(bot, 'enchanting_table'));
+        return null;
+    }
+    if (!near(table)) {
+        await goToNearestBlock(bot, 'enchanting_table', 3, ENCHANTING_TABLE_RANGE);
+        table = world.getNearestBlock(bot, 'enchanting_table', ENCHANTING_TABLE_RANGE);
+        if (!near(table)) {
+            log(bot, `Couldn't get within reach of the enchanting table${table ? ` at ${table.position}` : ''}.`);
+            return null;
+        }
+    }
+    return table;
+}
+
+export async function enchantOptions(bot, itemName) {
+    /**
+     * Read what the nearest enchanting table offers for an item, without enchanting it. For each of
+     * the 3 options: one enchantment it gives (the item can get more), the XP level it asks for, and
+     * the lapis lazuli and levels it takes (1, 2 or 3). Walks to the table if it is within 32 blocks.
+     * @param {MinecraftBot} bot, reference to the minecraft bot.
+     * @param {string} itemName, the item to enchant, e.g. "diamond_sword" or "book".
+     * @returns {Promise<Array|null>} the 3 options as [{option, cost, hint: {name, lvl}, available}], or null if they couldn't be read.
+     * @example
+     * let offers = await skills.enchantOptions(bot, "diamond_pickaxe");
+     **/
+    return await ledger.tracked(bot, async (top, reasonOf) => {
+        const what = `read the enchanting offers for ${itemName}`;
+        const table = await goToEnchantingTable(bot);
+        if (!table) { if (top) ledger.record(bot, 'failed', what, null, reasonOf()); return null; }
+        const res = await enchanting.readTableOffers(bot, table, itemName);
+        if (res.error) {
+            log(bot, res.error);
+            if (top) ledger.record(bot, 'failed', what, table.position, res.error);
+            return null;
+        }
+        const has = res.enchants ? ` (it already has ${res.enchants})` : '';
+        const level = bot.experience?.level ?? 0;
+        const lapis = world.getInventoryCounts(bot)['lapis_lazuli'] || 0;
+        const you = `You have level ${level} and ${lapis} lapis_lazuli.`;
+        if (!res.offers.some(o => o.available)) {
+            log(bot, `The enchanting table at ${table.position} offers nothing for this ${itemName}${has}. ${you}`);
+        } else {
+            const lines = res.offers.map(o => !o.available ? `- option ${o.option}: nothing`
+                : `- option ${o.option}: ${o.hint.name} ${o.hint.lvl}, asks for level ${o.cost}, takes ${o.option} lapis_lazuli and ${o.option} level${o.option === 1 ? '' : 's'}`);
+            log(bot, `The enchanting table at ${table.position} offers for ${itemName}${has}:\n${lines.join('\n')}\n`
+                + `Each option shows one enchantment the item will get; it can get more. ${you} `
+                + `To take one: !enchant("${itemName}", 1, 2 or 3).`);
+        }
+        if (top) ledger.record(bot, 'ok', what, table.position);
+        return res.offers;
+    });
+}
+
+export async function enchantItem(bot, itemName, option) {
+    /**
+     * Enchant an item at the nearest enchanting table with option 1, 2 or 3 (see enchantOptions). It
+     * needs at least the XP level the option asks for, and takes 1, 2 or 3 levels and as many lapis
+     * lazuli. Says what the item really got. Walks to the table if it is within 32 blocks.
+     * @param {MinecraftBot} bot, reference to the minecraft bot.
+     * @param {string} itemName, the item to enchant, e.g. "diamond_sword" or "book".
+     * @param {number} option, the option to take: 1, 2 or 3.
+     * @returns {Promise<boolean>} true if the server enchanted the item.
+     * @example
+     * await skills.enchantItem(bot, "diamond_sword", 3);
+     **/
+    return await ledger.tracked(bot, async (top, reasonOf) => {
+        const what = `enchant ${itemName}`;
+        if (![1, 2, 3].includes(option)) {
+            log(bot, `The option must be 1, 2 or 3, not ${option}.`);
+            if (top) ledger.record(bot, 'failed', what, null, reasonOf());
+            return false;
+        }
+        const table = await goToEnchantingTable(bot);
+        if (!table) { if (top) ledger.record(bot, 'failed', what, null, reasonOf()); return false; }
+        const res = await enchanting.enchantAtTable(bot, table, itemName, option);
+        log(bot, res.message);
+        if (top) ledger.record(bot, res.ok ? 'ok' : 'failed', what, table.position, res.ok ? '' : res.message);
+        return res.ok;
     });
 }
 

@@ -442,6 +442,27 @@ export const actionsList = [
         })
     },
     {
+        name: '!enchantOptions',
+        description: 'See what the nearest enchanting table offers for an item, without enchanting it: for each of the 3 options, one enchantment it gives (the item can get more), the XP level it asks for, and the lapis and levels it takes.',
+        params: {
+            'item_name': { type: 'ItemName', description: 'The item to enchant, e.g. diamond_sword or book.' }
+        },
+        perform: runAsAction(async (agent, item_name) => {
+            await skills.enchantOptions(agent.bot, item_name);
+        })
+    },
+    {
+        name: '!enchant',
+        description: 'Enchant an item at the nearest enchanting table with option 1, 2 or 3 (see !enchantOptions). Needs lapis_lazuli and the XP level the option asks for. Says what the item really got.',
+        params: {
+            'item_name': { type: 'ItemName', description: 'The item to enchant, e.g. diamond_sword or book.' },
+            'option': { type: 'int', description: 'The option to take: 1, 2 or 3.', domain: [1, 3, '[]'] }
+        },
+        perform: runAsAction(async (agent, item_name, option) => {
+            await skills.enchantItem(agent.bot, item_name, option);
+        })
+    },
+    {
         name: '!clearFurnace',
         description: 'Take all items out of the nearest furnace.',
         params: { },
