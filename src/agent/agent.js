@@ -25,6 +25,7 @@ import { speak } from './speak.js';
 import { log, validateNameFormat, handleDisconnection } from './connection_handler.js';
 import { setupServerAuth } from './server_auth.js';
 import { cleanChat, safeChatLines, isNoReply } from './chat_safety.js';
+import { noteNewCommands } from './new_commands.js';
 
 // Commands whose output only confirms they ran. After one, the AI tends to answer the player's
 // message again ("Sure, I'll stop. !stop" -> "Agent stopped." -> a second answer), so when it
@@ -82,6 +83,8 @@ export class Agent {
         this.task = new Task(this, settings.task, taskStart);
         this.blocked_actions = settings.blocked_actions.concat(this.task.blocked_actions || []);
         blacklistCommands(this.blocked_actions);
+        // Commands added in an update are named to him once, and for 2 days in his prompt.
+        await noteNewCommands(this).catch(err => console.warn('[commands]', err.message));
 
         console.log(this.name, 'logging into minecraft...');
         this.bot = initBot(this.name);

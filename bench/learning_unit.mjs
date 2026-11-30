@@ -287,6 +287,16 @@ try {
         const te = Date.parse('2026-11-30T15:19:34Z');
         ea.bot = { oxygenLevel: 12, health: 20, entity: {} };
         check(EL.checkCommandLessons('!goToSurface', 'Swimming up now! !goToSurface()', te) === null, 'losing air: the command runs without a lesson check');
+        // Air counts only with his head under water (18:32-18:33: four checks skipped as "losing air"
+        // a minute after he left the river). The reading can stay low after he surfaces.
+        const at = { offset: (dx, dy, dz) => ({ x: dx, y: 64 + dy, z: dz }) };
+        ea.bot = { oxygenLevel: 12, health: 20, entity: { position: at }, blockAt: () => ({ name: 'water' }) };
+        check(EL.checkCommandLessons('!goToSurface', 'Swimming up now! !goToSurface()', te) === null, 'losing air with his head in water: no lesson check');
+        ea.bot = { oxygenLevel: 12, health: 20, entity: { position: at }, blockAt: () => ({ name: 'air' }) };
+        const dry = EL.checkCommandLessons('!goToSurface', '!goToSurface()', te);
+        check(dry?.includes('check the way up'), `a low air reading with his head in the air is no emergency: the lesson comes up (${JSON.stringify(dry)})`);
+        EL._last_command_hold = 0;
+        EL.lessons.forEach(l => { delete l.reminded_at; });
         ea.bot = { oxygenLevel: 20, health: 9, entity: {} };
         check(EL.checkCommandLessons('!goToSurface', '!goToSurface()', te) === null, 'badly hurt: no lesson check');
         ea.bot = { oxygenLevel: 20, health: 20, entity: {} };
@@ -316,6 +326,47 @@ try {
         'the look-back sees each lesson\'s moments, how often it came up, and the reminders in the log');
     L.addLesson('In code, wait for each placement to be confirmed before the next one.', ['newAction']);
     check(L.codingPromptText('build a cobblestone tower 5 high').includes('wait for each placement'), 'a lesson about writing code is in every code prompt, even with no words in common');
+
+    // Commands an update adds are named to him: once in the conversation, and for 2 days in the
+    // steady part of the prompt. At 18:14 on 30 Nov, 18 minutes after !getOut came, he was stuck in
+    // a shaft and wrote a climbing script instead.
+    {
+        const NC = await import('../src/agent/new_commands.js');
+        const { writeFileSync: wf, mkdirSync: md } = await import('fs');
+        const { agent: na } = makeAgent();
+        const notes = [];
+        na.history = { add: (role, text) => notes.push([role, text]) };
+        na.blocked_actions = ['!stfu'];
+        const NL = new Learning(na);
+        na.learning = NL;
+        const dir = `./bots/${na.name}/learned`;
+        md(dir, { recursive: true });
+        const baseline = `./bots/${na.name}/baseline.json`;
+        wf(baseline, JSON.stringify({ commands: ['stats', 'goToSurface', 'stfu'] }));
+        const cmds = [
+            { name: '!stats', description: 'Get your bot\'s location, health, hunger, and time of day.' },
+            { name: '!goToSurface', description: 'Moves the bot to the highest block above it (usually the surface).' },
+            { name: '!getOut', description: 'Get out of water, a hole, a shaft or a cave onto dry open ground nearby. Swims to the nearest dry ground.' },
+            { name: '!enchant', description: 'Enchant an item at the nearest enchanting table with option 1, 2 or 3 (see !enchantOptions). Needs lapis_lazuli.' },
+            { name: '!stfu', description: 'Blocked here.' },
+        ];
+        const t0 = '2026-11-30T17:56:30.000Z';
+        let r = await NC.noteNewCommands(na, { dir, baseline, commands: cmds, now: t0 });
+        check(r.added.join() === 'getOut,enchant' && NL.command_record.getOut === t0 && NL.command_record.stats === '' && !('stfu' in NL.command_record),
+            `first start with a record: the commands missing from the baseline are new, blocked ones are left out (${JSON.stringify(r)})`);
+        check(notes.length === 1 && notes[0][0] === 'system' && notes[0][1].startsWith('New commands since you last played: !getOut (Get out of water, a hole, a shaft or a cave onto dry open ground nearby.); !enchant (Enchant an item')
+            && !notes[0][1].includes('Swims to'), `they are named once in the conversation, with the first sentence of their docs (${JSON.stringify(notes[0]?.[1])})`);
+        const known = NL.knownPromptText(Date.parse('2026-11-30T19:00:00Z'));
+        check(known.includes('Commands added in the last 2 days (docs in your command list): !enchant, !getOut.'), `the steady part of the prompt lists them (${JSON.stringify(known)})`);
+        r = await NC.noteNewCommands(na, { dir, baseline, commands: cmds, now: '2026-11-30T19:10:00.000Z' });
+        check(r.added.length === 0 && notes.length === 1 && NL.command_record.getOut === t0, 'the next start: nothing new, no second note, and the first-seen time is kept');
+        r = await NC.noteNewCommands(na, { dir, baseline, commands: cmds.filter(c => c.name !== '!enchant'), now: '2026-12-01T10:00:00.000Z' });
+        check(r.removed.join() === 'enchant' && r.recent.join() === 'getOut', `a command that is gone is dropped (${JSON.stringify(r)})`);
+        check(NC.recentCommands({ a: '2026-11-30T17:00:00Z', b: '', c: '2026-11-27T10:00:00Z' }, Date.parse('2026-12-01T12:00:00Z')).join() === 'a',
+            'after 2 days a command is no longer new, and one from before the record never was');
+        NL.command_record = { getOut: '2026-11-20T10:00:00Z', stats: '' };
+        check(!NL.knownPromptText(Date.parse('2026-11-30T19:00:00Z')).includes('Commands added'), 'an old record shows nothing');
+    }
 } finally {
     console.log = quiet;
 }

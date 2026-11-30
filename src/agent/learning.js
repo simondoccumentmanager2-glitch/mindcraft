@@ -7,6 +7,7 @@ import { makeCompartment, lockdown } from './library/lockdown.js';
 import { wordOverlapScore } from '../utils/text.js';
 import { starterSkills } from './library/starter_skills.js';
 import { setProtectedAreas } from './library/protected_areas.js';
+import { recentCommands } from './new_commands.js';
 
 // Yosi's long-term learning: skills he saved from code that worked, and lessons he proved by
 // retrying. Both live in ./bots/<name>/learned/, which is on the Railway volume, so they
@@ -186,12 +187,21 @@ export function isTwinLesson(a, b) {
     return shared / (x.length + y.length - shared) >= 0.5 || (shorter >= 6 && shared / shorter >= 0.75);
 }
 
+function headInWater(bot) {
+    const p = bot.entity?.position;
+    if (!p || typeof bot.blockAt !== 'function') return true; // can't tell: keep the old answer
+    try { return world.isWet(bot.blockAt(p.offset(0, 1.62, 0))); } catch { return true; }
+}
+
 // Why this is no moment to hold a message for a lesson check, or '' if it is one. A hold costs a
 // round trip (3-5 s): live on 30 Nov at 15:19:34 a goToSurface was held while he sank in a lake and
 // the player shouted "QUICK YOU'RE GONNA DIE".
 export function urgentMoment(bot, lastPlayer, now = Date.now()) {
     if (bot) {
-        if (typeof bot.oxygenLevel === 'number' && bot.oxygenLevel < 20) return 'losing air';
+        // Air counts only with his head under water: the server may not send the refill, and at
+        // 18:32-18:33 on 30 Nov four lesson checks were skipped as "losing air" a minute after he
+        // had left the river, standing by the enchanting table.
+        if (typeof bot.oxygenLevel === 'number' && bot.oxygenLevel < 20 && headInWater(bot)) return 'losing air';
         if (typeof bot.health === 'number' && bot.health < 12) return 'hurt';
         if (bot.entity?.isInLava) return 'in lava';
     }
@@ -899,7 +909,7 @@ If the difference was just luck or nothing general can be learned, reply exactly
     }
 
     // The part that changes only now and then (a new skill, a new protected area), so it can be cached.
-    knownPromptText() {
+    knownPromptText(now = Date.now()) {
         const names = this.visibleSkills();
         let out = '';
         if (names.length)
@@ -907,6 +917,11 @@ If the difference was just luck or nothing general can be learned, reply exactly
                 + names.map(s => `- !runSkill("${s.name}", "${(s.params || []).map(p => p.name + '=' + (p.default !== undefined && p.default !== -999 ? p.default : '<' + p.type + '>')).join(' ')}"): ${s.description.split('. ')[0].slice(0, 150)}`).join('\n') + '\n';
         if (this.protected.length)
             out += `Protected areas (your builds; !collectBlocks won't mine there): ${this.protectedText()}.\n`;
+        // Commands an update added (new_commands.js): in a list of 70-odd docs a new one is easy to miss.
+        const blocked = this.agent?.blocked_actions || [];
+        const recent = recentCommands(this.command_record, now).filter(n => !blocked.includes('!' + n));
+        if (recent.length)
+            out += `Commands added in the last 2 days (docs in your command list): ${recent.map(n => '!' + n).join(', ')}.\n`;
         return out;
     }
 
