@@ -113,13 +113,13 @@ function startRconServer(world, password) {
 // A fake Yosi who does each task straight away, two of them badly.
 function fakeYosi(world, text) {
     const nums = (text.match(/-?\d+ -?\d+ -?\d+/g) || []).map((s) => s.split(' ').map(Number));
-    if (/gold block/.test(text)) world.pos = [nums[0][0] + 0.5, nums[0][1] + 1, nums[0][2] + 0.5];
+    if (/gold block/.test(text)) { const g = [...world.blocks].find(([, b]) => b === 'gold_block')[0].split(',').map(Number); world.pos = [g[0] + 0.5, g[1] + 1, g[2] + 0.5]; }
     else if (/stone box/.test(text)) world.pos = [world.pos[0] + 3, world.pos[1] - 1, world.pos[2]];
     else if (/oak logs/.test(text)) world.inv.set('oak_log', 20);
     else if (/wooden pickaxe/.test(text)) world.inv.set('wooden_pickaxe', 1);
     else if (/stone pickaxe/.test(text)) world.inv.set('stone_pickaxe', 1);
     else if (/wheat in the chest/.test(text)) { // only puts in 8 of 12: must FAIL
-        world.chests.get(nums[0].join(','))?.set('wheat', 8);
+        [...world.chests.values()].at(-1)?.set('wheat', 8);
         world.inv.set('wheat', 4);
     } else if (/cobblestone wall/.test(text)) {
         const [a, b] = nums;
