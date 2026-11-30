@@ -2106,6 +2106,18 @@ export async function useToolOn(bot, toolName, targetName) {
             }
             block = blocks[0];
         }
+        else if (SEED_ITEMS.has(toolName) || toolName.endsWith('_hoe')) {
+            // Planting or tilling needs an empty spot above: skip farmland that already has a
+            // crop (the nearest one usually does), and soil under a block.
+            const ids = new Set([bot.registry.blocksByName[targetName]?.id].filter(id => id != null));
+            const positions = ids.size ? bot.findBlocks({ maxDistance: 64, count: 50, useExtraInfo: true,
+                matching: (b) => ids.has(b.type) && (bot.blockAt(b.position.offset(0, 1, 0))?.name || 'air') === 'air' }) : [];
+            block = positions.length ? bot.blockAt(positions[0]) : null;
+            if (!block) {
+                log(bot, `Could not find any ${targetName} with free space above it within 64 blocks.`);
+                return false;
+            }
+        }
         else {
             block = world.getNearestBlock(bot, targetName, 64);
         }
