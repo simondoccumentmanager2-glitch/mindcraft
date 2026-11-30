@@ -38,3 +38,14 @@ ok(note2 && note2.includes('removed from your memory notes because they were wro
 const r3 = Object.create(Reflection.prototype);
 r3.agent = { learning: { lessons: [{ text: 'l1' }], skills: {}, skillNames() { return []; } }, history: { memory: 'Peaceful server.' } };
 ok(r3.buildPrompt([{ t: '2026-11-30T12:00:00Z', kind: 'player', from: 'simon', text: 'hi' }]).includes('MEMORY NOTES:\nPeaceful server.'), 'the look-back sees the memory notes');
+
+// A long play day keeps its look-backs: 8 a day covered only 4 hours of play (live on 30 Nov the
+// 8th ran at 17:04, and the 3.5 hours after it had none). 16 cover 8 hours at the 30-minute gap.
+const r4 = Object.create(Reflection.prototype);
+Object.assign(r4, { running: false, last_activity: Date.now(), agent: { actions: {} },
+  state: { runs: [{ t: new Date(Date.now() - 40 * 60 * 1000).toISOString() }] },
+  newLines: () => new Array(30).fill({ kind: 'said' }), reflect: async () => 'ran' });
+r4.runsToday = () => 8;
+ok(await r4.maybeReflect() === 'ran', 'the 9th look-back of a day runs');
+r4.runsToday = () => 16;
+ok(await r4.maybeReflect() === null, 'the 17th does not');

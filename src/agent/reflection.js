@@ -10,14 +10,17 @@ import { whenText } from './learning.js';
 //   - what players corrected, word for word
 //   - facts in his memory notes that turned out wrong (cut out word for word)
 // It only uses what the log shows. It runs at most MAX_PER_DAY times a day, and only when
-// enough new play has happened, so it costs a few Sonnet calls a day.
+// enough new play has happened.
 
 const CHECK_EVERY_MS = 5 * 60 * 1000;
 const MIN_GAP_MS = 30 * 60 * 1000;        // at most every 30 min of play
 const MIN_NEW_LINES = 25;                  // and only with this much new experience
 const IDLE_MS = 10 * 60 * 1000;            // or when idle 10 min with at least MIN_IDLE_LINES
 const MIN_IDLE_LINES = 10;
-const MAX_PER_DAY = 8;
+// 16 runs at the 30-minute gap cover 8 hours of play. Live on 30 Nov the 8th look-back of the
+// day ran at 17:04, and the three and a half hours of play after it had none. A run costs about
+// $0.12 on Opus (17,923 tokens in, 2,330 out at 17:04) or $0.06 on Sonnet.
+const MAX_PER_DAY = 16;
 const MAX_INPUT_CHARS = 30000;
 const MAX_NEW_LESSONS = 5;
 const MAX_FORGET = 2;
