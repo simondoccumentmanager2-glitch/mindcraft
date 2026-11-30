@@ -3,6 +3,7 @@ import { Coder } from './coder.js';
 import { Learning } from './learning.js';
 import { Experience, clip } from './experience.js';
 import { Reflection } from './reflection.js';
+import { Practice } from './practice.js';
 import { VisionInterpreter } from './vision/vision_interpreter.js';
 import { Prompter } from '../models/prompter.js';
 import { initModes } from './modes.js';
@@ -55,6 +56,7 @@ export class Agent {
         this.learning = new Learning(this);
         this.experience = new Experience(this);
         this.reflection = new Reflection(this);
+        this.practice = new Practice(this);
         this.coder = new Coder(this);
         this.npc = new NPCContoller(this);
         this.memory_bank = new MemoryBank();
@@ -148,6 +150,7 @@ export class Agent {
                 this._setupEventHandlers(save_data, init_message);
                 this.startEvents();
                 this.reflection.start();
+                this.practice.start();
               
                 if (!load_mem) {
                     if (settings.task) {
@@ -307,6 +310,7 @@ export class Agent {
         if (!self_prompt) {
             this.experience.record('player', { from: source, text: clip(message, 2000) });
             this.reflection.noteActivity();
+            if (!from_other_bot) await this.practice.notePlayer(source); // a player talking ends practice
         }
 
         if (!self_prompt && !from_other_bot) { // from user, check for forced commands

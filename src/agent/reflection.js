@@ -25,7 +25,7 @@ const MAX_MEMORY_FIXES = 3;
 const SYSTEM = `You are the reflection step of a Minecraft bot that learns from its own play.
 You get the bot's experience log since its last reflection (player messages, what it said, the commands it ran with results, and each code attempt with its result), its current lessons (numbered), its saved skills with use/fail counts, and its memory notes (a summary it keeps between restarts).
 
-Work out what the bot should learn. Only use what the log shows; never invent events.
+Work out what the bot should learn. Only use what the log shows; never invent events. Lines between PRACTICE START and PRACTICE END are practice the bot did on its own: learn from them the same way, and use them to judge whether its practice goals are getting easier.
 - new_lessons: general, reusable lessons (each under 180 characters) from failures that later worked, mistakes that repeated, or things a player had to correct. No coordinates, no player names, no story. Skip anything already covered by a current lesson. Prefer few, strong lessons over many weak ones.
 - wrong_lessons: numbers of current lessons the log shows are wrong or harmful (the bot followed it and it caused a failure, or a player said so). Give the evidence.
 - skills: saved skills that failed in the log, with what went wrong. action is "keep" (worked overall), "fix" (useful but has a bug, describe it), or "hide" (keeps failing, should not be offered).
@@ -57,6 +57,9 @@ export function describe(e) {
         case 'said': return `${time} BOT SAID: ${cut(e.text, 300)}`;
         case 'command': return `${time} COMMAND ${e.command ? cut(e.command, 200) : e.label} -> ${e.interrupted ? 'interrupted' : e.ok ? 'ok' : 'FAILED'} (${Math.round((e.ms || 0) / 1000)}s)\n  ${cut(e.output, 400).replace(/\n/g, '\n  ')}`;
         case 'code': return `${time} CODE attempt ${e.attempt} for "${cut(e.task, 150)}" -> ${e.result}${e.error ? ': ' + cut(e.error, 200) : ''}\n  code: ${cut(e.code, e.result === 'goal_passed' ? 300 : 600).replace(/\n/g, '\n  ')}\n  output: ${cut(e.output, 300).replace(/\n/g, '\n  ')}`;
+        case 'practice': return e.phase === 'start'
+            ? `${time} PRACTICE START (on his own, nobody asked): ${cut(e.goal, 200)}`
+            : `${time} PRACTICE END after ${e.minutes} min: ${cut(e.why, 100)}`;
         case 'reflection': return null;
         default: return `${time} ${e.kind}: ${cut(JSON.stringify(e), 200)}`;
     }
