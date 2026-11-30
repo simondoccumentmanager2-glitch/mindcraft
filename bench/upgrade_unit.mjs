@@ -427,6 +427,14 @@ try {
     calls = fakeApi(c);
     await c.sendRequest(talk(31), three);
     results.push([[...calls[0].system, ...flat(calls[0])].filter(b => b.cache_control).every(b => !b.cache_control.ttl), 'chat model: all its marks stay on the 5-minute cache']);
+    // If the API ever refused the 1-hour cache, the request goes again on the 5-minute cache, and so do the next ones.
+    c = new Claude(profile.code_model.model, null, profile.code_model.params);
+    calls = fakeApi(c, { 'claude-opus-5-5': (b, fail) => JSON.stringify(b.system).includes('"ttl"') ? fail(400, 'system.0.cache_control.ttl: Extra inputs are not permitted')
+        : { content: [{ type: 'text', text: 'code from opus' }], stop_reason: 'end_turn', usage: {}, model: b.model } });
+    r = await c.sendRequest(talk(31, codeEnd), three);
+    const rAgain = await c.sendRequest(talk(33, codeEnd), three);
+    results.push([r === 'code from opus' && rAgain === 'code from opus' && calls.length === 3 && !c.upgrade_off_reason && c.system_messages_ok,
+        `a refused 1-hour cache: asked again on the 5-minute cache, Opus and the system message kept (${calls.length} calls, "${r}")`]);
     const { SpendTracker } = await import('../src/models/spend_tracker.js');
     const st = new SpendTracker('./bots/spend-unit-test');
     const w5 = st.costOf('claude-opus-5-5', { cache_creation_input_tokens: 1e6 });

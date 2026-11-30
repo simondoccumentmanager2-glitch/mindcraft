@@ -414,6 +414,13 @@ export class Claude {
                     res = this._budgetReply(turns);
                     break;
                 }
+                if (err?.status === 400 && this.stable_cache.ttl && /ttl/i.test(err.message || '')) {
+                    // The 1-hour cache was refused: the 5-minute cache works everywhere, so keep every
+                    // request working with it rather than fail them all.
+                    console.warn(`[claude] ${model} refused the ${this.stable_cache.ttl} cache (${err.message}); using the 5-minute cache until restart.`);
+                    this.stable_cache = EPHEMERAL;
+                    continue;
+                }
                 if (err?.status === 400 && sent_system_message && !tried_in_turn) {
                     // A model that does not take a system message after the conversation would refuse
                     // every request, whatever its error says: try the turn's situation inside the last
