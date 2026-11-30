@@ -36,10 +36,15 @@ export class Claude {
         this.params = { ...(params || {}) };
 
         this.advisor = this.params.advisor || null; // { model, max_uses, max_tokens, monthly_usd, instructions }
-        this.budget = this.params.budget || null;   // { monthly_usd, message, dir }
+        this.budget = this.params.budget || null;   // { monthly_usd, by_month: {"2026-11": 20}, message, dir }
+        // A stronger model to use while this month's spend is below an even pace through the month
+        // (cap x share of the month gone by), so budget left over buys better answers, and the
+        // cheaper base model takes over again once spending catches up: { model, pace }.
+        this.upgrade = this.params.upgrade || null;
         const prices = this.params.prices || {};
         delete this.params.advisor;
         delete this.params.budget;
+        delete this.params.upgrade;
         delete this.params.prices;
 
         this.tracker = (this.advisor || this.budget)
@@ -56,9 +61,29 @@ export class Claude {
         this.anthropic = new Anthropic(config);
     }
 
+    // This month's cap: a by_month entry for the current UTC month wins over monthly_usd.
+    _monthlyCap(date = new Date()) {
+        const month = date.toISOString().slice(0, 7);
+        const cap = this.budget?.by_month?.[month];
+        return typeof cap === 'number' ? cap : this.budget?.monthly_usd;
+    }
+
     _overMonthlyBudget() {
-        if (!this.tracker || !this.budget?.monthly_usd) return false;
-        return this.tracker.current().total_usd >= this.budget.monthly_usd;
+        const cap = this._monthlyCap();
+        if (!this.tracker || !cap) return false;
+        return this.tracker.current().total_usd >= cap;
+    }
+
+    // The model for the next request: the upgrade while spending is under pace, else the base model.
+    _pickModel(date = new Date()) {
+        const base = this.model_name || "claude-sonnet-4-6";
+        const cap = this._monthlyCap(date);
+        if (!this.upgrade?.model || !this.tracker || !cap) return base;
+        const y = date.getUTCFullYear(), m = date.getUTCMonth();
+        const start = Date.UTC(y, m, 1), end = Date.UTC(y, m + 1, 1);
+        const share = (date.getTime() - start) / (end - start);
+        const spent = this.tracker.current().total_usd;
+        return spent < cap * share * (this.upgrade.pace ?? 1) ? this.upgrade.model : base;
     }
 
     _advisorAllowed() {
@@ -104,7 +129,7 @@ export class Claude {
             if (r.advisor_calls > 0)
                 line += ` + advisor x${r.advisor_calls} $${r.advisor_usd.toFixed(5)}`;
             line += ` | ${m.month}: $${m.total_usd.toFixed(4)}`;
-            if (this.budget?.monthly_usd) line += ` of $${this.budget.monthly_usd}`;
+            if (this._monthlyCap()) line += ` of $${this._monthlyCap()}`;
             if (this.advisor?.monthly_usd !== undefined) line += ` (advisor $${m.advisor_usd.toFixed(4)} of $${this.advisor.monthly_usd})`;
             console.log(line);
         }
@@ -162,9 +187,10 @@ export class Claude {
             }
         }
 
+        const model = this._pickModel();
         const buildBody = (with_advisor) => {
             const body = {
-                model: this.model_name || "claude-sonnet-4-6",
+                model,
                 system: with_advisor
                     ? `${systemMessage}\n\n${this.advisor.instructions || DEFAULT_ADVISOR_INSTRUCTIONS}`
                     : systemMessage,
@@ -190,7 +216,7 @@ export class Claude {
         let use_advisor = turns.length > 0 && this._advisorAllowed();
         for (let attempt = 0; attempt < 2; attempt++) {
             try {
-                console.log(`Awaiting anthropic response from ${this.model_name}${use_advisor ? ` (advisor: ${this.advisor.model})` : ''}...`);
+                console.log(`Awaiting anthropic response from ${model}${model !== this.model_name ? ' (upgrade: under budget pace)' : ''}${use_advisor ? ` (advisor: ${this.advisor.model})` : ''}...`);
                 const options = use_advisor ? { headers: { 'anthropic-beta': ADVISOR_BETA } } : undefined;
                 const { content, stop_reason } = await this._create(buildBody(use_advisor), options, use_advisor);
 

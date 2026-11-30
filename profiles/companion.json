@@ -9,7 +9,11 @@
                 "type": "disabled"
             },
             "budget": {
-                "monthly_usd": 20
+                "monthly_usd": 80,
+                "by_month": { "2026-11": 20 }
+            },
+            "upgrade": {
+                "model": "claude-sonnet-5-5"
             }
         }
     },
@@ -19,7 +23,11 @@
         "params": {
             "max_tokens": 16000,
             "budget": {
-                "monthly_usd": 20
+                "monthly_usd": 80,
+                "by_month": { "2026-11": 20 }
+            },
+            "upgrade": {
+                "model": "claude-opus-5-5"
             }
         }
     },
