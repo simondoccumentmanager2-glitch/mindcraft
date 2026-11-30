@@ -6,6 +6,9 @@ import { protectedAreaAt } from './protected_areas.js';
 // jumping on it turns it back to dirt (Yosi trampled his own planted rows on 2026-11-30).
 const FARM = new Set(['farmland', 'wheat', 'carrots', 'potatoes', 'beetroots', 'melon_stem', 'pumpkin_stem',
     'attached_melon_stem', 'attached_pumpkin_stem', 'sweet_berry_bush']);
+// Things people place and use: a path never digs out the block holding one up (a collect run dug
+// a 12-deep shaft straight down under his enchanting table on 2026-11-30).
+const PLACED = /^(enchanting_table|crafting_table|furnace|blast_furnace|smoker|chest|trapped_chest|barrel|anvil|chipped_anvil|damaged_anvil|brewing_stand|lectern|bookshelf|chiseled_bookshelf|jukebox|note_block|loom|cartography_table|fletching_table|smithing_table|grindstone|stonecutter|composter|beacon|ender_chest|respawn_anchor|lodestone|bell|campfire|soul_campfire|cauldron|.*_bed|.*_shulker_box|shulker_box|.*_banner|.*_sign|.*_hanging_sign|flower_pot|potted_.*|armor_stand|decorated_pot|crafter)$/;
 const FORBIDDEN = 100;    // the pathfinder never breaks or places where the cost is 100 or more
 const KEEP_OFF_FARM = 10; // walking on farmland still possible when there is no other way
 
@@ -13,6 +16,11 @@ export function safeMovements(bot) {
     const m = new pf.Movements(bot);
     m.canOpenDoors = true; // walk in through doors instead of digging through walls
     m.exclusionAreasBreak.push((b) => (b && (FARM.has(b.name) || protectedAreaAt(b.position))) ? FORBIDDEN : 0);
+    m.exclusionAreasBreak.push((b) => {
+        if (!b || !b.position) return 0;
+        const above = bot.blockAt(b.position.offset(0, 1, 0));
+        return above && PLACED.test(above.name) ? FORBIDDEN : 0;
+    });
     m.exclusionAreasPlace.push((b) => {
         if (!b || !b.position) return 0;
         if (protectedAreaAt(b.position) || FARM.has(b.name)) return FORBIDDEN;

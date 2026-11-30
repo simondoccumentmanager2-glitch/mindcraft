@@ -1,6 +1,7 @@
 import * as world from '../library/world.js';
 import * as mc from '../../utils/mcdata.js';
 import * as sightings from '../library/sightings.js';
+import { getProtectedAreas } from '../library/protected_areas.js';
 import { getCommandDocs } from './index.js';
 import convoManager from '../conversation.js';
 import { checkLevelBlueprint, checkBlueprint } from '../tasks/construction_tasks.js';
@@ -22,6 +23,12 @@ export const queryList = [
             let pos = bot.entity.position;
             // display position to 2 decimal places
             res += `\n- Position: x: ${pos.x.toFixed(2)}, y: ${pos.y.toFixed(2)}, z: ${pos.z.toFixed(2)}`;
+            try {
+                const places = Object.entries(agent.memory_bank?.getJson?.() || {})
+                    .map(([name, p]) => ({ name, x: p?.[0], y: p?.[1], z: p?.[2] }))
+                    .concat(getProtectedAreas().map(a => ({ name: a.name, x: (a.x1 + a.x2) / 2, y: a.y1, z: (a.z1 + a.z2) / 2 })));
+                res += '\n' + world.describeRadar(bot, places);
+            } catch (err) { console.log('radar failed:', err.message); }
             // Gameplay
             res += `\n- Gamemode: ${bot.game.gameMode}`;
             res += `\n- Health: ${Math.round(bot.health)} / 20`;

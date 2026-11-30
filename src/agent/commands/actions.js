@@ -702,6 +702,14 @@ export const actionsList = [
         })
     },
     {
+        name: '!getOut',
+        description: 'Get out of water, a hole, a shaft or a cave onto dry open ground nearby. Swims to the nearest dry ground (coming up for air first), digs a step out of a steep bank, or climbs out by pillaring up or digging steps.',
+        params: {},
+        perform: runAsAction(async (agent) => {
+            await skills.getOut(agent.bot);
+        })
+    },
+    {
         name: '!useOn',
         description: 'Use (right click) the given tool on the nearest target of the given type.',
         params: {

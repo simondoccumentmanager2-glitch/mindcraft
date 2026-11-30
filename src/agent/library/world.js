@@ -658,12 +658,21 @@ export function getLocalMap(bot, radius = 5) {
     const blocks = getNearestBlocksWhere(bot, (b) => b && INTERESTING.some(k => b.name.includes(k)), 16, 400);
     for (const b of blocks) {
         let key = b.name.replace(/_(head|foot|top|bottom)$/, '');
-        if (!seen.has(key)) seen.set(key, { pos: b.position, n: 0 });
+        if (!seen.has(key)) seen.set(key, { pos: b.position, n: 0, all: [] });
         seen.get(key).n++;
+        seen.get(key).all.push(b.position);
     }
     if (seen.size) {
-        const items = [...seen.entries()].slice(0, 14).map(([name, v]) =>
-            `${name} x${v.n} nearest (${v.pos.x},${v.pos.y},${v.pos.z})`);
+        const items = [...seen.entries()].slice(0, 14).map(([name, v]) => {
+            let veins = '';
+            if (/_ore$|ancient_debris/.test(name) && v.n > 1) {
+                // Ores come in veins: say how many, and how big the nearest one is, so a vein gets finished.
+                const vs = groupIntoVeins(v.all);
+                const nearest = vs.find(vein => vein.some(q => q.equals(v.pos)));
+                veins = vs.length === 1 ? ' in 1 vein' : ` in ${vs.length} veins, the nearest has ${nearest ? nearest.length : '?'}`;
+            }
+            return `${name} x${v.n}${veins} nearest (${v.pos.x},${v.pos.y},${v.pos.z})`;
+        });
         lines.push('Useful blocks within 16: ' + items.join('; '));
     }
     return lines.join('\n');
@@ -683,4 +692,194 @@ export function getOpenDirection(bot) {
         if (run > best.run) best = { dx, dz, run };
     }
     return best;
+}
+
+// ---- Radar: where you are and what is around you, a few short lines for every turn ----
+
+const WATERY = new Set(['water', 'bubble_column', 'kelp', 'kelp_plant', 'seagrass', 'tall_seagrass']);
+export function isWet(b) {
+    // Water (or lava) to stand in, swim in or drown in, including waterlogged blocks.
+    if (!b) return false;
+    if (WATERY.has(b.name) || b.name === 'lava') return true;
+    try { return b.getProperties?.()?.waterlogged === true; } catch (e) { return false; }
+}
+
+export function dryStandingSpots(bot, center, R, yMin, yMax) {
+    // Spots within R blocks (sideways) where you can stand dry: a solid dry floor, and room for your
+    // feet and head out of any water. Nearest first.
+    const spots = [];
+    for (let dx = -R; dx <= R; dx++) for (let dz = -R; dz <= R; dz++) {
+        const x = center.x + dx, z = center.z + dz;
+        const col = [];
+        for (let y = yMin - 1; y <= yMax + 1; y++) col.push(bot.blockAt(new Vec3(x, y, z)));
+        for (let i = 1; i < col.length - 1; i++) {
+            const floor = col[i - 1], feet = col[i], head = col[i + 1];
+            if (!floor || !feet || !head) continue;
+            if (floor.boundingBox !== 'block' || isWet(floor) || floor.name === 'magma_block') continue;
+            if (feet.boundingBox !== 'empty' || head.boundingBox !== 'empty' || isWet(feet) || isWet(head)) continue;
+            if (/fire|lava|powder_snow|cactus|sweet_berry|campfire/.test(feet.name)) continue;
+            const y = yMin - 1 + i;
+            spots.push({ x, y, z, d: Math.hypot(dx, dz) + Math.abs(y - center.y) * 0.5 });
+        }
+    }
+    return spots.sort((a, b) => a.d - b.d);
+}
+
+export function directionName(dx, dz) {
+    // N is -z, E is +x.
+    if (Math.hypot(dx, dz) < 0.5) return 'here';
+    const a = Math.atan2(dx, -dz) * 180 / Math.PI;
+    return ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(((a + 360) % 360) / 45) % 8];
+}
+
+const TREE_PART = /(_leaves|_log|_wood)$/;
+export function getGroundInfo(bot, ring = 3) {
+    // land: the standing height of the open ground around you (the median of 8 columns `ring` blocks
+    // away, trees skipped). roof: the first solid block above your head, null under open sky.
+    const p = bot.entity.position.floored();
+    const hi = Math.min(p.y + 48, 319);
+    const top = (x, z) => {
+        for (let y = hi; y >= p.y - 3; y--) {
+            const b = bot.blockAt(new Vec3(x, y, z));
+            if (!b) return null;
+            if (b.boundingBox === 'block' && !TREE_PART.test(b.name)) return y + 1;
+        }
+        return null;
+    };
+    const ys = [];
+    for (const [dx, dz] of [[ring, 0], [-ring, 0], [0, ring], [0, -ring], [ring, ring], [ring, -ring], [-ring, ring], [-ring, -ring]]) {
+        const t = top(p.x + dx, p.z + dz);
+        if (t != null) ys.push(t);
+    }
+    ys.sort((a, b) => a - b);
+    const land = ys.length ? ys[Math.floor(ys.length / 2)] : null;
+    let roof = null;
+    for (let y = p.y + 2; y <= hi; y++) {
+        const b = bot.blockAt(new Vec3(p.x, y, p.z));
+        if (!b) break;
+        if (b.boundingBox === 'block' && !TREE_PART.test(b.name)) { roof = y; break; }
+    }
+    return { land, roof, depth: land == null ? 0 : land - p.y };
+}
+
+export function describeRadar(bot, places = []) {
+    // A few short lines: underground or on the surface, in water and the way out, dangers next to
+    // you, and remembered places with distance and direction.
+    const p = bot.entity.position;
+    const f = p.floored();
+    const at = (x, y, z) => bot.blockAt(new Vec3(x, y, z));
+    const lines = [];
+    const g = getGroundInfo(bot);
+    const feetWet = isWet(at(f.x, f.y, f.z)), headWet = isWet(bot.blockAt(p.offset(0, 1.62, 0)));
+    let where;
+    if (feetWet || headWet || bot.entity.isInWater) {
+        let surf = f.y;
+        while (surf < f.y + 24 && isWet(at(f.x, surf + 1, f.z))) surf++;
+        const spot = dryStandingSpots(bot, f, 10, f.y - 3, surf + 3)[0];
+        where = `IN WATER, ${headWet ? `head under water, air ${bot.oxygenLevel ?? '?'} of 20` : 'head above the water'}. ` +
+            (spot ? `Nearest dry ground (${spot.x},${spot.y},${spot.z}), ${Math.round(Math.hypot(spot.x - f.x, spot.z - f.z))} ${directionName(spot.x - f.x, spot.z - f.z)}.`
+                : 'No dry ground within 10 blocks.') + ' !getOut gets you out.';
+    } else if (g.depth >= 3 && g.roof != null) {
+        where = `Underground, about ${g.depth} blocks below the ground (y=${g.land}). !getOut climbs out.`;
+    } else if (g.depth >= 2) {
+        where = `In a pit or shaft ${g.depth} deep (ground at y=${g.land}). !getOut climbs out.`;
+    } else if (g.roof != null && g.roof - f.y <= 8) {
+        where = `On the surface, under cover (solid block at y=${g.roof}).`;
+    } else {
+        where = 'On the surface, open sky above.';
+    }
+    lines.push(`- Radar: ${where}`);
+
+    const dangers = [];
+    const lava = getNearestBlocksWhere(bot, (b) => b && b.name === 'lava', 6, 1)[0];
+    if (lava) {
+        const d = lava.position.offset(0.5, 0, 0.5).minus(p);
+        dangers.push(`lava ${Math.round(Math.hypot(d.x, d.z)) || '<1'} ${directionName(d.x, d.z)} at (${lava.position.x},${lava.position.y},${lava.position.z})`);
+    }
+    if (!feetWet) {
+        let worst = null;
+        for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+            for (let k = 1; k <= 2; k++) {
+                const x = f.x + dx * k, z = f.z + dz * k;
+                const feet = at(x, f.y, z), head = at(x, f.y + 1, z);
+                if (!feet || !head || feet.boundingBox !== 'empty' || head.boundingBox !== 'empty') break; // a wall: no walking that way
+                let fall = 0;
+                while (fall < 24) {
+                    const b = at(x, f.y - 1 - fall, z);
+                    if (!b || b.boundingBox === 'block' || isWet(b)) break;
+                    fall++;
+                }
+                if (fall >= 4 && (!worst || fall > worst.fall)) worst = { fall, k, dir: directionName(dx, dz), water: isWet(at(x, f.y - 1 - fall, z)) };
+                if (fall > 0) break;
+            }
+        }
+        if (worst) dangers.push(`a ${worst.fall >= 24 ? '24+' : worst.fall}-block drop${worst.water ? ' into water' : ''} ${worst.k} ${worst.dir}`);
+    }
+    if (dangers.length) lines.push(`- Danger: ${dangers.join('; ')}.`);
+
+    const near = [];
+    const seen = new Set();
+    for (const pl of places) {
+        if (!pl || !pl.name || seen.has(pl.name) || ![pl.x, pl.y, pl.z].every(Number.isFinite)) continue;
+        seen.add(pl.name);
+        const dx = pl.x - p.x, dz = pl.z - p.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist <= 300) near.push({ ...pl, dist, dir: directionName(dx, dz) });
+    }
+    near.sort((a, b) => a.dist - b.dist);
+    if (near.length) {
+        lines.push('- Places: ' + near.slice(0, 4).map(pl =>
+            `${pl.name} ${pl.dist < 2 ? 'here' : `${Math.round(pl.dist)} ${pl.dir}`} (${Math.round(pl.x)},${Math.round(pl.y)},${Math.round(pl.z)})`).join('; '));
+    }
+    return lines.join('\n');
+}
+
+const NEIGHBORS_26 = [];
+for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++)
+    if (dx || dy || dz) NEIGHBORS_26.push([dx, dy, dz]);
+
+export function groupIntoVeins(positions) {
+    // Group block positions into veins: blocks touching by a face, an edge or a corner are one vein.
+    // Returns arrays of positions, largest vein first.
+    const key = (p) => `${p.x},${p.y},${p.z}`;
+    const byKey = new Map(positions.map(p => [key(p), p]));
+    const seen = new Set();
+    const veins = [];
+    for (const p of positions) {
+        if (seen.has(key(p))) continue;
+        const vein = [];
+        const stack = [p];
+        seen.add(key(p));
+        while (stack.length) {
+            const q = stack.pop();
+            vein.push(q);
+            for (const [dx, dy, dz] of NEIGHBORS_26) {
+                const k = `${q.x + dx},${q.y + dy},${q.z + dz}`;
+                if (byKey.has(k) && !seen.has(k)) { seen.add(k); stack.push(byKey.get(k)); }
+            }
+        }
+        veins.push(vein);
+    }
+    return veins.sort((a, b) => b.length - a.length);
+}
+
+export function connectedRemaining(bot, from, names, max = 64) {
+    // Blocks named in `names` still in the world and connected (touching, corners too) to the
+    // positions in `from` or to each other: the rest of a vein or a tree you started on.
+    const key = (p) => `${p.x},${p.y},${p.z}`;
+    const seen = new Set(from.map(key));
+    const stack = [...from];
+    const found = [];
+    while (stack.length && found.length < max) {
+        const q = stack.pop();
+        for (const [dx, dy, dz] of NEIGHBORS_26) {
+            const p = new Vec3(q.x + dx, q.y + dy, q.z + dz);
+            const k = key(p);
+            if (seen.has(k)) continue;
+            seen.add(k);
+            const b = bot.blockAt(p);
+            if (b && names.includes(b.name)) { found.push(p); stack.push(p); }
+        }
+    }
+    return found;
 }
