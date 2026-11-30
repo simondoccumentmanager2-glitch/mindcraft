@@ -3,6 +3,9 @@ import { NPCData } from './npc/data.js';
 import settings from './settings.js';
 
 const MEMORY_CHARS = 1200; // keep in step with "limited to N characters" in the profile's saving_memory prompt
+// A new memory over MEMORY_CHARS is shortened by the AI instead of cut (fitMemory). Only one still
+// over this after that loses its end.
+const MEMORY_HARD_CHARS = 1600;
 
 
 export class History {
@@ -41,18 +44,37 @@ export class History {
     // The new memory text for these turns, or null to keep the memory the bot has.
     async newMemory(turns) {
         console.log("Storing memories...");
-        const summary = await this.agent.prompter.promptMemSaving(turns);
-        if (!summary || !summary.trim()) {
+        const summary = String(await this.agent.prompter.promptMemSaving(turns) || '').trim();
+        if (!summary) {
             // The AI could not answer (an API error, or a spend limit was reached): keep the
             // memory the bot has instead of replacing it with nothing.
             console.warn('Memory summary came back empty; keeping the previous memory.');
             return null;
         }
-        // 500 overflowed several times a minute once the base had a few places in it, and cutting
-        // the end drops the newest facts. 1200 costs about 175 more tokens a request.
-        if (summary.length > MEMORY_CHARS)
-            return summary.slice(0, MEMORY_CHARS) + `...(Memory truncated to ${MEMORY_CHARS} chars. Compress it more next time)`;
-        return summary;
+        return await this.fitMemory(summary);
+    }
+
+    // A new memory within the limit, without losing its newest facts. The summary adds what just
+    // happened at the end, so cutting the end lost exactly that: live on 30 Nov every save from
+    // 15:09 to 15:42 was over 1200 characters and cut, the enchanting table he built at 15:21 was
+    // cut from it at 15:29, and at 15:33 he told the player he had no table. Over the limit, the AI
+    // writes a shorter version (a utility call on the cheap model); the end is cut, at the end of
+    // a sentence, only if that version is still far over.
+    async fitMemory(summary) {
+        if (summary.length <= MEMORY_CHARS) return summary;
+        let shorter = '';
+        try {
+            shorter = String(await this.agent.prompter.promptMemShortening(summary, MEMORY_CHARS) || '').trim();
+        } catch (err) {
+            console.warn('[memory] shortening the memory failed:', err?.message || err);
+        }
+        console.log(`[memory] the new memory was ${summary.length} characters, over ${MEMORY_CHARS}; shortened to ${shorter ? shorter.length : '(no answer)'}.`);
+        if (shorter && shorter.length < summary.length) summary = shorter;
+        if (summary.length <= MEMORY_HARD_CHARS) return summary;
+        const cut = summary.slice(0, MEMORY_HARD_CHARS);
+        const end = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('; '), cut.lastIndexOf('.\n'));
+        return (end > MEMORY_HARD_CHARS / 2 ? cut.slice(0, end + 1) : cut)
+            + ` (Memory over ${MEMORY_CHARS} characters, so its end was cut. Compress it more next time.)`;
     }
 
     async summarizeMemories(turns) {

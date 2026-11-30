@@ -30,6 +30,8 @@ import { cleanChat, safeChatLines } from './chat_safety.js';
 // already said something in that turn it is told not to repeat it.
 const ACK_COMMANDS = new Set(['!stop', '!setMode', '!rememberHere', '!saveLesson', '!forgetLesson',
     '!saveSkill', '!deleteSkill', '!endGoal', '!protectArea', '!unprotectArea']);
+// How long a message held by a lesson check waits for its SAME (see handleMessage).
+const HELD_REPLY_MS = 3 * 60 * 1000;
 const NO_REPEAT_NOTE = " You already answered in chat, so don't say it again: give your next command now if you planned one, otherwise reply with just a tab.";
 
 export class Agent {
@@ -394,6 +396,19 @@ export class Agent {
                 break; // empty response ends loop
             }
 
+            // After a lesson check, SAME sends the message it held as it was (see Learning: retyped,
+            // it picked up remarks about the check that went to chat).
+            const held = this.held_reply;
+            this.held_reply = null;
+            if (/^\W*SAME\b/.test(res)) {
+                if (!held || Date.now() - held.time > HELD_REPLY_MS) {
+                    console.log('[learning] SAME, but no message is waiting from a lesson check; nothing sent.');
+                    break;
+                }
+                res = held.text;
+                console.log('[learning] sent the held message as it was:', res);
+            }
+
             // Self-check: don't let a "done" through when the last result check found failures.
             const done_note = this.learning.checkDoneClaim(res, this.bot);
             if (done_note) {
@@ -406,6 +421,7 @@ export class Agent {
             const claim_note = this.learning.checkClaimLessons(res, this.bot);
             if (claim_note) {
                 console.log('[learning] held a message to show a lesson:', res);
+                this.held_reply = { text: res, time: Date.now() };
                 this.history.add('system', claim_note);
                 if (i + 1 >= max_responses && extra_reply-- > 0) max_responses++;
                 continue;
@@ -434,6 +450,7 @@ export class Agent {
                 const lesson_note = isAction(command_name) ? this.learning.checkCommandLessons(command_name, res) : null;
                 if (lesson_note) {
                     console.log('[learning] held a command to show a lesson:', res);
+                    this.held_reply = { text: res, time: Date.now() };
                     this.history.add('system', lesson_note);
                     if (i + 1 >= max_responses && extra_reply-- > 0) max_responses++;
                     continue;
