@@ -1477,16 +1477,15 @@ export async function goToGoal(bot, goal) {
 
     let final_movements = destructiveMovements;
 
-    const pathfind_timeout = 1000;
-    if (await bot.pathfinder.getPathTo(nonDestructiveMovements, goal, pathfind_timeout).status === 'success') {
+    // Prefer a way with little digging when one turns up within a second. (getPathTo stops after its first 40 ms
+    // slice, so this check used to fail on most trips and the walk dug through whatever was in the way.)
+    const careful = await searchPath(bot, nonDestructiveMovements, goal, 1000);
+    if (careful?.status === 'success') {
         final_movements = nonDestructiveMovements;
         log(bot, `Found non-destructive path.`);
     }
-    else if (await bot.pathfinder.getPathTo(destructiveMovements, goal, pathfind_timeout).status === 'success') {
-        log(bot, `Found destructive path.`);
-    }
     else {
-        log(bot, `Path not found, but attempting to navigate anyway using destructive movements.`);
+        log(bot, `No path with little digging found within 1 s; digging and placing blocks where it is shorter.`);
     }
 
     const doorCheckInterval = startDoorInterval(bot);
@@ -1503,6 +1502,21 @@ export async function goToGoal(bot, goal) {
         if (bot.interrupt_code) throw new Error('you were told to stop');
         throw err;
     }
+}
+
+async function searchPath(bot, movements, goal, budgetMs) {
+    /**
+     * Search for a path without moving, for up to budgetMs, in 40 ms slices so the bot stays responsive.
+     * @returns {Promise<object|undefined>} the pathfinder's result: status 'success', 'noPath' or 'timeout'.
+     **/
+    movements.updateLavaAvoidance?.();
+    const search = bot.pathfinder.getPathFromTo(movements, bot.entity.position, goal, { timeout: budgetMs });
+    let result = search.next().value?.result;
+    while (result?.status === 'partial') {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        result = search.next().value?.result;
+    }
+    return result;
 }
 
 let _doorInterval = null;
@@ -1612,6 +1626,8 @@ async function goToPositionRaw(bot, x, y, z, min_distance=2) {
     try {
         await goToGoal(bot, new pf.goals.GoalNear(x, y, z, min_distance));
         clearInterval(progressInterval);
+        // A walk can end in mid-air, dropping onto the spot: measure where he lands (it said "unable to reach").
+        for (let i = 0; i < 20 && !bot.entity.onGround && !bot.entity.isInWater; i++) await new Promise(r => setTimeout(r, 50));
         const distance = bot.entity.position.distanceTo(new Vec3(x, y, z));
         if (distance <= min_distance+1) {
             const p = bot.entity.position;
@@ -3416,11 +3432,13 @@ export async function getOut(bot, timeLimitMs = 60000) {
             // How high the water goes above you: the banks can be that high.
             let surf = fp.y;
             while (surf < fp.y + 24 && world.isWet(at(fp.x, surf + 1, fp.z))) surf++;
-            const spots = world.dryStandingSpots(bot, fp, 16, fp.y - 4, surf + 4);
+            // As far as he can see: the loaded world around him (a 16-block search gave up in a lake with
+            // land 35 blocks away).
+            const spots = world.dryStandingSpots(bot, fp, 64, fp.y - 4, surf + 4, 24);
             if (spots.length === 0) {
                 const up = await surfaceForAir(bot);
-                log(bot, `No dry ground within 16 blocks of ${where(start)}.` + (up ? ' Your head is above the water.' : ''));
-                if (top) ledger.record(bot, 'failed', 'get out of the water', start, 'no dry ground within 16 blocks');
+                log(bot, `No dry ground within 64 blocks of ${where(start)}.` + (up ? ' Your head is above the water.' : ''));
+                if (top) ledger.record(bot, 'failed', 'get out of the water', start, 'no dry ground within 64 blocks');
                 return false;
             }
             const goal = new pf.goals.GoalCompositeAny(spots.slice(0, 24).map(s => new pf.goals.GoalBlock(s.x, s.y, s.z)));

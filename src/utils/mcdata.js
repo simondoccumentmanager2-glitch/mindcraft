@@ -83,28 +83,36 @@ export function initBot(username) {
     // Paper enforces stricter packet rate limits than vanilla, causing ECONNRESET
     // when mineflayer sends position updates faster than 50ms apart
     let lastPositionUpdate = 0;
-    let pendingPositionPacket = null;
+    let pending = null; // movement held back: { timer, data }, data being mineflayer's live last-sent state
     const POSITION_THROTTLE_MS = 50;
     const originalWrite = bot._client.write.bind(bot._client);
+    const flushMovement = () => {
+        if (!pending) return;
+        clearTimeout(pending.timer);
+        const data = pending.data;
+        pending = null;
+        lastPositionUpdate = Date.now();
+        originalWrite('position_look', data); // the latest position and look together, whichever kind was held
+    };
+    // The server judges these by where it last saw the player. Sent while a movement was held back, they
+    // overtook it: a block placed under the feet at the top of a jump was refused as inside the player.
+    const AFTER_MOVEMENT = new Set(['block_place', 'use_item', 'block_dig', 'use_entity']);
     bot._client.write = function(name, data) {
         if (name === 'position' || name === 'position_look' || name === 'look') {
             const now = Date.now();
             if (now - lastPositionUpdate < POSITION_THROTTLE_MS) {
-                // Queue this packet so the last position update is never lost
-                if (!pendingPositionPacket) {
-                    pendingPositionPacket = setTimeout(() => {
-                        pendingPositionPacket = null;
-                        lastPositionUpdate = Date.now();
-                        originalWrite(name, data);
-                    }, POSITION_THROTTLE_MS - (now - lastPositionUpdate));
-                }
+                // Hold the latest movement back, so the last position update is never lost
+                if (pending) pending.data = data;
+                else pending = { data, timer: setTimeout(flushMovement, POSITION_THROTTLE_MS - (now - lastPositionUpdate)) };
                 return;
             }
             lastPositionUpdate = now;
-            if (pendingPositionPacket) {
-                clearTimeout(pendingPositionPacket);
-                pendingPositionPacket = null;
+            if (pending) {
+                clearTimeout(pending.timer);
+                pending = null;
             }
+        } else if (pending && AFTER_MOVEMENT.has(name)) {
+            flushMovement();
         }
         return originalWrite(name, data);
     };
@@ -150,9 +158,12 @@ export function isHuntable(mob) {
     return animals.includes(mob.name.toLowerCase()) && !mob.metadata[16]; // metadata 16 is not baby
 }
 
+// The game data's 'mob' type is a catch-all: in 1.21.11 it holds salmon, cod and other fish, allays and golems
+// (self_defense fought salmon on a peaceful server). Of the 'mob' and 'animal' types, only these attack.
+const HOSTILE_OTHER_TYPES = new Set(['ender_dragon', 'ghast', 'magma_cube', 'phantom', 'shulker', 'slime', 'hoglin']);
 export function isHostile(mob) {
     if (!mob || !mob.name) return false;
-    return  (mob.type === 'mob' || mob.type === 'hostile') && mob.name !== 'iron_golem' && mob.name !== 'snow_golem';
+    return mob.type === 'hostile' || HOSTILE_OTHER_TYPES.has(mob.name);
 }
 
 // blocks that don't work with collectBlock, need to be manually collected
