@@ -712,7 +712,10 @@ If the difference was just luck or nothing general can be learned, reply exactly
     // after a command is held no other command is held for 2 minutes, so this can never loop. Seen
     // live at 14:08: one fillBox was held three times in 2 seconds, three lessons at a time, and
     // each hold is a paid answer; his replies ("None of those apply... sending it unchanged") went
-    // to chat. So the player never sees the check: he repeats his message as it was, or improves it.
+    // to chat. So the player never sees the check: he answers SAME to send his message as it was
+    // (Agent.handleMessage sends the held one), or sends a better one. Retyping it, he still talked
+    // about the check in chat ("The lesson was about handing over items, so it doesn't change my
+    // message.", 15:37:23 on 30 Nov).
 
     _dueLessons(names, now, text) {
         return this.lessons.filter(l => lessonApplies(l, names, text)
@@ -764,7 +767,7 @@ If the difference was just luck or nothing general can be learned, reply exactly
         const one = shown.length === 1;
         return `Lesson check (your command has not run yet, and the player has not seen your message): you learned ${one ? 'this lesson' : 'these lessons'} about !${c.label}:\n`
             + shown.map(l => `- ${l.text}`).join('\n')
-            + `\nIf your message already fits ${one ? 'it' : 'them'}, send it again exactly as it was. If not, send a better one. Don't mention this check: the player doesn't see it.`;
+            + `\nIf your message already fits ${one ? 'it' : 'them'}, reply with just SAME and it goes out as it was. If not, send a better one. Don't mention this check: the player doesn't see it.`;
     }
 
     // Before he tells a player how a job went: the first message with words in it after an action's
@@ -792,7 +795,7 @@ If the difference was just luck or nothing general can be learned, reply exactly
         return `Lesson check (your message was not sent yet: "${quote.length > 160 ? quote.slice(0, 160) + '…' : quote}"): you learned ${one ? 'this lesson' : 'these lessons'} about telling a player how a job went:\n`
             + shown.map(l => `- ${l.text}`).join('\n')
             + (also.length ? `\nand ${also.length === 1 ? 'this one' : 'these'} about !${c.label}:\n` + also.map(l => `- ${l.text}`).join('\n') : '')
-            + `\nIf what you were about to say already fits ${one && !also.length ? 'it' : 'them'}, say it again exactly as it was. If not, do what ${one && !also.length ? 'it says' : 'they say'} first. Don't mention this check: the player doesn't see it.`;
+            + `\nIf what you were about to say already fits ${one && !also.length ? 'it' : 'them'}, reply with just SAME and it goes out as it was. If not, do what ${one && !also.length ? 'it says' : 'they say'} first. Don't mention this check: the player doesn't see it.`;
     }
 
     // ---------- protected areas ----------
