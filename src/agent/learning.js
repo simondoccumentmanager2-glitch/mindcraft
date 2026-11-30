@@ -31,9 +31,17 @@ const PARAM_RE = /^[a-zA-Z][a-zA-Z0-9_]{0,29}$/;
 // Rough check of an action's output for signs it did not work. Used to decide whether a lesson is
 // backed by a failure and a later success, and to notice the same failure coming back (repeatNote),
 // so a few false alarms do little harm. Dropped items that came back were not dropped.
+// Lines the result check adds about his state, not about how the command went. Live on 30 Nov at
+// 18:56-18:57 five crafts that worked ("1 action: 1 confirmed") read as failed because the check
+// ended with "Your inventory is full (0 free slots): new items cannot be picked up.": he was told
+// "REPEATED FAILURE ... It will keep failing" three times, and his look-back saw them as FAILED.
+const STATE_LINES = [/^Your inventory is full \(0 free slots\): new items cannot be picked up\.[ \t]*$/gim];
+
 export function looksFailed(output) {
-    return /\b(fail(ed|s|ure)?|error|exception|timed? ?out|refused|cannot|can't|couldn't|could not|did not|unable|not enough|missing|no path|came back into your inventory)\b/i.test(String(output || ''))
-        && !/\bfail(ed|ures?)?:? (none|0)\b/i.test(String(output || ''));
+    let t = String(output || '');
+    for (const re of STATE_LINES) t = t.replace(re, '');
+    return /\b(fail(ed|s|ure)?|error|exception|timed? ?out|refused|cannot|can't|couldn't|could not|did not|unable|not enough|missing|no path|came back into your inventory)\b/i.test(t)
+        && !/\bfail(ed|ures?)?:? (none|0)\b/i.test(t);
 }
 
 // Whether a lesson is about a command (or saved skill): it names it ("fillBox", "!fillBox"), or,
@@ -849,10 +857,19 @@ If the difference was just luck or nothing general can be learned, reply exactly
             this._saveLessons();
             return null;
         }
+        this.last_dropped = null;
         if (this.lessons.length >= MAX_LESSONS) {
-            // Drop the oldest lesson that was confirmed the fewest times.
-            this.lessons.sort((a, b) => (a.confirmed || 1) - (b.confirmed || 1) || a.created.localeCompare(b.created));
-            this.lessons.shift();
+            // Drop the oldest lesson that was confirmed the fewest times. The others keep their order
+            // (and numbers): sorting the list for this renumbered every lesson he had seen in !lessons.
+            let worst = 0;
+            for (let i = 1; i < this.lessons.length; i++) {
+                const a = this.lessons[i], b = this.lessons[worst];
+                if ((a.confirmed || 1) < (b.confirmed || 1)
+                    || ((a.confirmed || 1) === (b.confirmed || 1) && String(a.created || '') < String(b.created || ''))) worst = i;
+            }
+            const [dropped] = this.lessons.splice(worst, 1);
+            this.last_dropped = dropped;
+            console.log(`[learning] the lesson list is full (${MAX_LESSONS}), so the oldest of the least confirmed was dropped: "${dropped.text}" (confirmed ${dropped.confirmed || 1}x, came up ${dropped.reminded || 0}x, learned ${String(dropped.created || '').slice(0, 16)})`);
         }
         this.lessons.push({ text, confirmed: 1, created: new Date().toISOString(), ...(moments.length ? { when: moments } : {}) });
         this._saveLessons();

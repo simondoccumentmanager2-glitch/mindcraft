@@ -224,6 +224,8 @@ export class Reflection {
                 const l = this.agent.learning?.lessons?.find(x => x.text === t);
                 console.log(`[reflection] + lesson (${whenText(l) || 'no moments'}): ${t}`);
             }
+            for (const t of changes.confirmed || []) console.log(`[reflection] = lesson learned again, so confirmed: ${t}`);
+            for (const t of changes.dropped || []) console.log(`[reflection] - lesson (the list was full): ${t}`);
             for (const t of changes.retagged || []) console.log(`[reflection] lesson now comes up ${t.when}: ${t.text}`);
             for (const f of changes.forgot) console.log(`[reflection] - lesson: ${f.text} (evidence: ${f.evidence || 'none given'})`);
             for (const u of changes.unremembered) console.log(`[reflection] - memory: "${u.text}" (evidence: ${u.evidence || 'none given'})`);
@@ -269,9 +271,17 @@ export class Reflection {
             const text = L.lessons[n - 1]?.text;
             if (text && L.forgetLesson(n)) forgot.push({ text, evidence: cut(r.wrong_lessons.find(w => w.num === n)?.evidence, 300) });
         }
+        // Counted by what addLesson did, not by the list's length: once the list is full every new
+        // lesson drops an old one, the length stays at 30, and live on 30 Nov the runs at 15:14,
+        // 16:29 and 17:04 logged "+0 lessons" while adding lessons he was never told about.
+        const confirmed = [], dropped = [];
         for (const nl of r.new_lessons.slice(0, MAX_NEW_LESSONS)) {
-            const before = L.lessons.length;
-            if (!L.addLesson(nl.text, nl.when) && L.lessons.length > before) added.push(L.lessons.at(-1).text);
+            L.last_twin = null;
+            L.last_dropped = null;
+            if (L.addLesson(nl.text, nl.when)) continue; // refused (too short)
+            if (L.last_twin) { confirmed.push(L.last_twin.text); continue; }
+            added.push(L.lessons.at(-1).text);
+            if (L.last_dropped) dropped.push(L.last_dropped.text);
         }
         for (const s of r.skills) {
             const skill = L.skills[s.name];
@@ -287,7 +297,7 @@ export class Reflection {
             }
         }
         if (flagged.length) L._saveSkills();
-        return { added, forgot, hidden, flagged, unremembered, retagged };
+        return { added, forgot, hidden, flagged, unremembered, retagged, confirmed, dropped };
     }
 
     noteFor(r, c) {
