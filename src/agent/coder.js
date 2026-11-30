@@ -35,8 +35,18 @@ export class Coder {
         mkdirSync('.' + this.fp, { recursive: true });
     }
 
-    noteRun(ok) {
-        this.recent_runs.push({ ok, time: Date.now() });
+    // Records a command or code result. A failure followed, within 15 minutes, by a success at
+    // the same kind of thing (same command, same skill, or code) becomes an automatic lesson.
+    noteRun(ok, kind = 'code', output = '') {
+        const now = Date.now();
+        if (ok) {
+            const failed = this.recent_runs.slice().reverse().find(r => !r.ok && r.kind === kind && now - r.time < 15 * 60 * 1000 && !r.learned);
+            if (failed && output) {
+                failed.learned = true;
+                this.agent.learning?.autoLesson(kind, failed.output, output);
+            }
+        }
+        this.recent_runs.push({ ok, kind, output: String(output || '').slice(0, 1500), time: now });
         if (this.recent_runs.length > 20) this.recent_runs.shift();
     }
 
@@ -68,6 +78,7 @@ export class Coder {
 
         let code = null;
         let no_code_failures = 0;
+        let first_failure = null; // the first try that failed, for an automatic lesson
         for (let i=0; i<MAX_ATTEMPTS; i++) {
             if (this.agent.bot.interrupt_code)
                 return null;
@@ -117,11 +128,13 @@ export class Coder {
                 await executionModule.main(this.agent.bot);
 
                 const problems = ledger.hasProblems(this.agent.bot);
+                const goal_passed = !problems && ledger.counts(this.agent.bot).pass > 0;
                 const code_output = this.agent.actions.getBotOutputSummary();
                 if (problems && fix_attempts < MAX_FIX_ATTEMPTS && i < MAX_ATTEMPTS - 1) {
                     // The code ran, but the world says part of it didn't work. Give the code model
                     // one go at fixing only what failed, with the exact spots and reasons.
                     fix_attempts++;
+                    if (!first_failure) first_failure = '```' + this._sanitizeCode(code) + '```\n' + code_output;
                     this.noteRun(false);
                     console.warn('Code finished, but the result check found failures. Asking for a fix.');
                     messages.push({ role: 'assistant', content: res });
@@ -130,9 +143,12 @@ export class Coder {
                         + 'Write new code that fixes only what failed (use the reasons: e.g. nothing to place on means place a support block first; out of reach means move closer or pillar up), then run the goal check again.' });
                     continue;
                 }
-                this.last_success = problems ? null : { code: this._sanitizeCode(code), task, time: Date.now() };
+                this.last_success = problems ? null : { code: this._sanitizeCode(code), task, time: Date.now(), goal_passed };
+                if (!problems && first_failure)
+                    this.agent.learning?.autoLesson('writing code for: ' + task.slice(0, 200), first_failure, '```' + this._sanitizeCode(code) + '```\n' + code_output);
+                if (!problems) this.agent.learning?.onCodeSuccess(this.last_success);
                 this.last_action = { type: 'code', time: Date.now() };
-                this.noteRun(!problems && !looksFailed(code_output));
+                this.recent_runs.push({ ok: !problems && !looksFailed(code_output), kind: 'code', output: '', time: Date.now(), learned: true });
                 let summary = "Agent wrote this code: \n```" + this._sanitizeCode(code) + "```\nCode Output:\n" + code_output;
                 if (problems)
                     summary += '\nThe job is NOT done. Tell the player plainly what failed and why, then fix it or ask.';
@@ -148,6 +164,7 @@ export class Coder {
                 console.warn('trying again...');
 
                 const code_output = this.agent.actions.getBotOutputSummary();
+                if (!first_failure) first_failure = '```' + this._sanitizeCode(code) + '```\n' + code_output + '\nERROR: ' + e.toString();
 
                 messages.push({
                     role: 'assistant',

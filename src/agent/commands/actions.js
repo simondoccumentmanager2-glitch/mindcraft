@@ -41,7 +41,7 @@ function runAsAction (actionFn, resume = false, timeout = -1) {
             return;
         // Feeds the lesson check in !saveLesson: did this command fail or work?
         if (actionLabel !== 'runSkill')
-            agent.coder?.noteRun(!looksFailed(code_return.message));
+            agent.coder?.noteRun(!looksFailed(code_return.message), actionLabel, code_return.message);
         return code_return.message;
     }
 
@@ -559,10 +559,10 @@ export const actionsList = [
             }
             try {
                 await learning.callable()[skill_name](agent.bot, args);
-                agent.coder.noteRun(!looksFailed(agent.bot.output));
+                agent.coder.noteRun(!looksFailed(agent.bot.output), 'skill ' + skill_name, agent.bot.output);
                 agent.coder.last_action = { type: 'skill', name: skill_name, time: Date.now() };
             } catch (e) {
-                agent.coder.noteRun(false);
+                agent.coder.noteRun(false, 'skill ' + skill_name, agent.bot.output + '\n' + e);
                 throw e;
             }
         })
@@ -581,36 +581,10 @@ export const actionsList = [
             if (agent.learning.skills[skill_name] && !agent.learning.skills[skill_name].starter
                 && agent.learning.skills[skill_name].uses > agent.learning.skills[skill_name].fails)
                 return `A working skill called ${skill_name} already exists. Pick another name, or !deleteSkill it first if the new one is better.`;
-            const system = `You turn Minecraft bot code that just worked into a reusable skill. Rewrite it as the body of
-async function (bot, args), where every coordinate, block name or count that would change next time is read from args
-instead of being hard-coded. Keep the logic that made it work. Keep checks that confirm the result. Use log(bot, ...)
-for a short summary at the end. Return an object with the results; if the job was not fully done, include
-error (a short reason) or failed (a list of what did not work). Available: bot, args, skills, world, Vec3, log, learned. Use await for every async call.
-Do not use console.log, setTimeout, setInterval or imports.
-Reply with only a JSON object, no other text:
-{"params":[{"name":"x1","type":"number","description":"..."}],"code":"...function body..."}
-Param types are number, string or boolean. Use at most 10 params.`;
-            let user = `Skill name: ${skill_name}\nWhat it does: ${description}\nTask it was written for: ${last.task}\nCode that worked:\n${last.code}`;
-            let error = null;
-            for (let attempt = 0; attempt < 2; attempt++) {
-                const turns = [{ role: 'user', content: error ? `${user}\n\nYour last answer had a problem: ${error}\nFix it.` : user }];
-                const res = await agent.prompter.code_model.sendRequest(turns, system);
-                let parsed;
-                try {
-                    const json = res.slice(res.indexOf('{'), res.lastIndexOf('}') + 1);
-                    parsed = JSON.parse(json);
-                } catch (e) {
-                    error = 'the reply was not valid JSON';
-                    continue;
-                }
-                error = await agent.learning.addSkill({ name: skill_name, description, params: parsed.params || [], code: parsed.code }, last.task, last.praised ? 1 : 0);
-                if (!error) {
-                    last.saved = true;
-                    const s = agent.learning.skills[skill_name];
-                    return `Saved skill ${agent.learning.skillSignature(s)}. Next time use !runSkill("${skill_name}", "...") or call learned.${skill_name}(bot, {...}) in code.`;
-                }
-            }
-            return `Could not save the skill: ${error}`;
+            const r = await agent.learning.generalizeAndSave(last, skill_name, description);
+            if (r.error) return `Could not save the skill: ${r.error}`;
+            const s = agent.learning.skills[skill_name];
+            return `Saved skill ${agent.learning.skillSignature(s)}. Next time use !runSkill("${skill_name}", "...") or call learned.${skill_name}(bot, {...}) in code.`;
         }
     },
     {

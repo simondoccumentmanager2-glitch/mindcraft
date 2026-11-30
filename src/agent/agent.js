@@ -354,6 +354,14 @@ export class Agent {
                 break; // empty response ends loop
             }
 
+            // Self-check: don't let a "done" through when the last result check found failures.
+            const done_note = this.learning.checkDoneClaim(res, this.bot);
+            if (done_note) {
+                console.log('[learning] blocked a false done claim:', res);
+                this.history.add('system', done_note);
+                continue;
+            }
+
             let command_name = containsCommand(res);
 
             if (command_name) { // contains query or command

@@ -181,6 +181,9 @@ export class ActionManager {
             output = 'Action output:\n' + output.toString();
         }
         // The ledger goes after any shortening so the check results are never cut off.
+        const c = ledger.counts(bot);
+        if (c.ok + c.already + c.failed + c.pass + c.fail > 0)
+            bot.last_outcome = { failed: c.failed, fail: c.fail, pass: c.pass, time: Date.now() }; // read by the "done" self-check
         output += ledger.summary(bot);
         ledger.reset(bot);
         bot.output = '';

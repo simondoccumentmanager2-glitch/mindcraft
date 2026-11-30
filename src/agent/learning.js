@@ -13,6 +13,12 @@ import { setProtectedAreas } from './library/protected_areas.js';
 // survive redeploys. Nothing here retrains the model; it changes what goes into its prompts.
 
 const MAX_SKILLS = 60;
+
+// Hand-written starter skills that the engine now does better and in a general way (!fillBox,
+// !scan and the result checks). Removed from Yosi's library unless one of his own skills calls one.
+const RETIRED_STARTERS = ['inspectArea', 'placeRow', 'placeAt', 'farmArea', 'breakArea', 'waterChannel'];
+const LESSON_MIN_GAP_MS = 3 * 60 * 1000;
+const LESSONS_PER_DAY = 15;
 const MAX_LESSONS = 30;
 const MAX_LESSON_CHARS = 200;
 const NAME_RE = /^[a-zA-Z][a-zA-Z0-9]{1,39}$/;
@@ -53,7 +59,16 @@ export class Learning {
                 added++;
             }
         }
+        for (const name of RETIRED_STARTERS) {
+            const s = this.skills[name];
+            if (!s || !s.starter) continue;
+            const usedBy = this.skillNames().filter(n => n !== name && (this.skills[n].code || '').includes('learned.' + name));
+            if (usedBy.length) { if (!s.retired) { s.retired = true; added++; } }
+            else { delete this.skills[name]; added++; }
+        }
         if (added) this._saveSkills();
+        this.lesson_times = [];
+        this.success_history = []; // recent code that worked, to spot jobs done twice
         console.log(`[learning] ${Object.keys(this.skills).length} skills, ${this.lessons.length} lessons loaded from ${this.dir}`);
     }
 
@@ -89,6 +104,11 @@ export class Learning {
         return Object.keys(this.skills).filter(n => !n.startsWith('_'));
     }
 
+    // Skills shown to the model: not retired, not failing.
+    visibleSkills() {
+        return this.skillNames().map(k => this.skills[k]).filter(s => !s.retired && this.isReliable(s));
+    }
+
     // ---------- skills ----------
 
     // A skill is hidden from prompts once it has clearly failed more than it worked.
@@ -109,7 +129,7 @@ export class Learning {
     }
 
     relevantSkills(text, n) {
-        const list = this.skillNames().map(k => this.skills[k]).filter(s => this.isReliable(s));
+        const list = this.visibleSkills();
         if (!text) return list.slice(0, n);
         return list
             .map(s => ({ s, score: wordOverlapScore(text, `${s.name.replace(/([A-Z])/g, ' $1')} ${s.description}`)
@@ -299,9 +319,114 @@ export class Learning {
         if (last.type === 'code' && coder.last_success && !coder.last_success.saved) {
             coder.last_success.praised = true;
             coder.last_action = null;
-            return `${from} praised the code you just ran. Save it now with !saveSkill so you can reuse it.`;
+            this.autoSave(coder.last_success, 'praised by ' + from);
+            return `${from} praised the code you just ran, so it is being saved as a skill automatically.`;
         }
         return null;
+    }
+
+    // ---------- automatic learning ----------
+    // These run in the background (never block the bot) and each costs at most one API call.
+
+    // Turns code into a reusable, named skill. name/description are optional: without them the
+    // code model picks them. Used by !saveSkill and by the automatic saves below.
+    async generalizeAndSave(last, name = null, description = null) {
+        const system = `You turn Minecraft bot code that just worked into a reusable skill. Rewrite it as the body of
+async function (bot, args), where every coordinate, block name or count that would change next time is read from args
+instead of being hard-coded. Keep the logic that made it work. Keep checks that confirm the result. Use log(bot, ...)
+for a short summary at the end. Return an object with the results; if the job was not fully done, include
+error (a short reason) or failed (a list of what did not work). Available: bot, args, skills, world, Vec3, log, learned.
+Use await for every async call. Do not use console.log, setTimeout, setInterval or imports.
+Reply with only a JSON object, no other text:
+{"name":"camelCaseName","description":"what it does and when to use it, one sentence","params":[{"name":"x1","type":"number","description":"..."}],"code":"...function body..."}
+Param types are number, string or boolean. Use at most 10 params.`;
+        const user = (name ? `Skill name: ${name}\nWhat it does: ${description}\n` : `Existing skill names (do not reuse): ${this.skillNames().join(', ') || 'none'}\n`)
+            + `Task it was written for: ${last.task}\nCode that worked:\n${last.code}`;
+        let error = null;
+        for (let attempt = 0; attempt < 2; attempt++) {
+            const turns = [{ role: 'user', content: error ? `${user}\n\nYour last answer had a problem: ${error}\nFix it.` : user }];
+            const res = await this.agent.prompter.code_model.sendRequest(turns, system);
+            let parsed;
+            try {
+                parsed = JSON.parse(res.slice(res.indexOf('{'), res.lastIndexOf('}') + 1));
+            } catch (e) {
+                error = 'the reply was not valid JSON';
+                continue;
+            }
+            const finalName = name || parsed.name;
+            if (!name && this.skills[finalName]) { error = `the name ${finalName} is taken`; continue; }
+            error = await this.addSkill({ name: finalName, description: description || parsed.description, params: parsed.params || [], code: parsed.code },
+                last.task, last.praised ? 1 : 0);
+            if (!error) {
+                last.saved = true;
+                return { name: finalName };
+            }
+        }
+        return { error };
+    }
+
+    autoSave(last, why) {
+        if (!last || last.saved || last.saving) return;
+        last.saving = true;
+        this.generalizeAndSave(last).then(r => {
+            last.saving = false;
+            if (r.error) { console.log(`[learning] auto-save failed (${why}): ${r.error}`); return; }
+            console.log(`[learning] auto-saved skill ${r.name} (${why})`);
+            this.agent.history.add('system', `Your code was saved as the skill ${this.skillSignature(this.skills[r.name])} (${why}). Use !runSkill next time.`);
+        }).catch(e => { last.saving = false; console.warn('[learning] auto-save error:', e.message); });
+    }
+
+    // Called when generated code ran and its result check passed. If a similar job already worked
+    // once before and wasn't saved, this is the second time: save it.
+    onCodeSuccess(last) {
+        if (!last || !last.goal_passed) return;
+        const twin = this.success_history.find(p => !p.saved && wordOverlapScore(p.task, last.task) >= 0.3);
+        this.success_history.push(last);
+        if (this.success_history.length > 20) this.success_history.shift();
+        if (twin) {
+            twin.saved = true;
+            this.autoSave(last, 'the same kind of job worked twice');
+        }
+    }
+
+    // A failure followed by a success at the same kind of thing: ask the chat model, once, what
+    // made the difference, and keep that as a lesson. Rate limited.
+    autoLesson(kind, failed, worked) {
+        const now = Date.now();
+        this.lesson_times = this.lesson_times.filter(t => now - t < 24 * 60 * 60 * 1000);
+        if (this.lesson_times.length >= LESSONS_PER_DAY) return;
+        if (this.lesson_times.length && now - this.lesson_times[this.lesson_times.length - 1] < LESSON_MIN_GAP_MS) return;
+        this.lesson_times.push(now);
+        const system = `You help a Minecraft bot learn from its own mistakes. It tried something, it failed, then a later try worked.
+Write ONE general lesson (under 180 characters) about what made the difference, useful next time in a different place.
+No coordinates, no names of players, no story. If the difference was just luck or nothing general can be learned, reply exactly NONE.`;
+        const clip = (t) => String(t || '').slice(0, 1500);
+        const user = `Kind of action: ${kind}\n\nFAILED TRY:\n${clip(failed)}\n\nTRY THAT WORKED:\n${clip(worked)}`;
+        this.agent.prompter.chat_model.sendRequest([{ role: 'user', content: user }], system).then(res => {
+            const text = String(res || '').replace(/<\/?think>[\s\S]*?(<\/think>)?/g, '').trim().split('\n')[0].trim();
+            if (!text || /^none\b/i.test(text) || text.length < 12) { console.log('[learning] no lesson from', kind); return; }
+            const err = this.addLesson(text);
+            if (!err) {
+                console.log(`[learning] auto lesson (${kind}): ${text}`);
+                this.agent.history.add('system', `You learned a lesson from that: ${text}`);
+            }
+        }).catch(e => console.warn('[learning] auto lesson error:', e.message));
+    }
+
+    // ---------- checking "done" claims ----------
+
+    // If Yosi says a job is done while the last result check showed failures, stop the message
+    // and tell him. Returns the note to give him, or null to let the message through.
+    checkDoneClaim(message, bot) {
+        const o = bot.last_outcome;
+        if (!o || Date.now() - o.time > 3 * 60 * 1000) return null;
+        if (!(o.failed > 0 || o.fail > 0)) return null;
+        const m = String(message || '').toLowerCase();
+        if (/\b(not|isn't|wasn't|n't|failed|couldn't|missing|except|but)\b/.test(m)) return null;
+        if (!/\b(done|finished|complete|completed|built|all set|in place|ready|it's up|tilled|planted|placed)\b/.test(m)) return null;
+        bot.last_outcome = null; // only once per result
+        return `Self-check: you were about to say the job is done, but the last RESULT CHECK found ${o.failed || 0} failed action(s) and ${o.fail || 0} failed goal check(s). `
+            + 'Tell the player honestly what is not done yet, then fix it or ask.';
     }
 
     // ---------- protected areas ----------
@@ -383,7 +508,7 @@ export class Learning {
     }
 
     conversingPromptText(recent) {
-        const names = this.skillNames().map(k => this.skills[k]).filter(s => this.isReliable(s));
+        const names = this.visibleSkills();
         let out = '';
         if (names.length)
             out += 'Your saved skills (run with !runSkill, no code needed; check these before saying you can\'t do something):\n'
