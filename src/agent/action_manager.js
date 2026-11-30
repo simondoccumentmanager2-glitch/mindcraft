@@ -24,8 +24,11 @@ export class ActionManager {
         }
     }
 
-    async stop() {
+    async stop(by = null) {
         if (!this.executing) return;
+        // Who asked for the stop ("mode:unstuck", or the next command), so the stopped action's
+        // report can say what stopped it.
+        if (by) this.stopper = by;
         const timeout = setTimeout(() => {
             this.agent.cleanKill('Code execution refused stop after 10 seconds. Killing process.');
         }, 10000);
@@ -88,7 +91,8 @@ export class ActionManager {
             if (this.executing) {
                 console.log(`action "${actionLabel}" trying to interrupt current action "${this.currentActionLabel}"`);
             }
-            await this.stop();
+            await this.stop(actionLabel);
+            this.stopper = null; // the stopped action has read it by now
 
             // clear bot logs and reset interrupt code
             this.agent.clearBotLogs();
@@ -104,6 +108,7 @@ export class ActionManager {
 
             // start the action
             await actionFn();
+            const stopped_by = this.stopper;
             this._closeLeftoverWindow(actionLabel);
 
             // mark action as finished + cleanup
@@ -124,8 +129,9 @@ export class ActionManager {
             }
 
             // return action status report
-            return { success: true, message: output, interrupted, timedout };
+            return { success: true, message: output, interrupted, timedout, stopped_by };
         } catch (err) {
+            const stopped_by = this.stopper;
             this._closeLeftoverWindow(actionLabel);
             this.executing = false;
             this.currentActionLabel = '';
@@ -148,7 +154,7 @@ export class ActionManager {
             if (!interrupted) {
                 this.agent.bot.emit('idle');
             }
-            return { success: false, message, interrupted, timedout: false };
+            return { success: false, message, interrupted, timedout: false, stopped_by };
         }
     }
 

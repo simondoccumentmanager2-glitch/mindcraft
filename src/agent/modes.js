@@ -1,8 +1,10 @@
 import * as skills from './library/skills.js';
 import * as world from './library/world.js';
+import * as ledger from './library/ledger.js';
 import * as mc from '../utils/mcdata.js';
 import settings from './settings.js'
 import convoManager from './conversation.js';
+import { readFileSync, writeFileSync } from 'fs';
 
 async function say(agent, message) {
     agent.bot.modes.behavior_log += message + '\n';
@@ -129,7 +131,7 @@ const modes_list = [
                 this.stuck_time = 0;
                 execute(this, agent, async () => {
                     const crashTimeout = setTimeout(() => { agent.cleanKill("Got stuck and couldn't get unstuck") }, 10000);
-                    await skills.moveAway(bot, 5);
+                    await skills.moveAway(bot, 5, 9000); // within the 10 s crash timeout
                     clearTimeout(crashTimeout);
                     say(agent, 'I\'m free.');
                 });
@@ -308,16 +310,43 @@ const modes_list = [
     }
 ];
 
+// What a mode did, for the behavior log (it reaches the AI with the next message). Modes move him,
+// fight and pick things up without being asked: at 14:39 unstuck took him 5 blocks back down his
+// shaft, and with only "I'm stuck! I'm free." to go on he took that for progress upward.
+export function modeReport(bot, start) {
+    const fmt = p => `(${Math.floor(p.x)}, ${Math.floor(p.y)}, ${Math.floor(p.z)})`;
+    let text = (bot.output || '').replace(/\s*\n\s*/g, ' ').trim();
+    if (text.length > 250) text = text.slice(0, 250) + '...';
+    const changes = (ledger.changesText(bot) + ledger.inventoryText(bot)).replace(/\s*\n\s*/g, ' ').trim();
+    if (changes) text += (text ? ' ' : '') + changes;
+    const end = bot.entity.position;
+    if (start && start.distanceTo(end) >= 1) {
+        const dy = Math.floor(end.y) - Math.floor(start.y);
+        const updown = dy <= -2 ? `, ${-dy} blocks lower` : dy >= 2 ? `, ${dy} blocks higher` : '';
+        if (text.includes(fmt(end))) { if (updown) text += ` That is${updown.slice(1)} than before.`; }
+        else text += ` You went from ${fmt(start)} to ${fmt(end)}${updown}.`;
+    }
+    return text;
+}
+
 async function execute(mode, agent, func, timeout=-1) {
     if (agent.self_prompter.isActive())
         agent.self_prompter.stopLoop();
     let interrupted_action = agent.actions.currentActionLabel;
     mode.active = true;
+    const start = agent.bot.entity.position.clone();
+    let report = '';
     let code_return = await agent.actions.runAction(`mode:${mode.name}`, async () => {
-        await func();
+        try {
+            await func();
+        } finally {
+            try { report = modeReport(agent.bot, start); } // before the action's logs are cleared
+            catch (err) { console.log('mode report failed:', err.message); }
+        }
     }, { timeout });
     mode.active = false;
     console.log(`Mode ${mode.name} finished executing, code_return: ${code_return.message}`);
+    if (report) agent.bot.modes.behavior_log += `[${mode.name} mode] ${report}\n`;
 
     let should_reprompt = 
         interrupted_action && // it interrupted a previous action
@@ -437,6 +466,22 @@ class ModeController {
     }
 }
 
+// Modes the AI switched on or off itself are kept across restarts: after the 15:09 restart item
+// collecting was back on while his memory said "Item pickup off".
+function modeChoicesPath() { return `./bots/${_agent.name}/mode_choices.json`; }
+function loadModeChoices() {
+    try { return JSON.parse(readFileSync(modeChoicesPath(), 'utf8')); } catch (err) { return {}; }
+}
+export function rememberModeChoice(mode_name, on) {
+    try {
+        const choices = loadModeChoices();
+        choices[mode_name] = on;
+        writeFileSync(modeChoicesPath(), JSON.stringify(choices, null, 2));
+    } catch (err) {
+        console.log('could not save the mode choice:', err.message);
+    }
+}
+
 export function initModes(agent) {
     _agent = agent;
     // the mode controller is added to the bot object so it is accessible from anywhere the bot is used
@@ -447,5 +492,10 @@ export function initModes(agent) {
     let modes_json = agent.prompter.getInitModes();
     if (modes_json) {
         agent.bot.modes.loadJson(modes_json);
+    }
+    const chosen = loadModeChoices();
+    if (Object.keys(chosen).length) {
+        agent.bot.modes.loadJson(chosen);
+        console.log('Modes set by the AI earlier:', JSON.stringify(chosen));
     }
 }

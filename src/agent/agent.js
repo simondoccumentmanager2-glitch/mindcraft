@@ -319,6 +319,16 @@ export class Agent {
         }
 
         if (!self_prompt && !from_other_bot) { // from user, check for forced commands
+            // A player's bare "stop" halts the running command at once, before the AI answers.
+            // At 15:07 Simon's "stop" took 10 s: each new message he sent dropped the AI's
+            // half-written "!stop", and moveAway kept digging in the meantime.
+            const nameRe = this.name.replace(/[^A-Za-z0-9_]/g, '');
+            if (this.actions.executing && new RegExp(`^\\s*(${nameRe}[\\s,]+)?stop[\\s.!]*$`, 'i').test(message)) {
+                const label = this.actions.currentActionLabel;
+                await this.actions.stop();
+                this.actions.cancelResume();
+                await this.history.add('system', `${source} said "${message.trim()}", so your running command (${label.replace(/^action:/, '!')}) was stopped at once.`);
+            }
             const user_command_name = containsCommand(message);
             if (user_command_name) {
                 if (!commandExists(user_command_name)) {

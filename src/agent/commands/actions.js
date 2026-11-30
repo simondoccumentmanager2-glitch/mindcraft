@@ -6,6 +6,7 @@ import settings from '../settings.js';
 import convoManager from '../conversation.js';
 import { looksFailed, repeatNote } from '../learning.js';
 import { clip } from '../experience.js';
+import { rememberModeChoice } from '../modes.js';
 
 
 function runAsAction (actionFn, resume = false, timeout = -1) {
@@ -60,12 +61,16 @@ function runAsAction (actionFn, resume = false, timeout = -1) {
             });
         }
         if (code_return.interrupted && !code_return.timedout) {
-            // Stopped (by !stop or another command): record what got done before the stop, so
-            // Yosi knows without re-scanning. History only; no extra AI turn.
+            // Stopped (by !stop, another command or a mode): record what got done before the stop,
+            // so Yosi knows without re-scanning. History only; no extra AI turn.
             // The caller still logs "got: undefined"; this line shows what Yosi was told.
-            console.log(`[action] ${command} was stopped partway.${code_return.message ? ' ' + code_return.message.replace(/\n/g, ' | ') : ' Nothing was done yet.'}`);
-            if (code_return.message)
-                await agent.history.add('system', `${command} was stopped partway. ${code_return.message}`);
+            // A mode stops a command without being asked, so it is always named (at 14:39 unstuck
+            // stopped !goToSurface, and what it did next is in the behavior log).
+            const by = code_return.stopped_by?.startsWith('mode:') ? ` by the ${code_return.stopped_by.slice(5)} mode` : '';
+            const done = code_return.message || 'Nothing was done yet.';
+            console.log(`[action] ${command} was stopped partway${by}. ${done.replace(/\n/g, ' | ')}`);
+            if (code_return.message || by)
+                await agent.history.add('system', `${command} was stopped partway${by}. ${done}`);
             return;
         }
         // Feeds the lesson check in !saveLesson: did this command fail or work?
@@ -327,14 +332,24 @@ export const actionsList = [
                 for (const p of piles) goals.push(new pf.goals.GoalInvert(new pf.goals.GoalNear(p.x, p.y, p.z, 2)));
                 return goals.length === 1 ? goals[0] : new pf.goals.GoalCompositeAll(goals);
             };
+            // Walking only: stepping away used to pillar up or bridge, using up the very blocks being
+            // discarded (14:58: 5 of 6 dirt went into a pillar).
             let moved = false;
             for (const d of [5, 3]) {
-                try { await skills.goToGoal(bot, awayGoal(d)); } catch (err) { /* no path from here */ }
+                await skills.walkToGoal(bot, awayGoal(d), 20000);
                 if (bot.interrupt_code) return;
                 if (bot.entity.position.distanceTo(start_loc) >= d - 0.5) { moved = true; break; }
             }
             const fmt = (p) => `(${Math.floor(p.x)}, ${Math.floor(p.y)}, ${Math.floor(p.z)})`;
             if (!moved) skills.log(bot, `No room to move away from ${fmt(start_loc)}; dropping where you stand.`);
+            // Throw toward open space. Thrown against a wall, items land at his feet and are picked
+            // straight back up (14:52 in a cave: 11 discards in a row came back).
+            const open = world.getOpenDirection(bot);
+            if (open.run >= 2) {
+                const me = bot.entity.position;
+                await bot.lookAt(new Vec3(me.x + open.dx * 3, me.y + 2.2, me.z + open.dz * 3));
+            }
+            else skills.log(bot, `There is no open space 2 blocks away on any side of you to throw them into, so they will land at your feet.`);
             const count = () => world.getInventoryCounts(bot)[item_name] || 0;
             const had = count();
             const ok = await skills.discard(bot, item_name, num);
@@ -364,7 +379,10 @@ export const actionsList = [
                     back = count() - (had - tossed);
                 }
             }
-            if (back > 0) skills.log(bot, `${back} of the ${tossed} ${item_name} came back into your inventory.`);
+            if (back > 0) skills.log(bot, (back > tossed
+                    ? `All ${tossed} ${item_name} came back into your inventory, plus ${back - tossed} more that were already on the ground.`
+                    : `${back} of the ${tossed} ${item_name} came back into your inventory.`)
+                + (back >= tossed ? ` Dropping does not get rid of items in this spot${open.run < 2 ? ': there is no open space around you to throw them into' : ''}.` : ''));
         })
     },
     {
@@ -536,6 +554,7 @@ export const actionsList = [
             if (modes.isOn(mode_name) === on)
             return `Mode ${mode_name} is already ${on ? 'on' : 'off'}.`;
             modes.setOn(mode_name, on);
+            rememberModeChoice(mode_name, on); // kept across restarts
             return `Mode ${mode_name} is now ${on ? 'on' : 'off'}.`;
         }
     },

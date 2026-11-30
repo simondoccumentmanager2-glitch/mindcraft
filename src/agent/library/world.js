@@ -668,3 +668,19 @@ export function getLocalMap(bot, radius = 5) {
     }
     return lines.join('\n');
 }
+
+// The horizontal direction with the most open space (feet and head level), up to 4 blocks.
+export function getOpenDirection(bot) {
+    const me = bot.entity.position.floored();
+    const clear = (b) => b != null && b.boundingBox === 'empty';
+    let best = { dx: 0, dz: 0, run: 0 };
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+        let run = 0;
+        for (let k = 1; k <= 4; k++) {
+            if (!clear(bot.blockAt(me.offset(dx * k, 0, dz * k))) || !clear(bot.blockAt(me.offset(dx * k, 1, dz * k)))) break;
+            run = k;
+        }
+        if (run > best.run) best = { dx, dz, run };
+    }
+    return best;
+}

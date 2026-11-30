@@ -41,7 +41,7 @@ export function inventorySnapshot(bot) {
     } catch { return null; }
 }
 
-function inventoryText(bot) {
+export function inventoryText(bot) {
     const a = bot._inv_start, b = inventorySnapshot(bot);
     if (!a || !b) return '';
     const names = new Set([...Object.keys(a.counts), ...Object.keys(b.counts)]);
@@ -93,7 +93,7 @@ function extent(list) {
 
 // "WORLD CHANGES ..." line(s) for the summary; also remembers what appeared, so a later action
 // that removes it can say so.
-function changesText(bot) {
+export function changesText(bot) {
     const ch = [...(bot._changes?.values() || [])].filter(c => c.from !== c.to);
     if (ch.length === 0) return '';
     if (!bot.placed_by_me) bot.placed_by_me = new Map();
