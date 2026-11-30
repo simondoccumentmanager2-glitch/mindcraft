@@ -98,6 +98,12 @@ export class Claude {
         this.upgrade = this.params.upgrade || null;
         this.upgrade_off_reason = null; // set when the stronger model refused a request; base model until restart
         const prices = this.params.prices || {};
+        // How long the cache keeps a three-part prompt's unchanging start: "1h" for the code
+        // prompt, whose start (instructions and all the skill docs) every code request shares but
+        // which often comes more than 5 minutes after the last one. A 1-hour write costs 2x the
+        // input price instead of 1.25x; every read in the hour costs a twentieth and renews it.
+        this.stable_cache = this.params.stable_cache_ttl ? { type: 'ephemeral', ttl: this.params.stable_cache_ttl } : EPHEMERAL;
+        delete this.params.stable_cache_ttl;
         delete this.params.advisor;
         delete this.params.budget;
         delete this.params.upgrade;
@@ -116,6 +122,7 @@ export class Claude {
 
         this.anthropic = new Anthropic(config);
         this.supportsCacheSplit = true; // see _layout()
+        this.supportsUtilityUpgrade = true; // see sendRequest()
         // The end of a three-part prompt goes after the conversation as a system message; if a model
         // refuses those, it goes inside the last turn instead, for as long as the bot runs.
         this.system_messages_ok = true;
@@ -212,8 +219,9 @@ export class Claude {
             let line = `[spend] ${model} $${r.executor_usd.toFixed(5)}`;
             // Output tokens too (thinking included): the line has to show whether a code request's
             // cost is its prompt or its answer.
+            const w1h = usage.cache_creation?.ephemeral_1h_input_tokens || 0;
             if (usage.cache_read_input_tokens || usage.cache_creation_input_tokens)
-                line += ` (cache read ${usage.cache_read_input_tokens || 0}, write ${usage.cache_creation_input_tokens || 0}, uncached ${usage.input_tokens || 0}, out ${usage.output_tokens || 0})`;
+                line += ` (cache read ${usage.cache_read_input_tokens || 0}, write ${usage.cache_creation_input_tokens || 0}${w1h ? ` (1h ${w1h})` : ''}, uncached ${usage.input_tokens || 0}, out ${usage.output_tokens || 0})`;
             else
                 line += ` (in ${usage.input_tokens || 0}, out ${usage.output_tokens || 0})`;
             if (r.advisor_calls > 0)
@@ -280,7 +288,7 @@ export class Claude {
         // A start too short to be cached on its own (the code prompt's) gets no mark of its own,
         // which leaves one more of the API's four marks for the conversation.
         const system = [stable.length >= MIN_CACHED_CHARS || !slow.trim()
-            ? { type: 'text', text: stable, cache_control: EPHEMERAL } : { type: 'text', text: stable }];
+            ? { type: 'text', text: stable, cache_control: this.stable_cache } : { type: 'text', text: stable }];
         if (slow.trim()) system.push({ type: 'text', text: slow, cache_control: EPHEMERAL });
         const messages = endOnUser(turnBlocks(turns));
         const last = messages[messages.length - 1];
@@ -311,7 +319,10 @@ export class Claude {
         return { system, messages, system_message };
     }
 
-    async sendRequest(turns, systemMessage) {
+    // opts.upgrade: a utility prompt (no turns) that may use the stronger model like a chat turn,
+    // while the budget allows. Memory notes do: Haiku's notes lost or bent what the player had said
+    // (live on 30 Nov: "NO digging unless told" stayed after the player narrowed it at 16:31:42).
+    async sendRequest(turns, systemMessage, opts = null) {
         let res = null;
 
         if (this._overMonthlyBudget()) {
@@ -329,8 +340,8 @@ export class Claude {
         }
 
         const base = this._baseModel();
-        // Utility prompts (sent with no turns, such as memory notes) are simple: always the base model.
-        let model = turns.length === 0 ? base : this._pickModel();
+        // Utility prompts (sent with no turns) are simple: the base model, unless opts.upgrade.
+        let model = turns.length === 0 && !opts?.upgrade ? base : this._pickModel();
         let upgraded = model !== base;
         let params = upgraded ? { ...this.params, ...(this.upgrade.params || {}) } : this.params;
         const toBase = () => { model = base; params = this.params; upgraded = false; };

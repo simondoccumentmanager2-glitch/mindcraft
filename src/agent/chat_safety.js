@@ -29,3 +29,12 @@ export function safeChatLines(text, limit = CHAT_LINE_LIMIT) {
     }
     return lines;
 }
+
+// A reply that says nothing: empty, or a few stray characters with no letter of the alphabet, no
+// digit and no command. Asked to answer with just a tab when he has nothing to say, the chat model
+// sometimes writes junk instead: "ΙΎ" at 16:54:13 and "ā€ƒ" at 16:54:55 on 30 Nov, and the second
+// went to chat.
+export function isNoReply(text) {
+    const t = String(text ?? '').trim();
+    return t.length === 0 || (t.length <= 4 && !/[A-Za-z0-9!]/.test(t));
+}

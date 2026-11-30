@@ -23,6 +23,7 @@ export class Coder {
         this.last_success = null;
         this.recent_runs = [];
         this.last_action = null; // what a player's praise refers to
+        this.status = null; // the code job's try being written or run (see generateCode)
 
         readFile(path.join(__dirname, '../../bots/execTemplate.js'), 'utf8', (err, data) => {
             if (err) throw err;
@@ -58,7 +59,18 @@ export class Coder {
         return lastFail !== -1 && runs.slice(lastFail + 1).some(r => r.ok);
     }
 
+    // Which try of a code job is being written or run, for the chat prompt: the player may be told
+    // the code "is still running" only when it is. Seen live on 30 Nov at 16:40:33: he said "The
+    // pillar script is still running" while the third try was still being written.
     async generateCode(agent_history) {
+        try {
+            return await this._generateCode(agent_history);
+        } finally {
+            this.status = null;
+        }
+    }
+
+    async _generateCode(agent_history) {
         this.agent.bot.modes.pause('unstuck');
         lockdown();
         // this message history is transient and only maintained in this function
@@ -82,6 +94,7 @@ export class Coder {
         for (let i=0; i<MAX_ATTEMPTS; i++) {
             if (this.agent.bot.interrupt_code)
                 return null;
+            this.status = { phase: 'writing', attempt: i + 1, of: MAX_ATTEMPTS, since: Date.now() };
             const messages_copy = JSON.parse(JSON.stringify(messages));
             let res = await this.agent.prompter.promptCoding(messages_copy);
             if (this.agent.bot.interrupt_code)
@@ -127,6 +140,7 @@ export class Coder {
 
             try {
                 console.log('Executing code...');
+                this.status = { phase: 'running', attempt: i + 1, of: MAX_ATTEMPTS, since: Date.now() };
                 await executionModule.main(this.agent.bot);
 
                 const problems = ledger.hasProblems(this.agent.bot);
