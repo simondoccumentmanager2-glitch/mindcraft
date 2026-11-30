@@ -510,7 +510,13 @@ export function renderBox(bot, x1, y1, z1, x2, y2, z2, maxBlocks = 600) {
     const [ya, yb] = [Math.min(y1, y2), Math.max(y1, y2)].map(Math.floor);
     const [za, zb] = [Math.min(z1, z2), Math.max(z1, z2)].map(Math.floor);
     const volume = (xb - xa + 1) * (yb - ya + 1) * (zb - za + 1);
-    if (volume > maxBlocks) return `That box is ${volume} blocks; scan at most ${maxBlocks} at a time.`;
+    if (volume > maxBlocks) {
+        const layer = (xb - xa + 1) * (zb - za + 1);
+        const layers = Math.max(1, Math.floor(maxBlocks / layer));
+        return `That box is ${volume} blocks; scan at most ${maxBlocks} at a time.` + (layers <= yb - ya
+            ? ` This area fits ${layers} y level${layers === 1 ? '' : 's'} per scan: start with y${ya}..y${Math.min(yb, ya + layers - 1)}.`
+            : ' Split the area into smaller boxes.');
+    }
     const legend = {};
     const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
     const code = (b) => {
@@ -534,7 +540,36 @@ export function renderBox(bot, x1, y1, z1, x2, y2, z2, maxBlocks = 600) {
             lines.push(`y${y} x${x} z${za}..${zb}: ${row}`);
         }
     }
-    return lines.join('\n') + '\nLegend: .=air ?=not loaded ' + Object.keys(legend).map(k => `${k}=${legend[k]}`).join(' ');
+    return lines.join('\n') + '\nLegend: .=air ?=not loaded ' + Object.keys(legend).map(k => `${k}=${legend[k]}`).join(' ')
+        + describeShape(bot, xa, ya, za, xb, yb, zb);
+}
+
+// A plain-words reading of a box, so the model doesn't have to decode the grid: per y level, how
+// full it is, the open spots on its four sides (gaps in walls) and the solid spots inside it
+// (pillars, leftovers, roof steps).
+function describeShape(bot, xa, ya, za, xb, yb, zb) {
+    if (xb - xa < 2 || zb - za < 2) return '';
+    const solid = (x, y, z) => { const b = bot.blockAt(new Vec3(x, y, z)); return b && !SEE_THROUGH.has(b.name) && b.name !== 'water' && b.name !== 'lava'; };
+    const ranges = (pts) => { // compress a list of [x,z] into short text
+        if (pts.length > 12) return `${pts.length} spots, e.g. ` + pts.slice(0, 6).map(([x, z]) => `(${x},${z})`).join(' ');
+        return pts.map(([x, z]) => `(${x},${z})`).join(' ');
+    };
+    const out = ['\nReading by level (x,z spots):'];
+    for (let y = yb; y >= ya; y--) {
+        const sideOpen = [], inside = [];
+        let sideN = 0, sideSolid = 0, inN = 0;
+        for (let x = xa; x <= xb; x++) for (let z = za; z <= zb; z++) {
+            const onSide = x === xa || x === xb || z === za || z === zb;
+            const s = solid(x, y, z);
+            if (onSide) { sideN++; if (s) sideSolid++; else sideOpen.push([x, z]); }
+            else { inN++; if (s) inside.push([x, z]); }
+        }
+        let line = `y${y}: sides ${sideSolid}/${sideN} solid`;
+        if (sideOpen.length && sideSolid > 0) line += `, open: ${ranges(sideOpen)}`;
+        line += inside.length === 0 ? ', inside empty' : inside.length === inN ? ', inside fully solid' : `, inside solid at: ${ranges(inside)}`;
+        out.push(line);
+    }
+    return out.join('\n');
 }
 
 export function getLocalMap(bot, radius = 5) {
