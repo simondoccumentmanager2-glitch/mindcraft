@@ -369,6 +369,8 @@ export class Agent {
 
         // Handle other user messages
         await this.history.add(source, message);
+        if (!self_prompt && !from_other_bot)
+            this.last_player_message = { text: message, time: Date.now() }; // read by the lesson checks (urgentMoment)
         if (!self_prompt && !from_other_bot && this.learning.isPraise(message)) {
             const note = this.learning.onPraise(source, this.coder);
             if (note) await this.history.add('system', note);

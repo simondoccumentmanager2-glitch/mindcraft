@@ -277,6 +277,29 @@ try {
         'moments and reminders are saved with the lessons, so they survive a restart');
     L.addLesson('Clear only the interior (inset 1): a full footprint fillBox air also removes the wall ring at that height', ['fillWalls']);
     check(L.lessons.filter(l => l.text.startsWith('Clear only')).length === 1 && eave.when.join() === 'fillBox,fillWalls', 'a twin lesson adds its moments to the lesson it repeats');
+    {
+        // No holds in an emergency (15:19:34: a goToSurface held while he sank in a lake).
+        const { agent: ea } = makeAgent();
+        const EL = new Learning(ea);
+        EL.addLesson('Before going to the surface, check the way up is open.', ['goToSurface']);
+        EL.addLesson('Before saying a part is finished, check every spot of it with !scan.', ['claim']);
+        EL.addLesson('Collect only as many blocks as there is room for in the inventory.', ['collectBlocks']);
+        const te = Date.parse('2026-11-30T15:19:34Z');
+        ea.bot = { oxygenLevel: 12, health: 20, entity: {} };
+        check(EL.checkCommandLessons('!goToSurface', 'Swimming up now! !goToSurface()', te) === null, 'losing air: the command runs without a lesson check');
+        ea.bot = { oxygenLevel: 20, health: 9, entity: {} };
+        check(EL.checkCommandLessons('!goToSurface', '!goToSurface()', te) === null, 'badly hurt: no lesson check');
+        ea.bot = { oxygenLevel: 20, health: 20, entity: {} };
+        ea.last_player_message = { text: "QUICK YOU'RE GONNA DIE", time: te - 2000 };
+        check(EL.checkCommandLessons('!goToSurface', '!goToSurface()', te) === null, 'the player shouting: no lesson check');
+        ea.last_player_message = { text: 'follow me up', time: te - 2000 };
+        check(EL.checkCommandLessons('!goToSurface', '!goToSurface()', te)?.includes('check the way up'), 'out of danger, the lesson comes up as before');
+        // One hold for a reply that is both a report and a command (15:17:02 and 15:17:04).
+        const res = { last_outcome: { ok: 0, failed: 1, time: te + 5 * M - 5000 } };
+        const both = EL.checkClaimLessons('Inventory is full, so I will collect a few blocks of stone. !collectBlocks("stone", 64)', res, te + 5 * M);
+        check(both?.includes('check every spot') && both.includes('about !collectBlocks') && both.includes('room for in the inventory'), `the claim hold shows the command's lessons too (${both})`);
+        check(EL.checkCommandLessons('!collectBlocks', '!collectBlocks("stone", 64)', te + 5 * M + 2000) === null, 'so the command is not held again right after');
+    }
 
     // The look-back sets moments: new lessons come with theirs, and old ones get retagged.
     const R = Object.create(Reflection.prototype);

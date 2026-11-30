@@ -186,6 +186,21 @@ export function isTwinLesson(a, b) {
     return shared / (x.length + y.length - shared) >= 0.5 || (shorter >= 6 && shared / shorter >= 0.75);
 }
 
+// Why this is no moment to hold a message for a lesson check, or '' if it is one. A hold costs a
+// round trip (3-5 s): live on 30 Nov at 15:19:34 a goToSurface was held while he sank in a lake and
+// the player shouted "QUICK YOU'RE GONNA DIE".
+export function urgentMoment(bot, lastPlayer, now = Date.now()) {
+    if (bot) {
+        if (typeof bot.oxygenLevel === 'number' && bot.oxygenLevel < 20) return 'losing air';
+        if (typeof bot.health === 'number' && bot.health < 12) return 'hurt';
+        if (bot.entity?.isInLava) return 'in lava';
+    }
+    const t = String(lastPlayer?.text || '');
+    if (lastPlayer && now - lastPlayer.time < 30 * 1000 && (t.match(/[A-Z]/g) || []).length >= 4 && !/[a-z]/.test(t))
+        return 'the player is shouting';
+    return '';
+}
+
 export class Learning {
     constructor(agent) {
         this.agent = agent;
@@ -717,23 +732,37 @@ If the difference was just luck or nothing general can be learned, reply exactly
         return shown;
     }
 
-    // Before an action command runs. Returns the note to give Yosi (the command is held), or null.
-    checkCommandLessons(commandName, message, now = Date.now()) {
-        const name = String(commandName || '').replace(/^!/, '');
+    // The lessons due before the command in message (an action command named commandName, or the
+    // first command in the message), without marking anything. Null when there are none.
+    _commandDue(commandName, message, now) {
+        const msg = String(message || '');
+        const name = String(commandName || (/!([a-zA-Z]\w*)\(/.exec(msg) || [])[1] || '').replace(/^!/, '');
         // Code jobs get their lessons in the code prompt, and stopping must never wait.
         if (!name || name === 'newAction' || name === 'stop' || !this.lessons.length) return null;
-        if (now - (this._last_command_hold || 0) < HOLD_GAP_MS) return null;
         const names = [name];
-        const skill = name === 'runSkill' && /runSkill\(\s*["']([A-Za-z][A-Za-z0-9]*)["']/.exec(String(message || ''));
+        const skill = name === 'runSkill' && /runSkill\(\s*["']([A-Za-z][A-Za-z0-9]*)["']/.exec(msg);
         if (skill) names.push(skill[1]);
-        const msg = String(message || '');
         const call = msg.includes('!' + name) ? msg.slice(msg.indexOf('!' + name)) : msg; // the command and its arguments
         const due = this._dueLessons(names, now, call);
-        if (!due.length) return null;
+        return due.length ? { label: skill ? skill[1] : name, due } : null;
+    }
+
+    _urgent(now) {
+        const why = urgentMoment(this.agent?.bot, this.agent?.last_player_message, now);
+        return why;
+    }
+
+    // Before an action command runs. Returns the note to give Yosi (the command is held), or null.
+    checkCommandLessons(commandName, message, now = Date.now()) {
+        if (now - (this._last_command_hold || 0) < HOLD_GAP_MS) return null;
+        const c = this._commandDue(commandName, message, now);
+        if (!c) return null;
+        const urgent = this._urgent(now);
+        if (urgent) { console.log(`[learning] no lesson check before !${c.label}: ${urgent}`); return null; }
         this._last_command_hold = now;
-        const shown = this._remind(due, message, 'command', now);
+        const shown = this._remind(c.due, message, 'command', now);
         const one = shown.length === 1;
-        return `Lesson check (your command has not run yet, and the player has not seen your message): you learned ${one ? 'this lesson' : 'these lessons'} about !${skill ? skill[1] : name}:\n`
+        return `Lesson check (your command has not run yet, and the player has not seen your message): you learned ${one ? 'this lesson' : 'these lessons'} about !${c.label}:\n`
             + shown.map(l => `- ${l.text}`).join('\n')
             + `\nIf your message already fits ${one ? 'it' : 'them'}, send it again exactly as it was. If not, send a better one. Don't mention this check: the player doesn't see it.`;
     }
@@ -750,12 +779,20 @@ If the difference was just luck or nothing general can be learned, reply exactly
         o.claim_checked = true; // only the first message after each result
         const due = this._dueLessons(['claim'], now, said);
         if (!due.length) return null;
+        const urgent = this._urgent(now);
+        if (urgent) { console.log(`[learning] no lesson check before a claim: ${urgent}`); return null; }
         const shown = this._remind(due, message, 'claim', now);
+        // The message's command is checked in the same hold, so it isn't held a second time
+        // (15:17:02 and 15:17:04 on 30 Nov: one reply, two holds, three paid answers).
+        const c = now - (this._last_command_hold || 0) < HOLD_GAP_MS ? null : this._commandDue(null, message, now);
+        const also = c ? this._remind(c.due.filter(l => !shown.includes(l)), message, 'command', now) : [];
+        this._last_command_hold = now;
         const one = shown.length === 1;
         const quote = said.replace(/\s+/g, ' ');
         return `Lesson check (your message was not sent yet: "${quote.length > 160 ? quote.slice(0, 160) + '…' : quote}"): you learned ${one ? 'this lesson' : 'these lessons'} about telling a player how a job went:\n`
             + shown.map(l => `- ${l.text}`).join('\n')
-            + `\nIf what you were about to say already fits ${one ? 'it' : 'them'}, say it again exactly as it was. If not, do what ${one ? 'it says' : 'they say'} first. Don't mention this check: the player doesn't see it.`;
+            + (also.length ? `\nand ${also.length === 1 ? 'this one' : 'these'} about !${c.label}:\n` + also.map(l => `- ${l.text}`).join('\n') : '')
+            + `\nIf what you were about to say already fits ${one && !also.length ? 'it' : 'them'}, say it again exactly as it was. If not, do what ${one && !also.length ? 'it says' : 'they say'} first. Don't mention this check: the player doesn't see it.`;
     }
 
     // ---------- protected areas ----------
