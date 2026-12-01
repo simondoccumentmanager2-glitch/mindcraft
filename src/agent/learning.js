@@ -30,8 +30,18 @@ const MAX_LESSONS = 30;
 // for new ones, though "need a crafting table first" and "discard in open space" had come up 3 and 4
 // times; one that never came up stayed. At 14:47:04 "Discard drops items at your feet..." went as
 // "came up 0x", though his 14:39:33 plan had followed it ("discard ... here, then walk 8 blocks").
-export function lessonWorth(l) {
-    return 2 * Math.max(0, (l?.confirmed || 1) - 1) + (l?.reminded || 0) + (l?.used || 0);
+// With now given, how often it came up and was followed counts for less the longer ago that last
+// happened: half for every LESSON_FADE_MS. Live on 1 Dec at 15:10:29 the full list held 26 lessons
+// that had come up twice or more, some not since the day before, so the look-back's 4 new lessons
+// had the 4 slots left to share, and one went in the same second it was learned.
+export const LESSON_FADE_MS = 12 * 60 * 60 * 1000;
+function faded(at, now) {
+    const age = now - Date.parse(at || '');
+    return age > 0 ? Math.pow(0.5, age / LESSON_FADE_MS) : 1;
+}
+export function lessonWorth(l, now = null) {
+    const f = (at) => (now === null ? 1 : faded(at, now));
+    return 2 * Math.max(0, (l?.confirmed || 1) - 1) + (l?.reminded || 0) * f(l?.reminded_at) + (l?.used || 0) * f(l?.used_at);
 }
 
 // A lesson learned in the last LESSON_GRACE_MS hasn't had its chance to come up yet, so when the
@@ -40,8 +50,11 @@ export function lessonWorth(l) {
 // added 5 lessons to the full list and 4 of them went in the same second, with the auto lesson from
 // 14:03:27: each new one was "the oldest of the least used" (came up 0x), so he kept one at a time.
 export const LESSON_GRACE_MS = 2 * 60 * 60 * 1000;
+// A lesson learned in the last LESSON_FRESH_MS (the look-back's gap) is not the one to go while an
+// older one can: it has had no chance to come up at all.
+export const LESSON_FRESH_MS = 30 * 60 * 1000;
 export function keepWorth(l, now = Date.now()) {
-    const w = lessonWorth(l);
+    const w = lessonWorth(l, now);
     const age = now - Date.parse(l?.created || '');
     return age >= 0 && age < LESSON_GRACE_MS ? Math.max(w, 1) : w;
 }
@@ -1154,6 +1167,8 @@ LESSON: NONE, unless the two tries show plainly why that lesson is wrong here.`;
         const keep = goal ? goalLessons(this.lessons.map(l => l.text), goal) : new Set();
         let pool = this.lessons.map((_, i) => i).filter(i => !keep.has(i));
         if (!pool.length) pool = this.lessons.map((_, i) => i);
+        const settled = pool.filter(i => !(Date.now() - Date.parse(this.lessons[i].created || '') < LESSON_FRESH_MS));
+        if (settled.length) pool = settled;
         const older = (a, b) => String(a.created || '') < String(b.created || '');
         // The closest near twins, the one worth less (else the older) going into the other.
         let pair = null;
@@ -1177,6 +1192,8 @@ LESSON: NONE, unless the two tries show plainly why that lesson is wrong here.`;
             into.confirmed = (into.confirmed || 1) + Math.max(0, (gone.confirmed || 1) - 1);
             if (gone.reminded) into.reminded = (into.reminded || 0) + gone.reminded;
             if (gone.used) into.used = (into.used || 0) + gone.used;
+            // The counts it takes fade from the newer of the two times (lessonWorth).
+            for (const k of ['reminded_at', 'used_at']) if (gone[k] && !(String(into[k] || '') >= gone[k])) into[k] = gone[k];
             if (gone.when?.length) into.when = normalizeWhen([...(into.when || []), ...gone.when]);
             why = `a lesson much like it stays${into === lesson ? ' (the new one)' : ''}: "${into.text}"`;
         } else {
@@ -1190,7 +1207,7 @@ LESSON: NONE, unless the two tries show plainly why that lesson is wrong here.`;
                 if (wa < wb || (wa === wb && older(a, b))) worst = i;
             }
             [gone] = this.lessons.splice(worst, 1);
-            why = `the oldest of the least used (one from the last ${LESSON_GRACE_MS / 3600000} hours counts as having come up once)`;
+            why = `the oldest of the least used (one from the last ${LESSON_GRACE_MS / 3600000} hours counts as having come up once, and what came up long ago counts for less)`;
         }
         this.last_dropped = gone;
         console.log(`[learning] the lesson list is full (${MAX_LESSONS}), so one went: "${gone.text}" (confirmed ${gone.confirmed || 1}x, came up ${gone.reminded || 0}x${gone.used ? `, followed by ${gone.used} plan${gone.used === 1 ? '' : 's'}` : ''}, learned ${String(gone.created || '').slice(0, 16)}); ${why}`
