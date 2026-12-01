@@ -55,5 +55,12 @@
     "changes": [
       "!endGoal on a goal whose friend asked for what only they can judge (\"make sure i love it\", \"you decide\", \"a lot\") is held until he has shown them what he made and asked what they think; while they haven't answered it is held again, for up to 5 minutes."
     ]
+  },
+  {
+    "id": "f6331c0",
+    "at": "2026-12-01T14:38:35Z",
+    "changes": [
+      "A walk or !getOut that finds no way out while he is in or beside a protected area says so: walks never dig or place blocks inside one. The result gives the way out that way: !unprotectArea the area, and !protectArea it again with the same corners once he is out."
+    ]
   }
 ]
