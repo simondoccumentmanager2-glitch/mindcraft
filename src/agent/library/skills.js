@@ -1583,11 +1583,15 @@ export function walkingMovements(bot) {
     return m;
 }
 
-// A walk never sinks. Live on 1 Dec at 13:00:49 a hop to a spot over a lake left him on the lake
-// floor under it for 20 s, until his air was down to 5 of 20 and a mode pulled him out. Once his head
-// has been under water long enough to use a quarter of his air (or 7 s), the walk stops, he comes up
-// and walks onto dry ground nearby, and then the walk says what happened.
-const AIR_LOW = 15; // of 20
+// A walk never drowns him. Live on 1 Dec at 13:00:49 a hop to a spot over a lake left him on the lake
+// floor under it for 20 s, until his air was down to 5 of 20 and a mode pulled him out. Walks now plan
+// his air: a way under water is taken only with the air to swim it (the pathfinder counts it), and
+// is planned again from his real air at each new search. This is the backstop: when his air is down
+// to AIR_LOW on a planned dive (12 s at most), or to AIR_SINKING when he sank where the walk did not
+// mean to go under (7 s at most), the walk stops, he comes up and walks onto dry ground nearby, and
+// then the walk says what happened.
+const AIR_LOW = 6; // of 20: about 4 s of air left, on a dive the walk planned
+const AIR_SINKING = 15; // of 20: sinking where the walk did not mean to go under (or 7 s of it)
 function headUnderWater(bot) {
     try { return world.isWet(bot.blockAt(bot.entity.position.offset(0, 1.62, 0))); } catch { return false; }
 }
@@ -1599,7 +1603,9 @@ function watchUnderwater(bot, onSunk) {
             if (!headUnderWater(bot)) { since = 0; return; }
             since ||= Date.now();
             const air = bot.oxygenLevel;
-            if ((air != null && air <= AIR_LOW) || Date.now() - since > 7000) {
+            const planned = bot.pathfinder?.swimmingUnder === true;
+            const low = planned ? AIR_LOW : AIR_SINKING;
+            if ((air != null && air <= low) || Date.now() - since > (planned ? 12000 : 7000)) {
                 clearInterval(timer);
                 onSunk({ air: air ?? null, at: bot.entity.position.clone(), secs: Math.max(1, Math.round((Date.now() - since) / 1000)) });
                 try { bot.pathfinder.setGoal(null); } catch { /* not walking */ } // a gentle stop never comes while sinking
@@ -1626,6 +1632,24 @@ async function outOfWater(bot) {
     }
     return up ? `you came up for air at ${creatures.fmtPos(bot.entity.position)}; there is no dry ground within 16 blocks`
         : `there is no open air straight above you at ${creatures.fmtPos(bot.entity.position)} (air ${bot.oxygenLevel ?? '?'} of 20)`;
+}
+
+// A walk ends with his head out of the water, unless the spot asked for is itself under water (to dig
+// or pick something up there): then he stays, and the result says how much air he has.
+async function endOfWalkInWater(bot, goal) {
+    if (!headUnderWater(bot)) return;
+    try {
+        // Stay under only if no spot higher up in this column, with the head out, would do as well.
+        const p = bot.entity.position.floored();
+        let stay = goal?.isEnd?.(p);
+        for (let dy = 1; stay && dy <= 6; dy++) {
+            const q = p.offset(0, dy, 0);
+            if (!goal.isEnd(q)) break;
+            if (!world.isWet(bot.blockAt(q.offset(0, 1, 0)))) stay = false;
+        }
+        if (stay) return;
+    } catch { /* not a block goal */ }
+    await surfaceForAir(bot);
 }
 
 function sunkWords(sunk) {
@@ -1660,7 +1684,7 @@ export async function walkToGoal(bot, goal, timeoutMs = 60000) {
                     bot.pathfinder.goto(goal),
                     new Promise((_, reject) => { timer = setTimeout(() => { timedOut = true; reject(new Error('timed out')); }, Math.max(1000, timeoutMs - (Date.now() - t0))); }),
                 ]);
-                if (headUnderWater(bot)) await surfaceForAir(bot); // never ends with his head under water
+                await endOfWalkInWater(bot, goal);
                 return true;
             } catch (err) {
                 if (timedOut) bot.pathfinder.setGoal(null);
@@ -1729,7 +1753,7 @@ export async function goToGoal(bot, goal) {
             if (tow.length) towWatch = creatures.watchFollowers(bot, tow, (b) => { behind = b; });
             try {
                 await bot.pathfinder.goto(goal);
-                if (headUnderWater(bot)) await surfaceForAir(bot); // never ends with his head under water
+                await endOfWalkInWater(bot, goal);
                 return true;
             } catch (err) {
                 // A stop ends the walk with the pathfinder's "goal was changed" or "path was stopped".
@@ -1969,7 +1993,7 @@ function spotWords(x, y, z) {
 function wadingNote(bot) {
     try {
         if (!bot.entity.isInWater && !world.isWet(bot.blockAt(bot.entity.position.floored()))) return '';
-        return headUnderWater(bot) ? ` Your head is under water here (air ${bot.oxygenLevel ?? '?'} of 20).`
+        return headUnderWater(bot) ? ` Your head is under water here (air ${bot.oxygenLevel ?? '?'} of 20${bot.oxygenLevel != null ? `, about ${Math.round(bot.oxygenLevel * 0.75)} s before you start drowning` : ''}).`
             : ' You are in water here: !getOut gets you onto dry ground.';
     } catch { return ''; }
 }
@@ -3616,6 +3640,14 @@ export function standingSpot(bot, x, y, z, closeness = 2) {
     if (wet(feet)) {
         let top = fy;
         while (top < fy + 64 && wet(at(top + 1))) top++;
+        // A spot below the surface is asked for on purpose (something on the floor of a pond): he swims
+        // down to it. Live on 1 Dec at 14:54 a flint 3 blocks down could be reached only by code, since
+        // walks always went to the shore. Walks plan his air under water. The surface block itself, as
+        // a guessed height for a hop over a lake, still goes to the shore.
+        if (top > fy) {
+            const below = top - fy;
+            return { y: fy, note: `${here} is under water, ${below} block${below === 1 ? '' : 's'} below the surface (y=${top}): swimming down to it.` };
+        }
         if (depthAt(top) >= 2) return overWater(top);
     }
     if (solid(feet) && !tree(feet)) {
@@ -3960,6 +3992,17 @@ export async function buildPlan(bot, plan, timeLimitSeconds=600, onlyEmpty=false
     return { done: left.length === 0, total: all.length, left, missing, kept };
 }
 
+function straightUpOpen(bot) {
+    // Air over the water straight above him, within 24 blocks.
+    const p = bot.entity.position.floored();
+    for (let y = p.y + 1; y <= p.y + 25; y++) {
+        const b = bot.blockAt(new Vec3(p.x, y, p.z));
+        if (!b) return false;
+        if (!world.isWet(b)) return b.boundingBox === 'empty';
+    }
+    return false;
+}
+
 async function racePath(bot, goal, movements, timeoutMs) {
     // Walk to a goal with the given movements, giving up after timeoutMs. Returns '' when the goal
     // was reached, otherwise why not.
@@ -3980,19 +4023,13 @@ async function racePath(bot, goal, movements, timeoutMs) {
     }
 }
 
-async function surfaceForAir(bot, maxMs = 5000) {
-    // Swim straight up until your head is out of the water, if there is air above within 24 blocks.
-    // Returns true when your head is out.
+async function surfaceForAir(bot, maxMs = 5000, orSwim = true) {
+    // Swim straight up until your head is out of the water, if there is air above within 24 blocks;
+    // if not (a roof over the water), swim to the nearest spot with air. Returns true when your head is out.
     const eye = () => bot.blockAt(bot.entity.position.offset(0, 1.62, 0));
     if (!world.isWet(eye())) return true;
-    const p = bot.entity.position.floored();
-    let open = false;
-    for (let y = p.y + 1; y <= p.y + 25; y++) {
-        const b = bot.blockAt(new Vec3(p.x, y, p.z));
-        if (!b) break;
-        if (!world.isWet(b)) { open = b.boundingBox === 'empty'; break; }
-    }
-    if (!open) return false;
+    if (orSwim && !straightUpOpen(bot)) return !(await breathe(bot, maxMs + 5000));
+    if (!straightUpOpen(bot)) return false;
     bot.setControlState('jump', true);
     const t0 = Date.now();
     while (Date.now() - t0 < maxMs && world.isWet(eye()) && !bot.interrupt_code) await new Promise(r => setTimeout(r, 100));
@@ -4000,11 +4037,118 @@ async function surfaceForAir(bot, maxMs = 5000) {
     return !world.isWet(eye());
 }
 
+// Goals for getting out of water. Each node is a spot for his feet.
+function breathGoal(bot) {
+    // His eyes are in the block above his feet: out of the water there, he breathes.
+    return {
+        heuristic: () => 0,
+        // (A node's blocks are passable once the path has dug them, so only water counts here.)
+        isEnd: (n) => { const h = bot.blockAt(new Vec3(n.x, n.y + 1, n.z)); return !!h && !world.isWet(h); },
+        hasChanged: () => false, isValid: () => true,
+    };
+}
+
+function dryGoal(bot, spots) {
+    // Any dry spot to stand on: a dry solid floor, feet and head out of water. Guided to the nearest
+    // dry spots seen, but any dry spot on the way counts (24 nearest spots used to be the only goals,
+    // and getOut "took too long" when those were up a steep bank).
+    // (Feet and head blocks are passable once the path has dug them: a spot in the bank counts.)
+    const dry = (b) => !!b && !world.isWet(b) && !/lava|fire/.test(b.name);
+    return {
+        heuristic: (n) => {
+            let best = Infinity;
+            for (const sp of spots) best = Math.min(best, Math.hypot(sp.x - n.x, sp.z - n.z) + Math.abs(sp.y - n.y));
+            return best === Infinity ? 0 : best;
+        },
+        isEnd: (n) => {
+            const floor = bot.blockAt(new Vec3(n.x, n.y - 1, n.z));
+            return !!floor && floor.boundingBox === 'block' && !world.isWet(floor) && floor.name !== 'magma_block'
+                && dry(bot.blockAt(new Vec3(n.x, n.y, n.z))) && dry(bot.blockAt(new Vec3(n.x, n.y + 1, n.z)));
+        },
+        hasChanged: () => false, isValid: () => true,
+    };
+}
+
+// Walk a goal: search first (so "no way" comes back in a second, not after a long timeout), then go.
+// Returns '' when reached, else why not.
+async function planAndGo(bot, goal, movements, ms) {
+    const found = await searchPath(bot, movements, goal, Math.min(3000, ms));
+    if (bot.interrupt_code) return 'you were told to stop';
+    if (!found || found.status === 'noPath') return 'no way found';
+    if (found.status === 'success' && found.path.length === 0) return '';
+    return await racePath(bot, goal, movements, ms);
+}
+
+// Get his head above water: straight up if that is open, else the nearest spot with air he can swim
+// to on the air he has, else digging up through what is over him. Live on 1 Dec at 14:36 surfacing
+// looked only straight up, and under a roof of dirt his air ran to 0.
+async function breathe(bot, ms = 15000) {
+    if (!headUnderWater(bot)) return '';
+    if (await surfaceForAir(bot, 4000, false)) return '';
+    const goal = breathGoal(bot);
+    let why = await planAndGo(bot, goal, walkingMovements(bot), ms);
+    if (why && !bot.interrupt_code && headUnderWater(bot)) why = await planAndGo(bot, goal, safeMovements(bot), ms);
+    if (!why && headUnderWater(bot)) await surfaceForAir(bot, 3000, false); // at the spot: up the last bit
+    if (!headUnderWater(bot)) return '';
+    return why || 'head still under water';
+}
+
+// getOut from water. Breathe first when the head is under; then onto dry ground: swimming (on the
+// surface or under water, on the air he has), then by putting a block into the water to climb onto
+// or digging a step into the bank. His air is watched on the way: low, he breathes again first.
+async function outOfWaterPlanned(bot, start, left, top) {
+    const where = (p) => `(${Math.floor(p.x)}, ${Math.floor(p.y)}, ${Math.floor(p.z)})`;
+    const fp = start.floored();
+    if (headUnderWater(bot)) {
+        const air = bot.oxygenLevel;
+        const why = await breathe(bot, Math.min(left(), 15000));
+        log(bot, why ? `Could not come up for air (${why}; air ${bot.oxygenLevel ?? '?'} of 20).` : `Came up for air${air != null ? ` (air was ${air} of 20)` : ''}.`);
+        if (bot.interrupt_code) return false;
+    }
+    let surf = fp.y;
+    while (surf < fp.y + 24 && world.isWet(bot.blockAt(new Vec3(fp.x, surf + 1, fp.z)))) surf++;
+    // As far as he can see: the loaded world around him (a 16-block search gave up in a lake with
+    // land 35 blocks away).
+    const spots = world.dryStandingSpots(bot, fp, 64, fp.y - 8, surf + 4, 200).slice(0, 200);
+    const goal = dryGoal(bot, spots);
+    let why = '', how = '';
+    for (const [m, label] of [[walkingMovements(bot), 'swimming'], [safeMovements(bot), 'with a block placed or dug']]) {
+        for (let tries = 0; tries < 3 && !bot.interrupt_code; tries++) {
+            let sunk = null;
+            const watch = watchUnderwater(bot, (x) => { sunk = x; });
+            try {
+                why = await planAndGo(bot, goal, m, Math.min(left(), 30000));
+            } finally {
+                watch.stop();
+            }
+            if (!why) { how = label; break; }
+            if (!sunk) break;
+            const b = await breathe(bot, Math.min(left(), 10000)); // low on air on the way: breathe, then on
+            log(bot, `Air was down to ${sunk.air ?? '?'} of 20 at ${where(sunk.at)}; ` + (b ? `could not come up for air (${b}).` : 'came up for air.'));
+        }
+        if (!why || bot.interrupt_code || why === 'you were told to stop') break;
+    }
+    const p = bot.entity.position;
+    if (!why) {
+        log(bot, `Got out of the water onto dry ground at ${where(p)}, ${Math.round(p.distanceTo(start))} blocks from ${where(start)}${how === 'swimming' ? '' : ` (${how})`}.`);
+        if (top) ledger.record(bot, 'ok', 'get out of the water', p.floored());
+        return true;
+    }
+    if (headUnderWater(bot)) await surfaceForAir(bot);
+    const head = headUnderWater(bot) ? `, head under water, air ${bot.oxygenLevel ?? '?'} of 20` : ', head above the water';
+    const seen = spots.length ? `the nearest dry ground seen is ${Math.round(Math.hypot(spots[0].x - fp.x, spots[0].z - fp.z))} blocks away at (${spots[0].x}, ${spots[0].y}, ${spots[0].z})` : 'no dry ground within 64 blocks';
+    log(bot, `Could not get out of the water (${why}). You are at ${where(p)}${head}; ${seen}.${protectedHoldWords(bot)}`);
+    if (top) ledger.record(bot, 'failed', 'get out of the water', p.floored(), why);
+    return false;
+}
+
 export async function getOut(bot, timeLimitMs = 60000) {
     /**
-     * Get out of water, a hole, a shaft or a cave onto dry open ground nearby. In water: swims to the
-     * nearest dry ground it can reach (coming up for air first when your head is under), and digs
-     * itself a step out if the bank is too high. In a hole, a shaft or a cave: goes up to open ground,
+     * Get out of water, a hole, a shaft or a cave onto dry open ground nearby. In water: comes up for
+     * air first when your head is under (straight up, or swimming to the nearest air, or digging up
+     * through a roof over the water), then swims to dry ground it can reach, under water too when it
+     * has the air for it, and if the bank is too high it puts a block into the water to climb onto or
+     * digs a step into the bank. It watches your air on the way. In a hole, a shaft or a cave: goes up to open ground,
      * pillaring up with blocks you carry or digging steps.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
      * @param {number} timeLimitMs, how long it may take. Defaults to 60 s.
@@ -4012,6 +4156,17 @@ export async function getOut(bot, timeLimitMs = 60000) {
      * @example
      * await skills.getOut(bot);
      **/
+    // One escape at a time: the unstuck mode leaves a running getOut alone (live it stopped getOut
+    // partway 6 times on 30 Nov and 1 Dec, each time only to start it again).
+    bot.escaping = (bot.escaping || 0) + 1;
+    try {
+        return await getOutRaw(bot, timeLimitMs);
+    } finally {
+        bot.escaping--;
+    }
+}
+
+async function getOutRaw(bot, timeLimitMs) {
     return await ledger.tracked(bot, async (top) => {
         const t0 = Date.now();
         const left = () => Math.max(2000, timeLimitMs - (Date.now() - t0));
@@ -4026,48 +4181,8 @@ export async function getOut(bot, timeLimitMs = 60000) {
             return bot.entity.isInWater || world.isWet(at(q.x, q.y, q.z)) || world.isWet(at(q.x, q.y + 1, q.z))
                 || (bot.entity.onGround === false && world.isWet(at(q.x, q.y - 1, q.z)));
         };
-        const walking = () => {
-            const m = safeMovements(bot);
-            m.canDig = false;
-            return m;
-        };
 
-        if (inWater()) {
-            const air = bot.oxygenLevel;
-            if (air != null && air < 10) {
-                const up = await surfaceForAir(bot);
-                log(bot, up ? `Came up for air (air was ${air} of 20).` : `Could not come up for air: no open air straight above you (air ${air} of 20).`);
-            }
-            // How high the water goes above you: the banks can be that high.
-            let surf = fp.y;
-            while (surf < fp.y + 24 && world.isWet(at(fp.x, surf + 1, fp.z))) surf++;
-            // As far as he can see: the loaded world around him (a 16-block search gave up in a lake with
-            // land 35 blocks away).
-            const spots = world.dryStandingSpots(bot, fp, 64, fp.y - 4, surf + 4, 24);
-            if (spots.length === 0) {
-                const up = await surfaceForAir(bot);
-                log(bot, `No dry ground within 64 blocks of ${where(start)}.` + (up ? ' Your head is above the water.' : ''));
-                if (top) ledger.record(bot, 'failed', 'get out of the water', start, 'no dry ground within 64 blocks');
-                return false;
-            }
-            const goal = new pf.goals.GoalCompositeAny(spots.slice(0, 24).map(s => new pf.goals.GoalBlock(s.x, s.y, s.z)));
-            let why = await racePath(bot, goal, walking(), Math.min(left(), 30000));
-            if (why && !bot.interrupt_code) {
-                await surfaceForAir(bot);
-                why = await racePath(bot, goal, safeMovements(bot), left()); // dig a step out of a steep bank
-            }
-            const p = bot.entity.position;
-            if (!inWater() && !why) {
-                log(bot, `Got out of the water onto dry ground at ${where(p)}, ${Math.round(p.distanceTo(start))} blocks from ${where(start)}.`);
-                if (top) ledger.record(bot, 'ok', 'get out of the water', p.floored());
-                return true;
-            }
-            log(bot, `Could not get out of the water (${why || 'still in water'}). You are at ${where(p)}` +
-                (world.isWet(bot.blockAt(p.offset(0, 1.62, 0))) ? `, head under water, air ${bot.oxygenLevel ?? '?'} of 20.` : ', head above the water.')
-                + protectedHoldWords(bot));
-            if (top) ledger.record(bot, 'failed', 'get out of the water', p.floored(), why || 'still in water');
-            return false;
-        }
+        if (inWater()) return await outOfWaterPlanned(bot, start, left, top);
 
         // A hole, a shaft or a cave: open ground nearby first, without and then with digging. That walk
         // has no time limit, so a short call (a mode getting you unstuck) only climbs straight up.

@@ -48,8 +48,11 @@ const modes_list = [
             if (!block) block = {name: 'air'}; // hacky fix when blocks are not loaded
             if (!blockAbove) blockAbove = {name: 'air'};
             const underwater = blockAbove.name !== 'lava' && world.isWet(blockAbove.position ? blockAbove : null);
-            if (underwater && bot.oxygenLevel != null && bot.oxygenLevel < 8) {
-                // Running out of air (about 6 s left): come up and get out of the water, whatever the job.
+            // Walks plan his air under water (down to about 7 of 20), and getOut watches its own: this
+            // steps in at 5 (about 4 s left), or at 2 while getOut is already at it.
+            const lowAir = bot.oxygenLevel != null && bot.oxygenLevel < (bot.escaping ? 3 : 6);
+            if (underwater && lowAir) {
+                // Running out of air: come up and get out of the water, whatever the job.
                 say(agent, 'I need air!');
                 execute(this, agent, async () => {
                     await skills.getOut(bot, 15000);
@@ -152,7 +155,9 @@ const modes_list = [
             const progressed = (bot.progress_tick || 0) !== this.prev_progress || this.dig_count !== this.prev_dig_count;
             this.prev_progress = bot.progress_tick || 0;
             this.prev_dig_count = this.dig_count;
-            if (walking && !moved && !progressed) {
+            // getOut is an escape with its own time limit: stopping it to start it again helped nothing
+            // (live 30 Nov 20:05-20:07 and 1 Dec 14:34-14:37, getOut was cut off this way 6 times).
+            if (walking && !moved && !progressed && !bot.escaping) {
                 this.stuck_time += (Date.now() - this.last_time) / 1000;
             }
             else {

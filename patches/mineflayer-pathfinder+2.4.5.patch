@@ -1,5 +1,5 @@
 diff --git a/node_modules/mineflayer-pathfinder/index.js b/node_modules/mineflayer-pathfinder/index.js
-index b38bd30..683ca67 100644
+index b38bd30..54e4f1c 100644
 --- a/node_modules/mineflayer-pathfinder/index.js
 +++ b/node_modules/mineflayer-pathfinder/index.js
 @@ -14,6 +14,7 @@ const interactableBlocks = require('./lib/interactable.json')
@@ -192,7 +192,7 @@ index b38bd30..683ca67 100644
    bot.on('chunkColumnLoad', (chunk) => {
      // Reset only if the new chunk is adjacent to a visited chunk
      if (astarContext) {
-@@ -411,7 +491,8 @@ function inject (bot) {
+@@ -411,12 +491,37 @@ function inject (bot) {
            astarContext.visitedChunks.has(`${cx},${cz - 1}`) ||
            astarContext.visitedChunks.has(`${cx + 1},${cz}`) ||
            astarContext.visitedChunks.has(`${cx},${cz + 1}`)) {
@@ -202,7 +202,36 @@ index b38bd30..683ca67 100644
        }
      }
    })
-@@ -443,9 +524,12 @@ function inject (bot) {
+ 
++  // Water or a block full of water (kelp, seagrass, a bubble column, a waterlogged plant).
++  function isWet (b) {
++    if (!b) return false
++    return b.type === waterType || ['kelp', 'kelp_plant', 'seagrass', 'tall_seagrass', 'bubble_column'].includes(b.name) ||
++      (b.boundingBox === 'empty' && b._properties?.waterlogged === true)
++  }
++
++  // While a walk waits in water (planning, digging, placing, taking a block in hand) the head is kept
++  // above the water: with no key held he sank and used up his air (fake world, 1 Dec: 3 placement
++  // tries of 6 s each, air 20 down to 12). Not while the next step is under water on purpose.
++  function treadWater () {
++    if (!stateGoal || !bot.entity.isInWater) return
++    const c = bot.controlState
++    if (c.jump || c.sneak || c.forward) return
++    const next = path[0]
++    if (next && next.y < bot.entity.position.y - 0.3) return
++    if (isWet(bot._getBlockAtEyeLevel?.())) bot.setControlState('jump', true)
++  }
++
+   function monitorMovement () {
++    monitorMovementStep()
++    treadWater()
++  }
++
++  function monitorMovementStep () {
+     // Test freemotion
+     if (stateMovements && stateMovements.allowFreeMotion && stateGoal && stateGoal.entity) {
+       const target = stateGoal.entity
+@@ -443,9 +548,12 @@ function inject (bot) {
        const results = astarContext.compute()
        results.path = postProcessPath(results.path)
        pathFromPlayer(results.path)
@@ -215,7 +244,7 @@ index b38bd30..683ca67 100644
      }
  
      if (bot.pathfinder.LOSWhenPlacingBlocks && returningPos) {
-@@ -462,11 +546,38 @@ function inject (bot) {
+@@ -462,11 +570,38 @@ function inject (bot) {
              stateGoal = null
              fullStop()
            }
@@ -254,7 +283,7 @@ index b38bd30..683ca67 100644
            pathUpdated = true
          }
        }
-@@ -481,21 +592,63 @@ function inject (bot) {
+@@ -481,21 +616,84 @@ function inject (bot) {
  
      // Handle digging
      if (digging || nextPoint.toBreak.length > 0) {
@@ -268,8 +297,28 @@ index b38bd30..683ca67 100644
 +        resetPath('stuck') // waited too long to stand somewhere to dig from
 +        return
 +      }
++      if (!digging && bot.entity.isInWater && !bot.entity.onGround && isWet(bot._getBlockAtEyeLevel?.())) {
++        // Digging up through a roof over the water with the eyes under: coming up does not help, and afloat
++        // a dig takes another 5 times as long (an air pocket's roof of grass took 12 s by hand, and his air
++        // ran out). Stand on the bottom first when the block is still in reach from there.
++        const b = nextPoint.toBreak[0]
++        const p = bot.entity.position
++        if (b && b.y >= Math.floor(p.y) + 2 && performance.now() - lastNodeTime < 4000) {
++          let floorY = null
++          for (let y = Math.floor(p.y) - 1; y >= Math.floor(p.y) - 3; y--) {
++            const f = bot.blockAt(new Vec3(Math.floor(p.x), y, Math.floor(p.z)))
++            if (!f) break
++            if (f.boundingBox === 'block') { floorY = y + 1; break }
++          }
++          if (floorY !== null && new Vec3(p.x, floorY + 1.62, p.z).distanceTo(new Vec3(b.x + 0.5, b.y + 0.5, b.z + 0.5)) <= 4.3) {
++            bot.setControlState('jump', false)
++            bot.setControlState('sneak', true)
++            return
++          }
++        }
++      }
 +      if (!digging && bot.entity.isInWater && !bot.entity.onGround && performance.now() - lastNodeTime < 1500 &&
-+          bot._getBlockAtEyeLevel?.()?.name === 'water') {
++          isWet(bot._getBlockAtEyeLevel?.()) && !bot.controlState.sneak) {
 +        bot.setControlState('jump', true) // come up first: with the eyes under water a dig takes 5 times as long
 +        return
 +      }
@@ -285,7 +334,8 @@ index b38bd30..683ca67 100644
 +        const gen = stepGen
          const tool = bot.pathfinder.bestHarvestTool(block)
          fullStop()
-+        if (bot.entity.isInWater) bot.setControlState('jump', true) // keep the head out of the water while digging
++        // keep the head out of the water while digging, unless he sank to the bottom to stand while digging
++        if (bot.entity.isInWater && !(bot.entity.onGround && isWet(bot._getBlockAtEyeLevel?.()))) bot.setControlState('jump', true)
  
          const digBlock = () => {
 +          if (gen !== stepGen) { // the path was reset while the tool was being taken in hand: that dig is not wanted
@@ -321,7 +371,7 @@ index b38bd30..683ca67 100644
              })
          }
  
-@@ -512,9 +665,15 @@ function inject (bot) {
+@@ -512,9 +710,15 @@ function inject (bot) {
      // Handle block placement
      // TODO: sneak when placing or make sure the block is not interactive
      if (placing || nextPoint.toPlace.length > 0) {
@@ -337,7 +387,7 @@ index b38bd30..683ca67 100644
          fullStop()
        }
  
-@@ -524,59 +683,97 @@ function inject (bot) {
+@@ -524,59 +728,97 @@ function inject (bot) {
          bot.activateBlock(bot.blockAt(new Vec3(placingBlock.x, placingBlock.y, placingBlock.z))).then(() => {
            lockUseBlock.release()
            placingBlock = nextPoint.toPlace.shift()
@@ -465,7 +515,7 @@ index b38bd30..683ca67 100644
        // arrived at next point
        lastNodeTime = performance.now()
        if (stopPathing) {
-@@ -600,6 +797,7 @@ function inject (bot) {
+@@ -600,6 +842,7 @@ function inject (bot) {
          fullStop()
          return
        }
@@ -473,22 +523,54 @@ index b38bd30..683ca67 100644
        dx = nextPoint.x - p.x
        dz = nextPoint.z - p.z
      }
-@@ -611,6 +809,10 @@ function inject (bot) {
+@@ -608,7 +851,26 @@ function inject (bot) {
+     bot.setControlState('forward', true)
+     bot.setControlState('jump', false)
+ 
++    bot.setControlState('sneak', false)
++    bot.pathfinder.swimmingUnder = false
      if (bot.entity.isInWater) {
++      // Swimming: up to the surface, down (sneaking sinks, as in vanilla), or level at a node under water.
++      bot.setControlState('sprint', false)
++      const straight = Math.abs(dx) < 0.3 && Math.abs(dz) < 0.3
++      const nodeHeadWet = isWet(bot.blockAt(new Vec3(Math.floor(nextPoint.x), Math.floor(nextPoint.y) + 1, Math.floor(nextPoint.z))))
++      // For watchers: this walk means to be under water now (a dive the search planned with his air).
++      bot.pathfinder.swimmingUnder = nodeHeadWet || nextPoint.y < p.y - 0.3
++      if (nextPoint.y < p.y - 0.3) {
++        bot.setControlState('jump', false)
++        bot.setControlState('sneak', true)
++        if (straight) bot.setControlState('forward', false) // straight down
++      } else if (nodeHeadWet && path.length > 1 && nextPoint.y <= p.y + 0.15 && !bot.entity.isCollidedHorizontally) {
++        bot.setControlState('jump', false) // under water on the way: keep level, sinking slowly
++      } else {
++        bot.setControlState('jump', true)
++        if (straight && nextPoint.y > p.y) bot.setControlState('forward', false) // straight up
++      }
++    } else if (bot.entity.isInLava) {
        bot.setControlState('jump', true)
        bot.setControlState('sprint', false)
-+      if (Math.abs(dx) < 0.3 && Math.abs(dz) < 0.3 && nextPoint.y > p.y) bot.setControlState('forward', false) // straight up
-+    } else if (bot.entity.isInLava) {
-+      bot.setControlState('jump', true)
-+      bot.setControlState('sprint', false)
      } else if (stateMovements.allowSprinting && physics.canStraightLine(path, true)) {
-       bot.setControlState('jump', false)
-       bot.setControlState('sprint', true)
 diff --git a/node_modules/mineflayer-pathfinder/lib/astar.js b/node_modules/mineflayer-pathfinder/lib/astar.js
-index e7a82cb..b073655 100644
+index e7a82cb..a9a4a1e 100644
 --- a/node_modules/mineflayer-pathfinder/lib/astar.js
 +++ b/node_modules/mineflayer-pathfinder/lib/astar.js
-@@ -50,6 +50,10 @@ class AStar {
+@@ -24,7 +24,14 @@ class PathNode {
+ function reconstructPath (node) {
+   const path = []
+   while (node.parent) {
+-    path.push(node.data)
++    // A copy: the walk moves its points onto the blocks stood on and uses up their lists of blocks to
++    // break and place, while a search that ran out of time goes on from the same nodes. On the node
++    // itself that moved the goal node half a block off, so the search never ended there.
++    const d = node.data
++    const copy = Object.assign(Object.create(Object.getPrototypeOf(d)), d)
++    copy.toBreak = d.toBreak.slice()
++    copy.toPlace = d.toPlace.slice()
++    path.push(copy)
+     node = node.parent
+   }
+   return path.reverse()
+@@ -50,6 +57,10 @@ class AStar {
  
      this.maxCost = searchRadius < 0 ? -1 : startNode.h + searchRadius
      this.visitedChunks = new Set()
@@ -499,7 +581,7 @@ index e7a82cb..b073655 100644
    }
  
    makeResult (status, node) {
-@@ -65,6 +69,15 @@ class AStar {
+@@ -65,6 +76,15 @@ class AStar {
    }
  
    compute () {
@@ -515,6 +597,24 @@ index e7a82cb..b073655 100644
      const computeStartTime = performance.now()
      while (!this.openHeap.isEmpty()) {
        if (performance.now() - computeStartTime > this.tickTimeout) { // compute time per tick
+@@ -74,7 +94,7 @@ class AStar {
+         return this.makeResult('timeout', this.bestNode)
+       }
+       const node = this.openHeap.pop()
+-      if (this.goal.isEnd(node.data)) {
++      if (this.goal.isEnd(node.data) && (!this.movements.canEndAt || this.movements.canEndAt(node.data))) {
+         return this.makeResult('success', node)
+       }
+       // not done yet
+@@ -109,7 +129,7 @@ class AStar {
+         // found a new or better route.
+         // update this neighbor with this node as its new parent
+         neighborNode.set(neighborData, gFromThisNode, heuristic, node)
+-        if (neighborNode.h < this.bestNode.h) this.bestNode = neighborNode
++        if (neighborNode.h < this.bestNode.h && (!this.movements.canEndAt || this.movements.canEndAt(neighborData))) this.bestNode = neighborNode
+         if (update) {
+           this.openHeap.update(neighborNode)
+         } else {
 diff --git a/node_modules/mineflayer-pathfinder/lib/goto.js b/node_modules/mineflayer-pathfinder/lib/goto.js
 index 0b8b9de..82879e5 100644
 --- a/node_modules/mineflayer-pathfinder/lib/goto.js
@@ -574,10 +674,10 @@ index 0b8b9de..82879e5 100644
      bot.on('path_update', noPathListener)
      bot.on('goal_updated', goalChangedListener)
 diff --git a/node_modules/mineflayer-pathfinder/lib/movements.js b/node_modules/mineflayer-pathfinder/lib/movements.js
-index a7e3505..5489f03 100644
+index a7e3505..110d6a3 100644
 --- a/node_modules/mineflayer-pathfinder/lib/movements.js
 +++ b/node_modules/mineflayer-pathfinder/lib/movements.js
-@@ -50,7 +50,12 @@ class Movements {
+@@ -50,11 +50,28 @@ class Movements {
      this.blocksToAvoid.add(registry.blocksByName.fire.id)
      if (registry.blocksByName.cobweb) this.blocksToAvoid.add(registry.blocksByName.cobweb.id)
      if (registry.blocksByName.web) this.blocksToAvoid.add(registry.blocksByName.web.id)
@@ -591,7 +691,23 @@ index a7e3505..5489f03 100644
  
      this.liquids = new Set()
      this.liquids.add(registry.blocksByName.water.id)
-@@ -62,7 +67,13 @@ class Movements {
+     this.liquids.add(registry.blocksByName.lava.id)
++    // Blocks that are always full of water (plants and bubble columns): swum through like water.
++    this.waterFilled = new Set()
++    for (const n of ['kelp', 'kelp_plant', 'seagrass', 'tall_seagrass', 'bubble_column']) {
++      if (registry.blocksByName[n]) this.waterFilled.add(registry.blocksByName[n].id)
++    }
++    // Air under water. A path carries how many more blocks he can swim with his head under water
++    // before he must breathe (vanilla: 300 ticks of air, about 15 s). A block swum under water takes
++    // about airTicksPerBlock ticks of air; airReserveTicks are never planned away. A path that ends
++    // under water must leave the air to swim back the way it came.
++    this.airTicksPerBlock = 12
++    this.airReserveTicks = 100
++    this.underWaterCost = 1 // added per block swum with the head under water
+ 
+     this.gravityBlocks = new Set()
+     this.gravityBlocks.add(registry.blocksByName.sand.id)
+@@ -62,7 +79,13 @@ class Movements {
  
      this.climbables = new Set()
      this.climbables.add(registry.blocksByName.ladder.id)
@@ -606,7 +722,7 @@ index a7e3505..5489f03 100644
      this.emptyBlocks = new Set()
  
      this.replaceables = new Set()
-@@ -92,15 +103,20 @@ class Movements {
+@@ -92,15 +115,20 @@ class Movements {
        }
      })
      registry.blocksArray.forEach(block => {
@@ -629,7 +745,7 @@ index a7e3505..5489f03 100644
      this.exclusionAreasBreak = []
      this.exclusionAreasPlace = []
  
-@@ -119,6 +135,12 @@ class Movements {
+@@ -119,6 +147,12 @@ class Movements {
      return weight
    }
  
@@ -642,7 +758,7 @@ index a7e3505..5489f03 100644
    exclusionStep (block) {
      if (this.exclusionAreasStep.length === 0) return 0
      let weight = 0
-@@ -216,6 +238,19 @@ class Movements {
+@@ -216,6 +250,19 @@ class Movements {
    }
  
    getBlock (pos, dx, dy, dz) {
@@ -662,7 +778,7 @@ index a7e3505..5489f03 100644
      const b = pos ? this.bot.blockAt(new Vec3(pos.x + dx, pos.y + dy, pos.z + dz), false) : null
      if (!b) {
        return {
-@@ -230,8 +265,13 @@ class Movements {
+@@ -230,10 +277,16 @@ class Movements {
        }
      }
      b.climbable = this.climbables.has(b.type)
@@ -676,9 +792,13 @@ index a7e3505..5489f03 100644
 +    b.safe = (b.boundingBox === 'empty' || b.climbable || this.carpets.has(b.type) || isOpenTrapdoor) && !this.blocksToAvoid.has(b.type)
 +    b.physical = (b.boundingBox === 'block' && !this.fences.has(b.type)) || isClosedTrapdoor
      b.replaceable = this.replaceables.has(b.type) && !b.physical
-     b.liquid = this.liquids.has(b.type)
+-    b.liquid = this.liquids.has(b.type)
++    b.liquid = this.liquids.has(b.type) || this.waterFilled.has(b.type) ||
++      (b.boundingBox === 'empty' && b._properties?.waterlogged === true)
      b.height = pos.y + dy
-@@ -284,25 +324,55 @@ class Movements {
+     b.canFall = this.gravityBlocks.has(b.type)
+     b.openable = this.openable.has(b.type)
+@@ -284,35 +337,83 @@ class Movements {
      cost += this.exclusionStep(block) // Is excluded so can't move or break
      cost += this.getNumEntitiesAt(block.position, 0, 0, 0) * this.entityCost
      if (block.safe) return cost
@@ -722,6 +842,7 @@ index a7e3505..5489f03 100644
 +  liquidSurface (block) {
 +    // Where the top of a water (or lava) block is: a source or falling liquid fills 8/9 of the block,
 +    // flowing liquid less the further it is from its source (level 1-7).
++    if (!this.liquids.has(block.type)) return block.position.y + 1 // kelp, seagrass, waterlogged: full of water
 +    const level = block.metadata ?? 0
 +    const amount = (level === 0 || level >= 8) ? 8 : 8 - level
 +    return block.position.y + amount / 9
@@ -736,11 +857,44 @@ index a7e3505..5489f03 100644
 +    // the water), onto a real bank, without building.
 +    const swimming = this.getBlock(node, 0, 0, 0).liquid
 +    const onWater = this.getBlock(node, 0, -1, 0).liquid
-+    if ((swimming || onWater) && (!blockC.physical || this.getBlock(node, 0, 1, 0).liquid)) return
++    if ((swimming || onWater) && this.getBlock(node, 0, 1, 0).liquid) return // head under water: up first
  
      let cost = 2 // move cost (move+jump)
++    let cTop = blockC.height // the top of the block jumped onto (a local: blockC is shared by the search's block cache)
      const toBreak = []
-@@ -346,7 +416,11 @@ class Movements {
+     const toPlace = []
+ 
++    if ((swimming || onWater) && !blockC.physical) {
++      // A step out of the water: a block put into the water beside him, its top just above the water,
++      // to climb onto. From there he stands on something: digs are 5 times faster than afloat, and
++      // he can pillar or step up a high bank. Only into water, and from the surface.
++      if (!swimming || !blockC.liquid || this.blocksToAvoid.has(blockC.type) || node.remainingBlocks === 0) return
++      if (this.getNumEntitiesAt(blockC.position, 0, 0, 0) > 0) return
++      const blockD = this.getBlock(node, dir.x, -1, dir.z)
++      const beyond = this.getBlock(node, 2 * dir.x, 0, 2 * dir.z)
++      if (blockD.physical) toPlace.push({ x: node.x + dir.x, y: node.y - 1, z: node.z + dir.z, dx: 0, dy: 1, dz: 0 })
++      else if (beyond.physical) toPlace.push({ x: node.x + 2 * dir.x, y: node.y, z: node.z + 2 * dir.z, dx: -dir.x, dy: 0, dz: -dir.z })
++      else return // nothing to put it against
++      cost += this.exclusionPlace(blockC) + this.placeCost
++      if (cost > 100) return
++      cTop = blockC.position.y + 1
++    }
++
+     if (blockA.physical && (this.getNumEntitiesAt(blockA.position, 0, 1, 0) > 0)) return // Blocks A, B and H are above C, D and the player's space, we need to make sure there are no entities that will fall down onto our building space if we break them
+     if (blockH.physical && (this.getNumEntitiesAt(blockH.position, 0, 1, 0) > 0)) return
+     if (blockB.physical && !blockH.physical && !blockC.physical && (this.getNumEntitiesAt(blockB.position, 0, 1, 0) > 0)) return // It is fine if an ent falls on B so long as we don't need to replace block C
+ 
+-    if (!blockC.physical) {
++    if (!blockC.physical && toPlace.length === 0) {
+       if (node.remainingBlocks === 0) return // not enough blocks to place
+ 
+       if (this.getNumEntitiesAt(blockC.position, 0, 0, 0) > 0) return // Check for any entities in the way of a block placement
+@@ -342,11 +443,15 @@ class Movements {
+       toPlace.push({ x: node.x + dir.x, y: node.y - 1, z: node.z + dir.z, dx: 0, dy: 1, dz: 0 })
+       cost += this.placeCost // additional cost for placing a block
+ 
+-      blockC.height += 1
++      cTop = blockC.position.y + 1
      }
  
      const block0 = this.getBlock(node, 0, -1, 0)
@@ -748,12 +902,12 @@ index a7e3505..5489f03 100644
 +    if (swimming || onWater) {
 +      // Out of water one climbs from the water's surface, and the swim boost lifts the feet only about
 +      // 0.6 above it: a bank a full block above the surface needs a step (dig one, or build one).
-+      if (blockC.height - this.liquidSurface(swimming ? this.getBlock(node, 0, 0, 0) : block0) > 0.6) return
-+    } else if (blockC.height - block0.height > 1.2) return // Too high to jump
++      if (cTop - this.liquidSurface(swimming ? this.getBlock(node, 0, 0, 0) : block0) > 0.6) return
++    } else if (cTop - block0.height > 1.2) return // Too high to jump
  
      cost += this.safeOrBreak(blockA, toBreak)
      if (cost > 100) return
-@@ -354,6 +428,7 @@ class Movements {
+@@ -354,6 +459,7 @@ class Movements {
      if (cost > 100) return
      cost += this.safeOrBreak(blockB, toBreak)
      if (cost > 100) return
@@ -761,7 +915,17 @@ index a7e3505..5489f03 100644
  
      neighbors.push(new Move(blockB.position.x, blockB.position.y, blockB.position.z, node.remainingBlocks - toPlace.length, cost, toBreak, toPlace))
    }
-@@ -387,8 +462,8 @@ class Movements {
+@@ -371,6 +477,9 @@ class Movements {
+ 
+     if (!blockD.physical && !blockC.liquid) {
+       if (node.remainingBlocks === 0) return // not enough blocks to place
++      // Bobbing at the surface (the node over the water) there is nothing to stand on while placing: a
++      // bridge from there failed 3 times in a row while he sank (fake world, 1 Dec).
++      if (this.isFloating(node)) return
+ 
+       if (this.getNumEntitiesAt(blockD.position, 0, 0, 0) > 0) return // D intersects an entity hitbox
+ 
+@@ -387,8 +496,8 @@ class Movements {
      cost += this.safeOrBreak(blockB, toBreak)
      if (cost > 100) return
  
@@ -772,7 +936,7 @@ index a7e3505..5489f03 100644
        toPlace.push({ x: node.x + dir.x, y: node.y, z: node.z + dir.z, dx: 0, dy: 0, dz: 0, useOne: true }) // Indicate that a block should be used on this block not placed
      } else {
        cost += this.safeOrBreak(blockC, toBreak)
-@@ -449,12 +524,14 @@ class Movements {
+@@ -449,12 +558,14 @@ class Movements {
        cost += this.safeOrBreak(this.getBlock(node, 0, 2, 0), toBreak)
        if (cost > 100) return
        cost += 1
@@ -787,7 +951,7 @@ index a7e3505..5489f03 100644
        neighbors.push(new Move(blockC.position.x, blockC.position.y - 1, blockC.position.z, node.remainingBlocks, cost, toBreak))
      }
    }
-@@ -496,6 +573,7 @@ class Movements {
+@@ -496,12 +607,19 @@ class Movements {
      if (blockC.liquid) return // dont go underwater
  
      cost += this.getNumEntitiesAt(blockLand.position, 0, 0, 0) * this.entityCost // add cost for entities
@@ -795,7 +959,19 @@ index a7e3505..5489f03 100644
  
      neighbors.push(new Move(blockLand.position.x, blockLand.position.y, blockLand.position.z, node.remainingBlocks - toPlace.length, cost, toBreak, toPlace))
    }
-@@ -516,13 +594,28 @@ class Movements {
+ 
+   getMoveDown (node, neighbors) {
+     const block0 = this.getBlock(node, 0, -1, 0)
++    if (this.getBlock(node, 0, 0, 0).liquid) {
++      // Swim down, through water only (not lava, not into a block).
++      if (!block0.liquid || this.blocksToAvoid.has(block0.type) || this.blocksToAvoid.has(this.getBlock(node, 0, 0, 0).type)) return
++      neighbors.push(new Move(node.x, node.y - 1, node.z, node.remainingBlocks, 1 + this.liquidCost + this.exclusionStep(block0), [], []))
++      return
++    }
+ 
+     let cost = 1 // move cost
+     const toBreak = []
+@@ -516,13 +634,28 @@ class Movements {
      if (this.getBlock(node, 0, 0, 0).liquid) return // dont go underwater
  
      cost += this.getNumEntitiesAt(blockLand.position, 0, 0, 0) * this.entityCost // add cost for entities
@@ -825,7 +1001,7 @@ index a7e3505..5489f03 100644
      if (this.getNumEntitiesAt(node, 0, 0, 0) > 0) return // an entity (besides the player) is blocking the building area
  
      const block2 = this.getBlock(node, 0, 2, 0)
-@@ -542,6 +635,7 @@ class Movements {
+@@ -542,6 +675,7 @@ class Movements {
        }
  
        const block0 = this.getBlock(node, 0, -1, 0)
@@ -833,7 +1009,7 @@ index a7e3505..5489f03 100644
        if (block0.physical && block0.height - node.y < -0.2) return // cannot jump-place from a half block
  
        cost += this.exclusionPlace(block1)
-@@ -554,6 +648,54 @@ class Movements {
+@@ -554,6 +688,54 @@ class Movements {
      neighbors.push(new Move(node.x, node.y + 1, node.z, node.remainingBlocks - toPlace.length, cost, toBreak, toPlace))
    }
  
@@ -888,7 +1064,15 @@ index a7e3505..5489f03 100644
    // Jump up, down or forward over a 1 block gap
    getMoveParkourForward (node, dir, neighbors) {
      const block0 = this.getBlock(node, 0, -1, 0)
-@@ -589,7 +731,7 @@ class Movements {
+@@ -562,6 +744,7 @@ class Movements {
+       !this.getBlock(node, dir.x, 0, dir.z).safe ||
+       !this.getBlock(node, dir.x, 1, dir.z).safe) return
+     if (this.getBlock(node, 0, 0, 0).liquid) return // cant jump from water
++    if (this.isFloating(node)) return // nor from the surface of it
+ 
+     let cost = 1
+ 
+@@ -589,7 +772,7 @@ class Movements {
        if (ceilingClear && blockB.safe && blockC.safe && blockD.physical) {
          cost += this.exclusionStep(blockB)
          // Forward
@@ -897,7 +1081,7 @@ index a7e3505..5489f03 100644
          break
        } else if (ceilingClear && blockB.safe && blockC.physical) {
          // Up
-@@ -597,7 +739,7 @@ class Movements {
+@@ -597,7 +780,7 @@ class Movements {
            cost += this.exclusionStep(blockA)
            if (blockC.height - block0.height > 1.2) break // Too high to jump
            cost += this.getNumEntitiesAt(blockB.position, 0, 0, 0) * this.entityCost
@@ -906,7 +1090,7 @@ index a7e3505..5489f03 100644
            break
          }
        } else if ((ceilingClear || d === 2) && blockB.safe && blockC.safe && blockD.safe && floorCleared) {
-@@ -606,7 +748,7 @@ class Movements {
+@@ -606,7 +789,7 @@ class Movements {
          if (blockE.physical) {
            cost += this.exclusionStep(blockD)
            cost += this.getNumEntitiesAt(blockD.position, 0, 0, 0) * this.entityCost
@@ -915,7 +1099,75 @@ index a7e3505..5489f03 100644
          }
          floorCleared = floorCleared && !blockE.physical
        } else if (!blockB.safe || !blockC.safe) {
-@@ -656,8 +798,27 @@ class Movements {
+@@ -633,7 +816,67 @@ class Movements {
+   //  |
+   //  dy
+ 
++  // Over the water: the feet in air with water right under them (bobbing at the surface).
++  isFloating (node) {
++    const here = this.getBlock(node, 0, 0, 0)
++    return !here.liquid && !here.physical && !here.climbable && this.getBlock(node, 0, -1, 0).liquid
++  }
++
++  // The head of someone at this node is under water (the eyes are in the block above the feet).
++  headUnderWater (node) {
++    const head = this.getBlock(node, 0, 1, 0)
++    return head.liquid && !this.blocksToAvoid.has(head.type)
++  }
++
++  // Blocks he can still swim under water from where the walk starts.
++  startAirBlocks () {
++    const ticks = (this.bot.oxygenLevel ?? 20) * 15
++    return Math.max(0, Math.floor((ticks - this.airReserveTicks) / this.airTicksPerBlock))
++  }
++
++  fullAirBlocks () {
++    return Math.floor((300 - this.airReserveTicks) / this.airTicksPerBlock)
++  }
++
++  // A path may end at this node: under water only with the air to swim back the way it came.
++  canEndAt (node) {
++    if (!(node.underWater > 0) || node.air >= node.underWater) return true
++    // or straight up to air through open water
++    for (let dy = 1; dy <= node.air; dy++) {
++      const b = this.getBlock(node, 0, dy, 0)
++      if (!b.liquid) return !b.physical
++      if (!this.getBlock(node, 0, dy + 1, 0).liquid) return !this.getBlock(node, 0, dy + 1, 0).physical
++    }
++    return false
++  }
++
+   getNeighbors (node) {
++    const neighbors = this._getNeighbors(node)
++    if (node.air === undefined) {
++      node.air = this.headUnderWater(node) ? this.startAirBlocks() : this.fullAirBlocks()
++      node.underWater = 0
++    }
++    const out = []
++    for (const n of neighbors) {
++      if (!this.headUnderWater(n) || n.toBreak.some(b => b.x === n.x && b.y === n.y + 1 && b.z === n.z)) {
++        n.air = this.fullAirBlocks()
++        n.underWater = 0
++        out.push(n)
++        continue
++      }
++      let d = (n.x !== node.x && n.z !== node.z) ? 1.5 : 1
++      // A block dug with the head under water takes 5 times as long (25 times afloat): count its air.
++      if (n.toBreak.length && this.headUnderWater(node)) d += 6 * n.toBreak.length
++      n.air = node.air - d
++      n.underWater = (node.underWater || 0) + d
++      if (n.air < 0) continue // he would run out of air on the way
++      n.cost += this.underWaterCost * d
++      out.push(n)
++    }
++    return out
++  }
++
++  _getNeighbors (node) {
+     const neighbors = []
+ 
+     // Simple moves in 4 cardinal points
+@@ -656,8 +899,27 @@ class Movements {
      this.getMoveDown(node, neighbors)
      this.getMoveUp(node, neighbors)
  
