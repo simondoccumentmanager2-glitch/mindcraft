@@ -1510,19 +1510,38 @@ export async function walkToGoal(bot, goal, timeoutMs = 60000) {
      * Walk to a goal without digging or placing blocks. Gives up after timeoutMs.
      * @returns {Promise<boolean>} true if the goal was reached.
      **/
-    bot.pathfinder.setMovements(walkingMovements(bot));
-    let timer = null, timedOut = false;
-    try {
-        await Promise.race([
-            bot.pathfinder.goto(goal),
-            new Promise((_, reject) => { timer = setTimeout(() => { timedOut = true; reject(new Error('timed out')); }, timeoutMs); }),
-        ]);
-        return true;
-    } catch (err) {
-        if (timedOut) bot.pathfinder.setGoal(null);
-        return false;
-    } finally {
-        clearTimeout(timer);
+    // A creature following him (on his lead, or after the food in his hand) sets the pace here too,
+    // as in goToGoal: live on 1 Dec at 12:48 an !explore of 30 blocks walked 40 in 11 s and left the
+    // cow 40 blocks behind.
+    const movements = walkingMovements(bot);
+    const tow = creatures.followers(bot, { near: 6 });
+    if (tow.length) movements.allowSprinting = false;
+    bot.pathfinder.setMovements(movements);
+    const t0 = Date.now();
+    let waits = 0;
+    for (;;) {
+        let timer = null, timedOut = false, behind = null;
+        const towWatch = tow.length ? creatures.watchFollowers(bot, tow, (b) => { behind = b; }) : null;
+        try {
+            await Promise.race([
+                bot.pathfinder.goto(goal),
+                new Promise((_, reject) => { timer = setTimeout(() => { timedOut = true; reject(new Error('timed out')); }, Math.max(1000, timeoutMs - (Date.now() - t0))); }),
+            ]);
+            return true;
+        } catch (err) {
+            if (timedOut) bot.pathfinder.setGoal(null);
+            if (behind && !timedOut && !bot.interrupt_code) {
+                if (waits++ === 0) log(bot, `Waiting for the ${behind.name} following you: it fell ${behind.d} blocks behind.`);
+                if (waits <= 30 && await creatures.waitForFollower(bot, behind.e) && Date.now() - t0 < timeoutMs) continue;
+                const at = bot.entities?.[behind.e.id]?.position;
+                log(bot, `Stopped at ${creatures.fmtPos(bot.entity.position)}: the ${behind.name} following you fell ${behind.d} blocks behind and did not catch up`
+                    + (at ? `; it is at ${creatures.fmtPos(at)}.` : '; it is out of view.'));
+            }
+            return false;
+        } finally {
+            clearTimeout(timer);
+            towWatch?.stop();
+        }
     }
 }
 
@@ -1921,6 +1940,8 @@ export async function explore(bot, lookFor = 'anything', distance = 200) {
     const start = bot.entity.position.clone();
     const t0 = Date.now();
     const chunksBefore = sightings.rememberedCount(bot);
+    const tow = creatures.followers(bot, { near: 6 }); // walks go at their pace (walkToGoal)
+    let leftBehind = null;
     const LEG = 40;
     let walked = 0, heading = null, fails = 0, legs = 0, found = null;
     const blockedUntil = new Map();
@@ -1943,6 +1964,10 @@ export async function explore(bot, lookFor = 'anything', distance = 200) {
         const tx = Math.round(me.x + Math.cos(best.a) * LEG), tz = Math.round(me.z + Math.sin(best.a) * LEG);
         await walkToGoal(bot, new pf.goals.GoalNearXZ(tx, tz, 3), 60000);
         const moved = Math.hypot(bot.entity.position.x - me.x, bot.entity.position.z - me.z);
+        // A creature following him that fell behind and didn't catch up ends the exploring.
+        leftBehind = tow.map(f => ({ name: f.e.name, at: bot.entities?.[f.e.id]?.position }))
+            .find(f => !f.at || f.at.distanceTo(bot.entity.position) > creatures.FALL_BEHIND) || null;
+        if (leftBehind) { walked += moved; break; }
         walked += moved;
         legs++;
         if (moved < 8) { fails++; blockedUntil.set(best.h, legs + 4); }
@@ -1961,6 +1986,8 @@ export async function explore(bot, lookFor = 'anything', distance = 200) {
         + (Math.hypot(dx, dz) >= 10 ? ` (${Math.round(Math.hypot(dx, dz))} blocks ${compassName(dx, dz)} of the start)` : '')
         + `; ${newChunks} new chunk${newChunks === 1 ? '' : 's'} came into view.`;
     if (fails >= 3) text += ' It stopped because it could not walk any further from there on foot (it does not dig or place blocks).';
+    if (leftBehind) text += ` It stopped because the ${leftBehind.name} following you fell behind and did not catch up`
+        + (leftBehind.at ? `: it is ${Math.round(leftBehind.at.distanceTo(end))} blocks away at ${creatures.fmtPos(leftBehind.at)}.` : ': it is out of view.');
     log(bot, text);
     if (wants && found) {
         log(bot, `Found ${target}: ${sightings.describeOne(found)}.`);
