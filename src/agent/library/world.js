@@ -762,6 +762,66 @@ export function directionName(dx, dz) {
     return ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(((a + 360) % 360) / 45) % 8];
 }
 
+// A 16-point compass name in full words ("west-northwest"): N is -z, E is +x. Written out, not
+// "WNW": he read the pen's bearing wrong for 10 minutes running on 1 Dec.
+export function directionName16(dx, dz) {
+    if (Math.hypot(dx, dz) < 0.5) return 'here';
+    const a = Math.atan2(dx, -dz) * 180 / Math.PI;
+    return ['north', 'north-northeast', 'northeast', 'east-northeast', 'east', 'east-southeast', 'southeast', 'south-southeast',
+        'south', 'south-southwest', 'southwest', 'west-southwest', 'west', 'west-northwest', 'northwest', 'north-northwest'][Math.round(((a + 360) % 360) / 22.5) % 16];
+}
+
+// The spots named by coordinates in his goal, plan or memory ("gate at (-631,64,-733)"), with how far
+// and which way each is from where he stands now, the blocks along x and z, and whether he has been
+// getting closer. Live on 1 Dec, 12:31-12:41, leading a cow to the pen whose gate his goal named, he
+// worked the bearing out by hand, called it "south-west" (it was west-northwest), wrote that into
+// his memory, and walked from 254 to 276 blocks away without noticing. Places he saved with
+// !rememberHere are in the Places line; these are only in his words.
+const SPOT_RE = /\(\s*(-?\d{1,7})\s*,\s*(-?\d{1,4})\s*,\s*(-?\d{1,7})\s*\)/g;
+const SPOT_SKIP = new Set(['at', 'to', 'the', 'a', 'an', 'of', 'on', 'in', 'near', 'by', 'is', 'from', 'and', 'with', 'go', 'its', 'my', 'your']);
+const TREND_MS = 15 * 60000;
+function spotsIn(text) {
+    const out = [];
+    for (const m of String(text || '').matchAll(SPOT_RE)) {
+        const [x, y, z] = [m[1], m[2], m[3]].map(Number);
+        // its name: the last words of its own clause before it ("gate at (...)" -> gate)
+        const before = String(text).slice(Math.max(0, m.index - 40), m.index).split(/[.;:!?)\]\n,]/).pop();
+        const words = before.toLowerCase().match(/[a-z_]+/g) || [];
+        while (words.length && SPOT_SKIP.has(words[words.length - 1])) words.pop();
+        out.push({ x, y, z, key: `${x},${y},${z}`, name: words.slice(-2).filter(w => !SPOT_SKIP.has(w)).join(' ') || 'spot' });
+    }
+    return out;
+}
+export function describeGoalSpots(bot, text, { memory = '', max = 5, now = Date.now() } = {}) {
+    const me = bot.entity?.position;
+    if (!me || (!text && !memory)) return '';
+    const dist = (s) => Math.hypot(s.x + 0.5 - me.x, s.z + 0.5 - me.z);
+    const picked = [], seen = new Set();
+    const take = (list) => { for (const s of list) if (!seen.has(s.key) && picked.length < max) { seen.add(s.key); picked.push(s); } };
+    take(spotsIn(text));                                              // the goal and plan first, in their order
+    take(spotsIn(memory).sort((a, b) => dist(a) - dist(b)));          // then his memory's, nearest first
+    if (!picked.length) return '';
+    const hist = bot._spot_hist ??= new Map();
+    const lines = picked.map(({ x, y, z, key, name }) => {
+        const dx = x + 0.5 - me.x, dz = z + 0.5 - me.z;
+        const d = Math.hypot(dx, dz);
+        // how the distance went over the last minutes (sampled every 30 s, kept 15 minutes)
+        const h = (hist.get(key) || []).filter(e => now - e.t <= TREND_MS);
+        if (!h.length || now - h[h.length - 1].t >= 30000) h.push({ t: now, d });
+        hist.set(key, h);
+        const old = h[0];
+        const trend = old && now - old.t >= 2 * 60000 && Math.abs(d - old.d) >= 5
+            ? `; ${Math.round(Math.abs(d - old.d))} blocks ${d > old.d ? 'farther' : 'closer'} than ${Math.round((now - old.t) / 60000)} min ago` : '';
+        if (d < 2) return `${name} (${x},${y},${z}): here`;
+        const parts = [Math.abs(dx) >= 1 ? `${Math.round(Math.abs(dx))} ${dx > 0 ? 'east' : 'west'}` : '', Math.abs(dz) >= 1 ? `${Math.round(Math.abs(dz))} ${dz > 0 ? 'south' : 'north'}` : '',
+            Math.abs(y - me.y) >= 3 ? `${Math.round(Math.abs(y - me.y))} ${y > me.y ? 'up' : 'down'}` : ''].filter(Boolean);
+        return `${name} (${x},${y},${z}): ${Math.round(d)} blocks ${directionName16(dx, dz)} of you (${parts.join(', ')})${trend}`;
+    });
+    if (hist.size > 40) for (const k of [...hist.keys()].slice(0, hist.size - 40)) hist.delete(k);
+    return '- Spots named in your goal and memory, worked out now from where you stand (go by these, not by directions written in your memory or chat; north is -z, east is +x): '
+        + lines.join('; ');
+}
+
 const TREE_PART = /(_leaves|_log|_wood)$/;
 export function getGroundInfo(bot, ring = 3) {
     // land: the standing height of the open ground around you (the median of 8 columns `ring` blocks
@@ -783,13 +843,17 @@ export function getGroundInfo(bot, ring = 3) {
     }
     ys.sort((a, b) => a - b);
     const land = ys.length ? ys[Math.floor(ys.length / 2)] : null;
+    // low: the sides where the ground is no higher than one step up from you, so you can walk out
+    // that way. A pit or shaft has none; a slope or a dip has some (live on 1 Dec he called slopes
+    // "a pit" 4 times, and !getOut pillared up 2 blocks out of one).
+    const low = ys.filter(y => y <= p.y + 1).length;
     let roof = null;
     for (let y = p.y + 2; y <= hi; y++) {
         const b = bot.blockAt(new Vec3(p.x, y, p.z));
         if (!b) break;
         if (b.boundingBox === 'block' && !TREE_PART.test(b.name)) { roof = y; break; }
     }
-    return { land, roof, depth: land == null ? 0 : land - p.y };
+    return { land, roof, depth: land == null ? 0 : land - p.y, low };
 }
 
 export function describeRadar(bot, places = []) {
@@ -811,7 +875,7 @@ export function describeRadar(bot, places = []) {
                 : 'No dry ground within 32 blocks.') + ' !getOut gets you out.';
     } else if (g.depth >= 3 && g.roof != null) {
         where = `Underground, about ${g.depth} blocks below the ground (y=${g.land}). !getOut climbs out.`;
-    } else if (g.depth >= 2) {
+    } else if (g.depth >= 2 && g.low === 0) {
         where = `In a pit or shaft ${g.depth} deep (ground at y=${g.land}). !getOut climbs out.`;
     } else if (g.roof != null && g.roof - f.y <= 8) {
         where = `On the surface, under cover (solid block at y=${g.roof}).`;
@@ -854,12 +918,12 @@ export function describeRadar(bot, places = []) {
         seen.add(pl.name);
         const dx = pl.x - p.x, dz = pl.z - p.z;
         const dist = Math.hypot(dx, dz);
-        if (dist <= 300) near.push({ ...pl, dist, dir: directionName(dx, dz) });
+        if (dist <= 300) near.push({ ...pl, dist, dir: directionName16(dx, dz) });
     }
     near.sort((a, b) => a.dist - b.dist);
     if (near.length) {
         lines.push('- Places: ' + near.slice(0, 4).map(pl =>
-            `${pl.name} ${pl.dist < 2 ? 'here' : `${Math.round(pl.dist)} ${pl.dir}`} (${Math.round(pl.x)},${Math.round(pl.y)},${Math.round(pl.z)})`).join('; '));
+            `${pl.name} ${pl.dist < 2 ? 'here' : `${Math.round(pl.dist)} blocks ${pl.dir}`} (${Math.round(pl.x)},${Math.round(pl.y)},${Math.round(pl.z)})`).join('; '));
     }
     return lines.join('\n');
 }

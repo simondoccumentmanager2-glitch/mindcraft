@@ -8,6 +8,7 @@ import { wordOverlapScore } from '../utils/text.js';
 import { starterSkills } from './library/starter_skills.js';
 import { setProtectedAreas } from './library/protected_areas.js';
 import { recentCommands, changedCommandsText } from './new_commands.js';
+import { openFailedChecks } from './library/ledger.js';
 
 // Yosi's long-term learning: skills he saved from code that worked, and lessons he proved by
 // retrying. Both live in ./bots/<name>/learned/, which is on the Railway volume, so they
@@ -784,6 +785,19 @@ If the difference was just luck or nothing general can be learned, reply exactly
             bot.last_outcome = null; // only once per result
             return `Self-check (your message was not sent): you were about to say the job is done, but the last RESULT CHECK found ${o.failed || 0} failed action(s) and ${o.fail || 0} failed goal check(s). `
                 + 'Tell the player honestly what is not done yet, then fix it or ask.';
+        }
+        // A goal check that failed and that no check since has passed: a later job's clean result
+        // doesn't cover it (ledger.openFailedChecks). Live on 1 Dec at 12:17 a fillBox re-placed the
+        // pen's gate, its result checking only those spots, and he said "the pen is sorted" though
+        // the gate's facing check had failed a minute before. Once per failed check, so it can't loop.
+        const open = openFailedChecks(bot, now).filter(c => !c.claimed);
+        if (open.length) {
+            for (const c of open) c.claimed = true;
+            const c = open[open.length - 1];
+            const ago = Math.max(1, Math.round((now - c.t) / 60000));
+            return `Self-check (your message was not sent): you were about to say the job is done, but your GOAL CHECK "${c.label}" failed ${ago} min ago${c.detail ? ` (${c.detail})` : ''}`
+                + `${open.length > 1 ? ` (and ${open.length - 1} other goal check(s) failed too)` : ''}, and no check since has passed it: the results after it checked other things. `
+                + 'Check it again before you say the job is done, or tell the player honestly what is not right yet. If your message is about another job, say which.';
         }
         // A claim about a whole area needs a check of the whole area. Seen live: a goal check passed
         // on 2 spots, then "Farm's fully planted"; later "full of wheat, all 24 spots" with 2 left.

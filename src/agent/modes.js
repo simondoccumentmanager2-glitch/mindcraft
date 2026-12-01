@@ -12,7 +12,8 @@ function inWater(bot) {
 }
 function belowGround(bot) {
     // How far your feet are below the open ground around you; 0 or less on open ground.
-    return world.getGroundInfo(bot).depth;
+    const g = world.getGroundInfo(bot);
+    return g.low === 0 ? g.depth : 0; // a slope or a dip with a low side is not a pit
 }
 
 async function say(agent, message) {

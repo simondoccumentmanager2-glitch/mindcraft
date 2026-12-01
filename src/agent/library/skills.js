@@ -1716,6 +1716,25 @@ function startDoorInterval(bot) {
     return doorCheckInterval;
 }
 
+// Where a walk ends up off the ground, on leaves or logs: say so, and how high above the ground.
+// Live on 1 Dec, 12:41-12:45, he ended up on the canopy 11 times in 4 minutes and found out each
+// time from his own next look.
+const TREE_FOOTING = /(_leaves|_log|_wood|_stem|_hyphae)$/;
+function footingNote(bot) {
+    try {
+        const p = bot.entity.position.floored();
+        const under = bot.blockAt(p.offset(0, -1, 0));
+        if (!under || !TREE_FOOTING.test(under.name)) return '';
+        for (let dy = 2; dy <= 40; dy++) {
+            const b = bot.blockAt(p.offset(0, -dy, 0));
+            if (!b) break;
+            if ((b.boundingBox === 'block' && !TREE_FOOTING.test(b.name)) || b.name === 'water')
+                return ` You are standing on ${under.name}, ${dy - 1} block${dy - 1 === 1 ? '' : 's'} above the ground (${b.name} at y=${p.y - dy}).`;
+        }
+        return ` You are standing on ${under.name}, up in a tree.`;
+    } catch { return ''; }
+}
+
 function insideGroundNote(bot, x, y, z) {
     // When the spot asked for is inside solid ground, say so and where the open space above it
     // starts: walks don't dig, so they stop near it (spots guessed at y=66 were 7 blocks into a hill).
@@ -1786,8 +1805,8 @@ async function goToPositionRaw(bot, x, y, z, min_distance=2) {
         const distance = bot.entity.position.distanceTo(new Vec3(x, y, z));
         if (distance <= min_distance+1) {
             const p = bot.entity.position;
-            if (distance < 1) log(bot, `You have reached ${x}, ${y}, ${z}.`);
-            else log(bot, `Stopped ${distance.toFixed(1)} blocks from ${x}, ${y}, ${z} (closeness asked: ${min_distance}); you are at (${p.x.toFixed(1)}, ${p.y.toFixed(1)}, ${p.z.toFixed(1)}), not on that spot.`);
+            if (distance < 1) log(bot, `You have reached ${x}, ${y}, ${z}.${footingNote(bot)}`);
+            else log(bot, `Stopped ${distance.toFixed(1)} blocks from ${x}, ${y}, ${z} (closeness asked: ${min_distance}); you are at (${p.x.toFixed(1)}, ${p.y.toFixed(1)}, ${p.z.toFixed(1)}), not on that spot.${footingNote(bot)}`);
             return true;
         }
         else {
@@ -3287,6 +3306,10 @@ export function standingSpot(bot, x, y, z, closeness = 2) {
         for (let yy = fy + 1; yy <= fy + 12; yy++) {
             const f = at(yy);
             if (!f) break;
+            // A tree standing on the ground there: the ground beside it, not the top of the tree. Live on
+            // 1 Dec at 12:42 and 12:43 this went "to the open ground above it" at y=71 and y=75, on the
+            // canopy, and he spent a turn getting down each of 11 times in 4 minutes.
+            if (tree(f)) return { y: yy, note: `${here} is inside the ground (${feet.name}) under a tree (${f.name} at y=${yy}); going to the ground beside the tree at y=${yy} instead.` };
             if (open(f) && (open(at(yy + 1)) || !at(yy + 1)))
                 return { y: yy, note: `${here} is inside the ground (${feet.name}); going to the open ground above it at y=${yy} instead.` };
         }
@@ -3731,10 +3754,13 @@ export async function getOut(bot, timeLimitMs = 60000) {
                 await racePath(bot, new pf.goals.GoalY(g.land), safeMovements(bot), 8000);
         };
         if (timeLimitMs >= 30000 && await goToSurface(bot)) {
-            await lastStep();
+            // Only after a walk: already on open ground (a slope, say) it climbed a pillar anyway, and
+            // said "You are already on open ground" and "Got out to open ground" (1 Dec, 12:34).
+            const walked = bot.entity.position.distanceTo(start) > 1.5;
+            if (walked) await lastStep();
             const p = bot.entity.position;
             if (p.distanceTo(start) > 1.5) log(bot, `Got out to open ground at ${where(p)}.`);
-            if (top) ledger.record(bot, 'ok', 'get out', p.floored());
+            if (top) ledger.record(bot, walked ? 'ok' : 'already', 'get out', p.floored());
             return true;
         }
         if (bot.interrupt_code) return false;

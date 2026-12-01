@@ -30,6 +30,9 @@ export const queryList = [
                     .map(([name, p]) => ({ name, x: p?.[0], y: p?.[1], z: p?.[2] }))
                     .concat(getProtectedAreas().map(a => ({ name: a.name, x: (a.x1 + a.x2) / 2, y: a.y1, z: (a.z1 + a.z2) / 2 })));
                 res += '\n' + world.describeRadar(bot, places);
+                const spots = world.describeGoalSpots(bot, [agent.self_prompter?.prompt, agent.thinker?.plan?.text].filter(Boolean).join('\n'),
+                    { memory: agent.history?.memory || '' });
+                if (spots) res += '\n' + spots;
             } catch (err) { console.log('radar failed:', err.message); }
             // Gameplay
             res += `\n- Gamemode: ${bot.game.gameMode}`;

@@ -176,6 +176,36 @@ export function record(bot, status, what, pos = null, reason = '') {
 
 export function recordCheck(bot, label, ok, detail = '') {
     entries(bot).push({ status: ok ? 'pass' : 'fail', what: String(label), check: true, reason: String(detail || '') });
+    noteOpenCheck(bot, label, ok, detail);
+}
+
+// Goal checks that failed and that no check since has passed, for the "done" self-check
+// (Learning.checkDoneClaim): a later job's clean result doesn't cover them. Live on 1 Dec at 12:16
+// his gate's facing check failed; a minute later a fillBox re-placed the gate (its result checked
+// only those spots), and he told Simon "the pen is sorted". A pass covers a failed check when it
+// names most of the same things (2 of its 3 words, say), or has the same label.
+const OPEN_CHECK_MS = 20 * 60000;
+const CHECK_STOP = new Set(['the', 'and', 'for', 'with', 'are', 'all', 'has', 'have', 'not', 'from', 'into', 'its', 'any', 'one', 'that', 'this', 'was', 'were', 'now', 'there', 'here']);
+function checkWords(label) {
+    return new Set(String(label || '').toLowerCase().replace(/[^a-z]+/g, ' ').split(' ').filter(w => w.length >= 3 && !CHECK_STOP.has(w)));
+}
+function noteOpenCheck(bot, label, ok, detail) {
+    const now = Date.now();
+    const text = String(label || '');
+    let open = (bot._open_checks || []).filter(c => now - c.t < OPEN_CHECK_MS);
+    if (ok) {
+        const words = checkWords(text);
+        open = open.filter(c => c.label !== text && !(c.words.size && [...c.words].filter(w => words.has(w)).length / c.words.size >= 2 / 3));
+    } else {
+        const same = open.find(c => c.label === text);
+        if (same) Object.assign(same, { t: now, detail: String(detail || ''), claimed: false });
+        else open.push({ label: text, detail: String(detail || ''), t: now, words: checkWords(text), claimed: false });
+        if (open.length > 10) open.shift();
+    }
+    bot._open_checks = open;
+}
+export function openFailedChecks(bot, now = Date.now()) {
+    return (bot._open_checks || []).filter(c => now - c.t < OPEN_CHECK_MS);
 }
 
 // Farmland that turned to dirt during the action: a jump or a fall onto it does that (or a block put
