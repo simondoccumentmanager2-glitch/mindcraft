@@ -41,5 +41,12 @@
       "A crafting table put down for a craft goes at his feet level when it can, and is left standing, with no FAILED line, when there is no room to take it back.",
       "A command in his reply that was dropped before it ran (a mode took over, or a new message came in) is followed by \"!X did not run: why\"."
     ]
+  },
+  {
+    "id": "orders-after-action",
+    "at": "2026-12-01T14:35:00Z",
+    "changes": [
+      "When a friend's standing order asks for something to be done after an action (like replanting after chopping a tree), the result of each such action now ends with that order and asks for it to be done before the next job."
+    ]
   }
 ]

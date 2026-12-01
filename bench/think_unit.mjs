@@ -184,6 +184,16 @@ ok(out.startsWith('Not now: you stepped back 0 min ago and have run 0 commands s
         'as many commands as the plan has steps (at least 2) open it too: ' + PLAN.split('\n').length);
     ok(tl.calls[1].system.includes('The question (WHY YOU ARE THINKING), the memory\'s other notes and an older plan are the bot\'s own words and can be wrong: a limit that only they state (a "can\'t" or "not allowed") may be the bot\'s own guess, so where the goal or a friend\'s words ask for what it rules out, the goal and the friend win.'),
         'the planner is told his own question and notes can carry a limit no friend set (live: the 13:21:09 plan kept "I can\'t dig or build" though the goal was to build bridges)');
+    // Live on 1 Dec at 13:57:47 he filled the well from the garden's only water ("Garden's done and
+    // protected" at 13:56:08), and at 13:34:03 the first cow walked out of the open pen gate while he
+    // worked on the second.
+    ok(tl.calls[1].system.includes('A step that takes from or changes something (water, blocks, a gate, a pen) must not undo what is already finished'),
+        'a plan may not take from what is already finished');
+    {
+        const companion = JSON.parse(readFileSync(new URL('../profiles/companion.json', import.meta.url), 'utf8'));
+        ok(companion.conversing.split('$CACHE_SPLIT')[0].includes("Don't undo what you already finished: before you take from or change something for the next step"),
+            'his chat prompt has the habit, in its part that never changes');
+    }
     const tg = thinkAgent([{ text: PLAN }], { goal: 'Backcraft_ said: build straight bridges across the lake so I can lead this cow to the pen.' });
     tg.sp.origins = [{ from: 'Backcraft_', said: "you should build straight bridges like the one you did before. this time to get to the cottage, you'd probably need 2 bridges", at: Date.parse('2026-12-01T13:14:07Z') }];
     tg.sp._originsText = () => tg.sp.origins.map(o => `${o.from} at 13:14 UTC: "${o.said}"`).join('; ');

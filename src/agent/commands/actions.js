@@ -104,7 +104,10 @@ function runAsAction (actionFn, resume = false, timeout = -1) {
                 console.warn('[think]', err.message);
             }
         }
-        return again ? (code_return.message || '') + again + plan : code_return.message;
+        // A friend's order to do something after this action (replant after chopping) comes up now,
+        // each time (standing_orders.js dutyAfter).
+        const duty = agent.orders?.dutyAfter?.(actionLabel, command, code_return.message) || '';
+        return again || duty ? (code_return.message || '') + again + plan + duty : code_return.message;
     }
 
     return wrappedAction;
@@ -149,6 +152,8 @@ export const actionsList = [
                     output: clipKeepingChecks(result, 1500),
                 });
             }
+            // Code can do any action: an order's duty after it comes up when what changed names it.
+            if (!ret.interrupted) result = (result || '') + (agent.orders?.dutyAfter?.('newAction', '', result) || '');
             return result;
         }
     },

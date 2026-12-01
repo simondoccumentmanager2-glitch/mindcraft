@@ -234,7 +234,7 @@ const CMDS = ['attack', 'useOn', 'collectBlocks', 'goToCoordinates', 'runSkill',
     o.apply([{ op: 'add', text: "Be careful not to kill the cow when killing the sheep that block the gate; kill the sheep carefully, targeting only sheep, so the cow isn't killed by mistake.", for: { commands: ['attack'], things: ['sheep', 'the cow', 'the gate'] } }],
         'Backcraft_', 'the sheep are the problem. they keep blocking the gate. if you kill them wrongly, you might end up killing the cow', 0);
     for (const x of o.orders) x.rules_v = 2;
-    ok(RULES_V === 3 && o.orders.every(x => x.rules_v < RULES_V), 'orders kept under rules 2 are older than the rules now');
+    ok(RULES_V >= 3 && o.orders.every(x => x.rules_v < RULES_V), 'orders kept under rules 2 are older than the rules now');
     const r = await quiet(() => o.reviewOnce());
     ok(asked.length === 1 && asked[0].prompt.includes('a warning or advice about what could happen') && asked[0].prompt.includes('never add an action, a step or a permission'), 'they are checked once more, against the rules with the warning in them');
     ok(r?.kept === 1 && r.dropped === 1 && o.orders.length === 1 && o.orders[0].text.startsWith("Don't kill or hunt the cows") && o.orders[0].rules_v === RULES_V, 'the cow order stays, the warning turned into a kill rule goes');
@@ -245,6 +245,61 @@ const CMDS = ['attack', 'useOn', 'collectBlocks', 'goToCoordinates', 'runSkill',
     o.apply([{ op: 'add', text: 'Never dig here.' }], 'Backcraft_', 'never dig here', 0);
     ok(await quiet(() => o.reviewOnce()) === null && o.orders.length === 1, 'a failed review changes nothing');
     ok(REVIEW_PROMPT.includes('Keep an order when you are unsure'), 'the review keeps what it is unsure of');
+}
+// ---------- a duty after an action comes up after each run of it ----------
+// Live on 1 Dec "Always replant trees after chopping" was held only before !placeHere(oak_sapling),
+// where it fitted (SAME at 13:49:48, so not again for 3 hours), and at 14:04:13 he cut a birch tree by
+// the barn (6 logs) and left it unplanted.
+{
+    const REPLANT = 'Always replant trees after chopping them down.';
+    const a1 = parseOrderAnswer('ADD: ' + REPLANT + '\nFOR: placeHere | saplings\nAFTER: collectBlocks, newAction | logs, trees', CMDS);
+    ok(a1.length === 1 && a1[0].for.commands.join() === 'placeHere' && a1[0].after?.commands.join() === 'collectBlocks,newAction' && a1[0].after.things.join() === 'logs,trees',
+        'an ADD with an AFTER line: the action that leaves the duty, and what it is done to');
+    const a2 = parseOrderAnswer('ADD: ' + REPLANT + '\nFOR: placeHere | saplings AFTER: collectBlocks | logs', CMDS);
+    ok(a2[0].for.things.join() === 'saplings' && a2[0].after?.commands.join() === 'collectBlocks', 'an AFTER part on the FOR line is read too');
+    ok(!parseOrderAnswer("ADD: Don't kill the cows.\nFOR: attack | cows", CMDS)[0].after && !parseOrderAnswer('ADD: x y z\nFOR: none\nAFTER: none | nothing', CMDS)[0].after,
+        'an order with no AFTER line (or "none") has none');
+    const rv = parseReviewAnswer('KEEP 1 FOR: placeHere | saplings\nAFTER: collectBlocks | logs, trees\nKEEP 2 FOR: attack | cows\nKEEP 3 FOR: none AFTER: goToCoordinates | the gate', CMDS);
+    ok(rv[0].after?.commands.join() === 'collectBlocks' && !rv[1].after && rv[2].after?.things.join() === 'the gate' && rv[2].for.commands.length === 0,
+        'the review reads an AFTER line after a KEEP, or on the same line');
+    ok(CHECK_PROMPT.includes('AFTER: <only for an order to do something after an action') && REVIEW_PROMPT.includes('AFTER: <only for an order to do something after an action'),
+        'the check and the review ask for the AFTER line');
+    ok(RULES_V === 4, 'rules 4: orders kept before are checked once more, so the replant order gets its AFTER line');
+
+    const { agent, asked, recorded } = fakeAgent(['KEEP 1 FOR: placeHere | saplings\nAFTER: collectBlocks, newAction | logs, trees\nKEEP 2 FOR: attack | cows']);
+    const o = await quiet(() => new StandingOrders(agent, { dir: dir() }));
+    o.setCommands(CMDS);
+    o.apply([{ op: 'add', text: REPLANT, for: { commands: ['placeHere'], things: ['saplings'] } }], 'Backcraft_', 'remember to replant trees', 0);
+    o.apply([{ op: 'add', text: "Don't kill the cows.", for: { commands: ['attack'], things: ['cows'] } }], 'Backcraft_', 'dont kill them', 0);
+    for (const x of o.orders) x.rules_v = 3;
+    await quiet(() => o.reviewOnce());
+    ok(asked.length === 1 && o.orders[0].after?.commands.join() === 'collectBlocks,newAction' && !o.orders[1].after && o.orders.every(x => x.rules_v === RULES_V),
+        'the review gives the replant order its AFTER line, and the cow order none');
+    const T = Date.parse('2026-12-01T14:04:13Z');
+    const chopped = 'Collected 6 birch_log.\nRESULT CHECK (read from the world, not from the messages above): 6 actions: 6 confirmed.\nINVENTORY CHANGES during this action: +6 birch_log, +2 birch_sapling.';
+    const note = await quiet(() => o.dutyAfter('collectBlocks', '!collectBlocks("birch_log", 6)', chopped, T));
+    ok(note.startsWith('\nStanding order for after this (from your friends): Always replant trees after chopping them down. (Backcraft_: "remember to replant trees")')
+        && note.includes('What you just did leaves it to do: do it now, before your next job, unless it is already done.'),
+        'after the 14:04:13 chop, the replant order comes with the result: ' + JSON.stringify(note.slice(0, 90)));
+    ok(recorded.some(r => r.kind === 'order_check' && r.after && r.orders[0] === REPLANT), 'his log has it, for the look-back');
+    ok(describe({ t: '2026-12-01T14:04:13Z', kind: 'order_check', after: true, command: '!collectBlocks("birch_log", 6)', orders: [REPLANT] }).startsWith('14:04:13 STANDING ORDER DUE after !collectBlocks("birch_log", 6)'),
+        'the look-back reads it as a duty after the action');
+    ok(await quiet(() => o.dutyAfter('collectBlocks', '!collectBlocks("birch_log", 6)', chopped, T + 20000)) === '', 'not again for the logs of the same tree a few seconds on');
+    ok((await quiet(() => o.dutyAfter('collectBlocks', '!collectBlocks("oak_log", 4)', chopped.replace(/birch/g, 'oak'), T + 3 * 60 * 1000))).includes(REPLANT),
+        'the next tree, minutes later, brings it up again: every tree, not once in 3 hours');
+    ok(await quiet(() => o.dutyAfter('collectBlocks', '!collectBlocks("dirt", 4)', 'Collected 4 dirt.\nINVENTORY CHANGES during this action: +4 dirt.', T + 10 * 60 * 1000)) === '',
+        'collecting something else leaves no duty');
+    ok(await quiet(() => o.dutyAfter('collectBlocks', '!collectBlocks("birch_log", 6)', 'Could not find any birch_log in 32 blocks.', T + 20 * 60 * 1000)) === '',
+        'a chop that failed leaves no duty');
+    ok((await quiet(() => o.dutyAfter('newAction', '', 'Code finished.\nWORLD CHANGES within 6 blocks of you during this action (from the server): gone 6 birch_log at (-560,65,-752) (-560,66,-752).', T + 30 * 60 * 1000))).includes(REPLANT),
+        'code that cut a tree brings it up, by what changed');
+    ok(await quiet(() => o.dutyAfter('runSkill', '!runSkill("buildWall")', 'Done.\nINVENTORY CHANGES during this action: -12 cobblestone.', T + 40 * 60 * 1000)) === '',
+        'a saved skill that did something else leaves no duty');
+    ok(await quiet(() => o.dutyAfter('attack', '!attack("cow")', 'Killed cow.\nINVENTORY CHANGES during this action: +1 beef.', T + 50 * 60 * 1000)) === '',
+        'an order with no AFTER line never comes up after an action');
+    const { readFileSync: rf } = await import('fs');
+    const src = rf(new URL('../src/agent/commands/actions.js', import.meta.url), 'utf8');
+    ok((src.match(/orders\?\.dutyAfter\?\.\(/g) || []).length === 2, 'commands and code both bring up the duty with their result');
 }
 ok(describe({ t: '2026-11-30T19:56:40Z', kind: 'order', op: 'add', from: 'Backcraft_', text: "Don't kill the cows.", said: 'remember. dont kill them' }) === '19:56:40 STANDING ORDER KEPT from Backcraft_: "Don\'t kill the cows.", after "remember. dont kill them"', 'the look-back reads a kept order');
 

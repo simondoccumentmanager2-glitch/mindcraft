@@ -111,7 +111,9 @@ export function describe(e) {
         case 'plan': return `${time} PLAN (stepped back: ${e.why}${e.model ? `, ${e.model}` : ''}) on "${cut(e.problem, 200)}":\n  ${cut(e.text, 900).replace(/\n/g, '\n  ')}`;
         case 'lesson_check': return `${time} LESSON CHECK before ${cut(e.command, 200)}: reminded of ${(e.lessons || []).map(l => `"${cut(l, 200)}"`).join(' and ')}`;
         case 'order': return `${time} STANDING ORDER ${e.op === 'add' ? 'KEPT' : e.op === 'replace' ? 'CHANGED' : 'LIFTED'} from ${e.from}: "${cut(e.text, 220)}"${e.old ? ` (was: "${cut(e.old, 160)}")` : ''}, after "${cut(e.said, 200)}"${e.said_at ? ` (found in his saved log: said ${dayTime(e.said_at)} UTC)` : ''}`;
-        case 'order_check': return `${time} STANDING ORDER CHECK before ${cut(e.command, 200)}: reminded of ${(e.orders || []).map(o => `"${cut(o, 200)}"`).join(' and ')}`;
+        case 'order_check': return e.after
+            ? `${time} STANDING ORDER DUE after ${cut(e.command, 200)} (what it did leaves this to do): reminded of ${(e.orders || []).map(o => `"${cut(o, 200)}"`).join(' and ')}`
+            : `${time} STANDING ORDER CHECK before ${cut(e.command, 200)}: reminded of ${(e.orders || []).map(o => `"${cut(o, 200)}"`).join(' and ')}`;
         case 'memory_dropped': return `${time} MEMORY DROPPED (left his memory notes to keep them short): ${(e.facts || []).map(f => `"${cut(f, 200)}"`).join(' ')}`;
         case 'tools_updated': return e.changes?.length
             ? `${time} TOOLS UPDATED: the code behind his commands changed here (${e.changes.length} change${e.changes.length === 1 ? '' : 's'}: ${e.changes.map(c => cut(c, 90)).join(' | ')}), so a note from before this that a command fails, or that was learned from what a command did or said that changed, may be out of date`

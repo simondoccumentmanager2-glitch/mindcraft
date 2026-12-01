@@ -20,7 +20,13 @@ export const FIT_MS = 3 * 60 * 60 * 1000; // after he answers SAME, the order is
 // 3: a warning is not an order, and an order adds nothing the friend didn't say. The review of 2 at
 // the first start of 77162cf (1 Dec 12:59:18) kept "...kill the sheep carefully, targeting only
 // sheep", made at 12:19:54 from a warning, so the orders kept under 2 are checked once more.
-export const RULES_V = 3;
+// 4: an order to do something after an action (replant after chopping) gets an AFTER line, and comes
+// up after each run of that action (dutyAfter). Live on 1 Dec "Always replant trees after chopping"
+// was held only before !placeHere(oak_sapling), where it fitted (SAME at 13:49:48, so not again for
+// 3 hours), and at 14:04:13 he cut a birch tree by the barn and left it unplanted.
+export const RULES_V = 4;
+// An order's duty after an action comes up again after this long (every tree cut, not every log).
+export const AFTER_GAP_MS = 60 * 1000;
 // Not held: the code prompt shows the orders to the code writer, and a goal's steps are checked as they run.
 const UNHELD = new Set(['!newAction', '!goal']);
 export const FULL_AT = 25; // past this many, the check is asked to merge rather than add (none is ever dropped by itself)
@@ -133,6 +139,17 @@ export function parseFor(text, known = []) {
     return { commands, things };
 }
 
+// For the log: ", after !collectBlocks (on logs, trees)" for an order with an AFTER line.
+function afterText(o) {
+    const a = o?.after;
+    if (!a?.commands?.length) return '';
+    return `, after ${a.commands.map(c => '!' + c).join(', ')}${a.things?.length ? ` (on ${a.things.join(', ')})` : ''}`;
+}
+
+// The lines a result ends with that say what changed (library/ledger.js): what an action was done
+// to shows there, whatever command did it.
+const CHANGE_LINES = /^(?:WORLD CHANGES|INVENTORY CHANGES)\b.*$/gm;
+
 // Reads the check's answer: one change per line, each ADD or REPLACE followed by its FOR line.
 // Lines it can't read are skipped.
 export function parseOrderAnswer(text, known = []) {
@@ -145,7 +162,14 @@ export function parseOrderAnswer(text, known = []) {
         else if ((m = line.match(/^DROP\s+#?(\d+)\b/i))) changes.push({ op: 'drop', n: Number(m[1]) });
         else if ((m = line.match(/^FOR\s*:\s*(.*)$/i))) {
             const last = changes.at(-1);
-            if (last && last.op !== 'drop' && !last.for) last.for = parseFor(m[1], known);
+            const [forText, afterText] = m[1].split(/\bAFTER\s*:/i);
+            if (last && last.op !== 'drop' && !last.for) last.for = parseFor(forText, known);
+            const after = afterText !== undefined ? parseFor(afterText, known) : null;
+            if (last && last.op !== 'drop' && !last.after && after?.commands.length) last.after = after;
+        } else if ((m = line.match(/^AFTER\s*:\s*(.*)$/i))) {
+            const last = changes.at(-1);
+            const after = parseFor(m[1], known);
+            if (last && last.op !== 'drop' && !last.after && after.commands.length) last.after = after;
         }
     }
     return changes;
@@ -157,9 +181,17 @@ export function parseReviewAnswer(text, known = []) {
     for (const raw of String(text || '').split('\n')) {
         const line = raw.trim().replace(/^[-*\s]+(?=[A-Za-z])/, '');
         let m;
-        if ((m = line.match(/^KEEP\s+#?(\d+)\b[\s:.-]*(?:FOR\s*:\s*(.*))?$/i)))
-            out.push({ op: 'keep', n: Number(m[1]), for: m[2] !== undefined ? parseFor(m[2], known) : null });
+        if ((m = line.match(/^KEEP\s+#?(\d+)\b[\s:.-]*(?:FOR\s*:\s*(.*))?$/i))) {
+            const [forText, afterText] = m[2] !== undefined ? m[2].split(/\bAFTER\s*:/i) : [];
+            const after = afterText !== undefined ? parseFor(afterText, known) : null;
+            out.push({ op: 'keep', n: Number(m[1]), for: forText !== undefined ? parseFor(forText, known) : null, ...(after?.commands.length ? { after } : {}) });
+        }
         else if ((m = line.match(/^DROP\s+#?(\d+)\b[\s:.-]*(.*)$/i))) out.push({ op: 'drop', n: Number(m[1]), why: clip(m[2], 160) });
+        else if ((m = line.match(/^AFTER\s*:\s*(.*)$/i))) {
+            const last = out.at(-1);
+            const after = parseFor(m[1], known);
+            if (last?.op === 'keep' && !last.after && after.commands.length) last.after = after;
+        }
     }
     return out;
 }
@@ -177,6 +209,7 @@ Not a standing order: an instruction about what is happening right now ("don't l
 An order says only what the friend said: never add an action, a step or a permission they didn't give.`;
 
 const FOR_LINE = 'FOR: <the commands above whose use could break the order or must follow it, comma-separated, or none> | <the things it is about, if it names any (cows, lava, the cottage), or nothing>';
+const AFTER_LINE = 'AFTER: <only for an order to do something after an action, or each time it happens (replant after chopping a tree, close the gate after going through it): the commands above that do that action, comma-separated> | <what that action is done to (logs, trees, the gate)>';
 
 export const CHECK_PROMPT = `You keep the standing orders that $NAME, a Minecraft bot, has from its friends: lasting rules about how it must or must not act, which hold until the friend who gave one changes it. They are kept apart from its memory so they are never lost.
 
@@ -200,6 +233,8 @@ ADD: <the order as one short sentence in the friend's terms, spelling out what w
 REPLACE <number>: <the new wording, when the message changes, narrows or widens that order>
 After each ADD or REPLACE line, the line that says when the order matters:
 ${FOR_LINE}
+and, for an order to do something after an action, the line that says which action leaves that to do:
+${AFTER_LINE}
 DROP <number>: <why>, when the friend lifts that order
 NONE, when the message gives no standing order and changes none.$FULL`;
 
@@ -217,6 +252,8 @@ $ORDERS
 
 Answer with one line per order, in order, and nothing else:
 KEEP <number> ${FOR_LINE}
+and after a KEEP line, for an order to do something after an action, the line that says which action leaves that to do:
+${AFTER_LINE}
 DROP <number>: <what it is instead (a goal, a job, a threat, a place name, ...)>`;
 
 export class StandingOrders {
@@ -422,7 +459,12 @@ export class StandingOrders {
             const o = old[v.n - 1];
             if (!o || kept.includes(o) || dropped.some(d => d.o === o)) continue;
             if (v.op === 'drop') dropped.push({ o, why: v.why });
-            else if (v.for) { o.for = v.for; o.rules_v = RULES_V; kept.push(o); }
+            else if (v.for) {
+                o.for = v.for;
+                if (v.after) o.after = v.after; else delete o.after;
+                o.rules_v = RULES_V;
+                kept.push(o);
+            }
         }
         if (dropped.length) this.orders = this.orders.filter(o => !dropped.some(d => d.o === o));
         this._save();
@@ -430,7 +472,7 @@ export class StandingOrders {
             console.log(`[orders] - ${o.text} (not a standing order under the clearer rules: ${why || 'no reason given'}) (${o.from}: "${clip(o.said, 120)}")`);
             this.agent?.experience?.record?.('order', { op: 'drop', text: o.text, from: o.from, said: clip(o.said, SAID_CHARS), review: why || true });
         }
-        for (const o of kept) console.log(`[orders] kept: ${o.text} -> before ${o.for.commands.length ? o.for.commands.map(c => '!' + c).join(', ') : 'no command'}${o.for.things.length ? ` (about ${o.for.things.join(', ')})` : ''}`);
+        for (const o of kept) console.log(`[orders] kept: ${o.text} -> before ${o.for.commands.length ? o.for.commands.map(c => '!' + c).join(', ') : 'no command'}${o.for.things.length ? ` (about ${o.for.things.join(', ')})` : ''}${afterText(o)}`);
         console.log(`[orders] review of ${old.length} orders kept under older rules: ${kept.length} kept, ${dropped.length} dropped, ${old.length - kept.length - dropped.length} unanswered`);
         if (dropped.length)
             Promise.resolve(this.agent?.history?.add?.('system', `Your standing orders were checked against clearer rules of what counts as one, and these were not lasting orders, so they are no longer kept (a goal, a job, a threat or a place name belongs in your goal or memory instead):\n${dropped.map(d => `- ${d.o.text}`).join('\n')}`)).catch(() => {});
@@ -447,7 +489,7 @@ export class StandingOrders {
         for (const c of changes) {
             if (c.op === 'add' && c.text) {
                 if (this.orders.some(o => o.text.toLowerCase() === c.text.toLowerCase())) continue;
-                const o = { id: this.next_id++, text: c.text, said: clip(said, SAID_CHARS), from, at, ...(c.for ? { for: c.for, rules_v: RULES_V } : {}) };
+                const o = { id: this.next_id++, text: c.text, said: clip(said, SAID_CHARS), from, at, ...(c.for ? { for: c.for, rules_v: RULES_V } : {}), ...(c.after ? { after: c.after } : {}) };
                 this.orders.push(o);
                 done.push({ op: 'add', order: o });
             } else if (c.op === 'replace' && c.text) {
@@ -455,6 +497,7 @@ export class StandingOrders {
                 if (!o || !this.orders.includes(o)) continue;
                 const old = o.text;
                 Object.assign(o, { text: c.text, said: clip(said, SAID_CHARS), from, at }, c.for ? { for: c.for, rules_v: RULES_V } : {});
+                if (c.after) o.after = c.after; else if (c.for) delete o.after;
                 done.push({ op: 'replace', order: o, old });
             } else if (c.op === 'drop') {
                 const o = byPos(c.n);
@@ -567,6 +610,44 @@ export class StandingOrders {
         if (!m) return keyWords(call);
         const skill = this.agent?.learning?.skills?.[m[1]];
         return keyWords(`${m[1]} ${skill?.description || ''} ${m[2] || ''}`);
+    }
+
+    // After an action has run: the orders whose AFTER line names it, and what it was done to (in the
+    // call, or in what changed), as a note for its result, so the duty comes up each time it is
+    // created: every tree cut, not once in 3 hours. Code and saved skills can do any action, so they
+    // count when what changed names the things. Nothing for an action that failed or did nothing.
+    dutyAfter(commandName, call, result, now = Date.now()) {
+        if (!this.orders.length || !commandName) return '';
+        const name = String(commandName).replace(/^!/, '');
+        const text = String(result || '');
+        if (!text.trim()) return '';
+        const lines = text.match(CHANGE_LINES) || [];
+        // Without change lines, the call's own words say what it was done to, unless it failed.
+        if (!lines.length && /\b(?:could not|couldn'?t|failed|cannot|can'?t|unable|not found|no path)\b/i.test(text)) return '';
+        const changed = keyWords(lines.join(' '));
+        const args = lines.length ? new Set() : keyWords(String(call || '').replace(/^!?\w+/, ''));
+        const due = [];
+        for (const o of this.orders) {
+            const a = o.after;
+            if (!a?.commands?.length) continue;
+            const named = a.commands.some(c => c.toLowerCase() === name.toLowerCase());
+            const anyAction = name === 'newAction' || name === 'runSkill';
+            if (!named && !anyAction) continue;
+            const things = keyWords((a.things || []).join(' '));
+            const on = [...things].filter(w => changed.has(w) || (named && args.has(w)));
+            if (things.size ? !on.length : !named) continue;
+            if (now - (this.duty_shown?.[o.id] || 0) < AFTER_GAP_MS) continue;
+            due.push(o);
+        }
+        if (!due.length) return '';
+        this.duty_shown ||= {};
+        for (const o of due) this.duty_shown[o.id] = now;
+        console.log(`[orders] after ${clip(call || commandName, 120)}: reminded of ${due.map(o => `"${o.text}"`).join(' and ')}`);
+        this.agent?.experience?.record?.('order_check', { command: clip(call || commandName, 200), orders: due.map(o => o.text), after: true });
+        const one = due.length === 1;
+        return `\nStanding order${one ? '' : 's'} for after this (from your friends): `
+            + due.map(o => `${o.text} (${o.from}: "${clip(o.said, 120)}")`).join(' ')
+            + ` What you just did leaves ${one ? 'it' : 'them'} to do: do ${one ? 'it' : 'them'} now, before your next job, unless ${one ? 'it is' : 'they are'} already done.`;
     }
 
     // He answered SAME to a hold: the orders were about something else, so they aren't shown before
