@@ -851,6 +851,147 @@ try {
         const again = await skillsLib.discard(fake, 'apple', 6);
         check(again === true && tossed.join() === '30 blackstone,14 wheat_seeds,6 apple', 'a second call throws it away');
     }
+    // His lessons last: live on 1 Dec the full list dropped 40 lessons from 13:04 to 16:12 (about 13 an
+    // hour), and what went was his broad knowledge that had come up 4 and 5 times. A lesson that goes is
+    // kept in his archive and comes back when it is needed.
+    {
+        const { MAX_ARCHIVED, RESTORE_GAP_MS, GOAL_RESTORES } = await import(path.join(repo, 'src/agent/learning.js'));
+        const now = Date.parse('2026-12-01T16:20:00Z');
+        const ago = (h) => new Date(now - h * 3600000).toISOString();
+        const CRAFT = 'Before crafting, check that you hold the ingredients multiplied by the count you want, not just one set.';
+        ({ agent } = makeAgent());
+        const said = [];
+        agent.history = { add: (who, text) => said.push(text) };
+        const AL = new Learning(agent);
+        AL.lessons = [{ text: CRAFT, confirmed: 1, reminded: 5, reminded_at: ago(30), created: ago(40), when: ['craftRecipe'] },
+            ...Array.from({ length: 29 }, (_, i) => ({ text: distinct(i), confirmed: 1, reminded: 3, reminded_at: ago(0.5), created: ago(10) }))];
+        const quietLog = console.log; const logs = []; console.log = (...a) => logs.push(a.join(' '));
+        try { AL.addLesson('A brand new lesson about lighting a nether portal with flint and steel.'); } finally { console.log = quietLog; }
+        check(AL.last_dropped?.text === CRAFT && AL.archive.length === 1 && AL.archive[0].text === CRAFT && AL.archive[0].reminded === 5 && AL.archive[0].archived
+            && logs.some(l => l.includes('it is kept in his archive, and a failure at its command or a goal it bears on brings it back')),
+            'the lesson that goes is kept in his archive with its counts, and the log says so');
+        check(readFileSync(`./bots/${agent.name}/learned/lessons_archive.json`, 'utf8').includes('Before crafting, check that you hold'), 'the archive is saved to its own file');
+        // A failure at its command brings it back, once per 20 minutes for that command.
+        console.log = () => {};
+        let back;
+        try { back = AL.noteCommandResult('craftRecipe', false, 'Command: !craftRecipe("netherite_ingot", 2)\nYou do not have the resources to craft 2 netherite_ingot.', now); } finally { console.log = quietLog; }
+        check(back?.text === CRAFT && AL.lessons.some(l => l.text === CRAFT) && !AL.archive.some(a => a.text === CRAFT) && AL.lessons.length === 30
+            && said.some(t => t === `A lesson about !craftRecipe that you had put away came back: ${CRAFT}`),
+            'a failed !craftRecipe brings back the archived lesson about it, and he is told: ' + said.join(' | '));
+        check(!AL.nextToGo(30, now + 60000).includes(AL.lessons.findIndex(l => l.text === CRAFT)), 'a lesson just brought back is fresh again, so it is not the next to go');
+        const gone = AL.archive.at(-1);
+        check(gone && AL.noteCommandResult('craftRecipe', false, 'Command: !craftRecipe("stick", 4)\nno planks', now + 60000) === null, 'the next failure of the same command within 20 minutes brings nothing back');
+        // An archived lesson whose twin is in the list already (learned again since) does not come back as a second copy.
+        const TWIN = AL.lessons.find(l => l.text === CRAFT);
+        AL.archive.push({ text: 'Before crafting, check that you hold the ingredients multiplied by the count you want, not only one set.', confirmed: 1, when: ['craftRecipe'], archived: ago(1) });
+        console.log = () => {};
+        try { back = AL.noteCommandResult('craftRecipe', false, 'Command: !craftRecipe("stick", 4)\nno planks', now + RESTORE_GAP_MS + 60000); } finally { console.log = quietLog; }
+        check(TWIN && back === null && AL.lessons.filter(l => isTwinLesson(l.text, CRAFT)).length === 1, 'an archived lesson already in the list again is not brought back twice');
+        AL.archive.pop();
+        // Learned again while it was in the archive: it comes back, learned once more, with its counts.
+        const PORTAL = 'Light a nether portal from inside the frame with flint and steel, never from outside it.';
+        AL.archive.push({ text: PORTAL, confirmed: 2, reminded: 4, created: ago(50), archived: ago(5) });
+        console.log = () => {};
+        try { AL.addLesson('Light a nether portal from inside the frame with flint and steel; never from outside.'); } finally { console.log = quietLog; }
+        const relit = AL.lessons.find(l => l.text === PORTAL);
+        check(relit && relit.confirmed === 3 && relit.reminded === 4 && relit.restored && !AL.archive.some(a => a.text === PORTAL),
+            'a lesson learned again while archived comes back confirmed once more, with its counts');
+        // A new goal brings back what bears on it.
+        const GOLD = ['Smelt raw gold in a furnace with coal before crafting gold ingots into blocks.', 'Mine nether gold ore with any pickaxe; it drops gold nuggets, nine make a gold ingot.',
+            'Gold ingots and netherite scrap make a netherite ingot at a crafting table, four of each.', 'Ancient debris needs a diamond pickaxe and smelts into netherite scrap.'];
+        AL.archive.push(...GOLD.map((text, i) => ({ text, confirmed: 1, reminded: 2, created: ago(30 + i), archived: ago(3) })));
+        console.log = () => {};
+        let brought;
+        try { brought = AL.onNewGoal('Make 3 netherite ingots: smelt ancient debris into netherite scrap, then combine the scrap with gold ingots.', now); } finally { console.log = quietLog; }
+        check(brought.length === 2 && brought[0].text === GOLD[3] && brought[1].text === GOLD[2] && brought.every(l => AL.lessons.includes(l)) && !AL.archive.some(a => a.text === GOLD[3]),
+            `a new goal brings back the archived lessons that bear on it, the closest first (${brought.map(l => l.text.slice(0, 30)).join(' | ')})`);
+        // Many archived lessons bear on the goal, among many that don't: the closest GOAL_RESTORES come back.
+        AL.archive = [...Array.from({ length: 40 }, (_, i) => ({ text: distinct(500 + i), confirmed: 1, created: ago(30), archived: ago(3) })),
+            ...Array.from({ length: 8 }, (_, i) => ({ text: `Netherite scrap from ancient debris: tip ${tag2(i)} about smelting it.`, confirmed: 1, created: ago(30), archived: ago(3) }))];
+        console.log = () => {};
+        try { brought = AL.onNewGoal('Smelt the ancient debris into netherite scrap for the netherite ingots.', now + 1000); } finally { console.log = quietLog; }
+        check(brought.length === GOAL_RESTORES, `a new goal brings back at most ${GOAL_RESTORES} (${brought.length})`);
+        // The archive keeps at most MAX_ARCHIVED; the one worth least goes for good.
+        AL.archive = Array.from({ length: MAX_ARCHIVED }, (_, i) => ({ text: distinct(100 + i), confirmed: 1, reminded: 1, archived: ago(10 + i / 100) }));
+        AL._archive({ text: distinct(400), confirmed: 1 }, now);
+        AL._archive({ text: distinct(401), confirmed: 1, reminded: 6 }, now);
+        check(AL.archive.length === MAX_ARCHIVED && !AL.archive.some(a => a.text === distinct(400)) && AL.archive.some(a => a.text === distinct(401))
+            && !AL.archive.some(a => a.text === distinct(100 + MAX_ARCHIVED - 1)), 'a full archive drops what is worth least, the longest archived first');
+        check(RESTORE_GAP_MS === 20 * 60000, 'one restore per command every 20 minutes');
+    }
+    // A goal set with !goal, running or paused for a conversation, brings back archived lessons that
+    // bear on it, with the friend's words that gave it; the same goal again, or resumed, does not.
+    {
+        const { SelfPrompter } = await import(path.join(repo, 'src/agent/self_prompter.js'));
+        const goals = [];
+        const sp = new SelfPrompter({ learning: { onNewGoal: (g) => goals.push(g) } });
+        sp.loop_active = true; // no goal loop in a test
+        const log6 = console.log; console.log = () => {};
+        try {
+            sp.noteOrigin('Simon', 'get me netherite gear');
+            sp.start('Make 3 netherite ingots.');
+            sp.start('Make 3 netherite ingots.');
+            sp.start();
+            sp.setPromptPaused('Build a cottage by the lake.');
+            sp.setPromptPaused('Build a cottage by the lake.');
+            sp.start();
+        } finally { console.log = log6; }
+        check(goals.length === 2 && goals[0] === 'Make 3 netherite ingots. get me netherite gear' && goals[1].startsWith('Build a cottage by the lake.'),
+            `a new goal, running or paused, brings back archived lessons once, by its words and the friend's (${goals.join(' | ')})`);
+    }
+    // A command that works right after a lesson came up before it counts for that lesson.
+    {
+        ({ agent } = makeAgent());
+        const WL = new Learning(agent);
+        const ROOM = 'Before collectBlocks, make sure the inventory has free slots for what you collect.';
+        WL.lessons = [{ text: ROOM, confirmed: 1, when: ['collectBlocks'], created: '2026-12-01T10:00:00Z' }];
+        const t = Date.parse('2026-12-01T16:00:00Z');
+        const note = WL.checkCommandLessons('!collectBlocks', '!collectBlocks("netherrack", 8)', t);
+        WL.noteCommandResult('goToCoordinates', true, 'Command: !goToCoordinates(1,2,3,1)\nArrived', t + 1000);
+        check(note && !WL.lessons[0].worked, 'another command\'s result does not count');
+        WL.noteCommandResult('collectBlocks', true, 'Command: !collectBlocks("netherrack", 8)\nCollected 8 netherrack.', t + 5000);
+        check(WL.lessons[0].worked === 1 && WL.lessons[0].worked_at && lessonWorth(WL.lessons[0]) === 2, `the command worked after the lesson came up: it counts (worth ${lessonWorth(WL.lessons[0])})`);
+        WL.noteCommandResult('collectBlocks', true, 'Command: !collectBlocks("netherrack", 8)\nCollected 8 netherrack.', t + 9000);
+        check(WL.lessons[0].worked === 1, 'only the result right after the check counts');
+        WL.lessons[0].reminded_at = null;
+        WL._last_command_hold = 0;
+        WL.checkCommandLessons('!collectBlocks', '!collectBlocks("netherrack", 8)', t + 30 * 60000);
+        WL.noteCommandResult('collectBlocks', false, 'Command: !collectBlocks("netherrack", 8)\nInventory is full.', t + 30 * 60000 + 5000);
+        check(WL.lessons[0].worked === 1, 'a failure after it does not count');
+        // A saved skill: only a run of the same skill counts.
+        const GATE = 'Before runSkill gateFix, stand outside the pen so the gate closes behind you.';
+        WL.lessons.push({ text: GATE, confirmed: 1, when: ['gateFix'], created: '2026-12-01T10:00:00Z' });
+        WL._last_command_hold = 0;
+        const held = WL.checkCommandLessons('!runSkill', '!runSkill("gateFix")', t + 60 * 60000);
+        WL.noteCommandResult('skill penWalk', true, 'Command: !runSkill("penWalk")\nDone.', t + 60 * 60000 + 3000);
+        check(held && !WL.lessons[1].worked, 'another skill working does not count for a lesson about this one');
+        WL.noteCommandResult('skill gateFix', true, 'Command: !runSkill("gateFix")\nDone.', t + 60 * 60000 + 6000);
+        check(WL.lessons[1].worked === 1, 'the same skill working does');
+    }
+    // Lessons that give the same advice in other words become one (his look-back names them).
+    {
+        ({ agent } = makeAgent());
+        const ML = new Learning(agent);
+        const D1 = { text: 'Discard in open space, or the items land at your feet and come straight back.', confirmed: 1, reminded: 2, reminded_at: '2026-12-01T15:00:00Z', created: '2026-12-01T14:36:00Z', when: ['discard'] };
+        const D2 = { text: 'Before discarding, move to a spot with open space around you, and check that the inventory count dropped.', confirmed: 2, reminded: 1, reminded_at: '2026-12-01T15:30:00Z', created: '2026-12-01T15:02:00Z', when: ['newAction'] };
+        const D3 = { text: 'Dropping items in a tight shaft fails: they get picked back up.', confirmed: 1, used: 1, created: '2026-12-01T14:51:00Z' };
+        const OTHER = { text: distinct(7), confirmed: 1, created: '2026-12-01T13:00:00Z' };
+        ML.lessons = [OTHER, D1, D2, D3];
+        const log5 = console.log; console.log = () => {};
+        let one;
+        try { one = ML.mergeLessons([D3, D1, D2], 'Discard only where there is open space around you, then check the count dropped: in a tight spot the items come straight back.', Date.parse('2026-12-01T16:00:00Z')); } finally { console.log = log5; }
+        check(one === D1 && ML.lessons.length === 2 && ML.lessons[1] === D1 && D1.confirmed === 4 && D1.reminded === 3 && D1.used === 1 && D1.reminded_at === '2026-12-01T15:30:00Z'
+            && D1.created === '2026-12-01T14:36:00Z' && D1.when.join() === 'discard,newAction' && D1.text.startsWith('Discard only where there is open space'),
+            'three lessons with one piece of advice are one, in the first one\'s place, learned 4 times in all, with their counts and moments');
+        check(ML.mergeLessons([OTHER], 'x'.repeat(20)) === null && ML.mergeLessons([OTHER, D1], 'short') === null && ML.mergeLessons([OTHER, D1], 'It is unclear why the first try failed.') === null,
+            'one lesson, a text too short, or an answer that is no lesson merges nothing');
+    }
+    // At most a third of the list is kept for the goal (half was 15 of 30 on the netherite goal).
+    {
+        const goal = 'upgrade all your diamond gear to netherite with netherite ingots from ancient debris and gold';
+        const texts = Array.from({ length: 30 }, (_, i) => `Netherite ingots need ancient debris and gold; lesson number ${tag2(i)} on it.`);
+        check(goalLessons(texts, goal).size <= 10, `at most a third of the list bears on the goal (${goalLessons(texts, goal).size})`);
+    }
     // An answer that isn't one short lesson with a cause is not kept (live 1 Dec 11:50:05).
     check(notALesson('The cause isn\'t shown in the output, but the second try used a different block.') && notALesson('It is unclear why the first try failed.')
         && notALesson('x'.repeat(250)) && !notALesson('Wheat must be ripe (age 7) before breaking it, or it drops only seeds.') && !notALesson(''),

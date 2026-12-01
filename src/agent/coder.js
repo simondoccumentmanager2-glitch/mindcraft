@@ -43,6 +43,12 @@ export class Coder {
     // the same kind of thing (same command, same skill, or code) becomes an automatic lesson.
     noteRun(ok, kind = 'code', output = '') {
         const now = Date.now();
+        // A command's result counts for the lessons shown before it, and a failure brings back an
+        // archived lesson about it (Learning.noteCommandResult).
+        if (kind !== 'code') {
+            try { this.agent.learning?.noteCommandResult?.(kind, ok, output, now); }
+            catch (err) { console.log('[learning] noting the result failed:', err?.message || err); }
+        }
         if (ok) {
             const failed = this.recent_runs.slice().reverse().find(r => !r.ok && r.kind === kind && now - r.time < 15 * 60 * 1000 && !r.learned);
             if (failed && output) {

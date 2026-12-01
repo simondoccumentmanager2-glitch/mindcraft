@@ -350,5 +350,30 @@ ok(await r4.maybeReflect() === null, 'the 17th does not');
     ok((coder.match(/output: clipKeepingChecks\(code_output, 1500\) \}\);/g) || []).length === 2, "a code attempt's record keeps its check lines");
 }
 
+// Same advice in other words: the look-back names the lessons, and they become one. The numbers are
+// the ones the model saw, even when a wrong lesson before them goes in the same answer.
+{
+    const merges = [];
+    const ML = { lessons: [{ text: 'a discard in open space or it comes back' }, { text: 'b wrong lesson' }, { text: 'c drop items where there is room' }, { text: 'd other lesson' }, { text: 'e toss items in the open' }],
+        skills: {},
+        forgetLesson(n) { this.lessons.splice(n - 1, 1); return true; },
+        addLesson(t) { this.lessons.push({ text: t }); return null; },
+        mergeLessons(ls, text) { merges.push(ls.map(l => l.text)); this.lessons = this.lessons.filter(l => l === ls[0] || !ls.includes(l)); ls[0].text = text; return ls[0]; },
+        _saveSkills() {} };
+    const rm = Object.create(Reflection.prototype); rm.agent = { learning: ML };
+    const pm = parseReflection(JSON.stringify({ summary: 's', wrong_lessons: [{ num: 2, evidence: 'it failed' }],
+        merge: [{ nums: [1, 3, 5], text: 'Discard only where there is open space, or the items come straight back.' }, { nums: [4], text: 'one alone' }, { nums: [2, 4], text: 'the wrong one with another' }, 'junk'] }));
+    ok(pm.merge.length === 2, 'parseReflection keeps the groups of two or more numbers with a text: ' + pm.merge.length);
+    const cm = rm.apply(pm);
+    ok(merges.length === 1 && merges[0].join() === 'a discard in open space or it comes back,c drop items where there is room,e toss items in the open' && cm.merged.length === 1 && cm.merged[0].from === 3,
+        'the lessons the model numbered become one, and a group left with one lesson is skipped: ' + JSON.stringify(merges));
+    ok(cm.forgot.length === 1 && cm.forgot[0].text === 'b wrong lesson' && ML.lessons.map(l => l.text).join('|') === 'Discard only where there is open space, or the items come straight back.|d other lesson',
+        'the wrong lesson goes, found by the number the model saw: ' + ML.lessons.map(l => l.text).join('|'));
+    ok(rm.noteFor(pm, cm).includes('lessons that said the same thing, now one each: Discard only where there is open space'), 'his note says which lessons became one');
+    const { readFileSync } = await import('fs');
+    const text = readFileSync(new URL('../src/agent/reflection.js', import.meta.url), 'utf8');
+    ok(text.includes('- merge: current lessons that give the same advice in other words') && text.includes('"merge":[{"nums":[2,5],"text":"..."}]'), 'the look-back is asked for merges');
+}
+
 console.log(bad ? `\n${bad} problem(s)` : '\nAll reflection checks passed');
 process.exit(bad ? 1 : 0);

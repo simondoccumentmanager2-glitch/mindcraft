@@ -52,8 +52,10 @@ export class SelfPrompter {
         else this.set_at = Date.now();
         this.noteReplaced(prompt);
         this.takeOrigin();
+        const new_goal = prompt !== this.prompt || this.state === STOPPED;
         this.state = ACTIVE;
         this.prompt = prompt;
+        if (new_goal) this.goalLessons();
         // A goal loop already running takes the new goal at its next turn ("already active, ignoring
         // request" read as if the new goal had been dropped).
         if (this.loop_active) console.log(`[goal] set; the goal loop already running goes on with it: ${String(prompt).replace(/\s+/g, ' ').slice(0, 120)}`);
@@ -196,8 +198,17 @@ export class SelfPrompter {
         this.set_at = Date.now();
         this.noteReplaced(prompt);
         this.takeOrigin();
+        const new_goal = prompt !== this.prompt || this.state === STOPPED;
         this.prompt = prompt;
         this.state = PAUSED;
+        if (new_goal) this.goalLessons();
+    }
+
+    // A new goal brings back the lessons from his archive that bear on it, by its words and the
+    // friends' words that gave it (Learning.onNewGoal). Resuming the same goal brings nothing.
+    goalLessons() {
+        try { this.agent?.learning?.onNewGoal?.([this.prompt, ...(this.origins || []).map(o => o.said)].join(' ')); }
+        catch (err) { console.log('[learning] bringing lessons back for the goal failed:', err?.message || err); }
     }
 
     async startLoop() {

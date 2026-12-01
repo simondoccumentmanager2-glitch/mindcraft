@@ -33,6 +33,7 @@ const MAX_NEW_LESSONS = 5;
 const MAX_FORGET = 2;
 const MAX_MEMORY_FIXES = 6; // 3 was used up by stale job notes at 13:28, leaving wrong rules in place
 const MAX_RETAGS = 30;
+const MAX_MERGES = 5;
 
 // Lessons say what a message means, not its words: live on 30 Nov at 19:16:51 a lesson waited for
 // "Path not found... destructive movements", from lines of the build before the 19:11 restart, which
@@ -43,6 +44,7 @@ You get the bot's experience log since its last reflection (player messages, wha
 Work out what the bot should learn. Only use what the log shows; never invent events. Lines between PRACTICE START and PRACTICE END are practice the bot did on its own: learn from them the same way, and use them to judge whether its practice goals are getting easier. A MODE line is a reflex that ran on its own, not a command the bot chose (coming up for air and getting out of water, getting unstuck, fighting back, placing a torch, picking up items): it shows what happened to the bot, so learn from what the bot was doing that led to it. A PLAN line is a plan the bot made by stepping back (!think); the lines after it show whether it worked. When a plan was followed and a step or check of it was wrong, learn from that like any other mistake. A LESSON CHECK line means the bot was reminded of lessons right before a command, and the lines after it show what it then did. If it made the mistake anyway, the lesson may need clearer wording: add the clearer one as a new lesson and list the old one in wrong_lessons. If a lesson came up where it did not apply (the bot sent the same command again), narrow its moments with retag. A MEMORY DROPPED line lists facts that left the memory notes to keep them short: a how-to tip among them that the log backs up (a retry, a correction or a result that shows it) can become a new lesson, since the notes keep no tips.
 - new_lessons: general, reusable lessons from failures that later worked, mistakes that repeated, or things a player had to correct, and from what worked: when a job that kept failing, or that a player kept correcting, finally went right, or a player praised how it went, the method that made it work (the steps, their order, and the check after each step). When a player judges something the bot made (how a build looks, whether they like it), learn about its method of making things (how it planned the look, looked at each piece, fixed what looked wrong, and asked the player), not about the blocks. Each is {"text": "...", "when": [...], "from": [...]}: text under 180 characters; from lists the times (like "12:20:41") of the log lines it is learned from: the moment of the mistake (or of what worked) and the line that shows how it went (the failure, a player's words, a check). Every new lesson is replayed on those lines before it is kept, and one that, followed there, would have led to the same failure is turned around or left out, so replay it yourself first and check each "not", "unless" and "only" in it against what happened. when lists the moments the lesson is about, because the bot is shown the lesson right before each of them. A moment is the name of a command or saved skill (without "!", like "fillBox"), "newAction" for writing code, or "claim" for telling a player how a job went (that it is finished, where it is, what is left). Words after the name narrow it to commands that contain them: "fillBox air" comes up only before a fillBox that places air, "claim farm" only before reporting on a farm. Name the moment where the mistake was made, as narrowly as the lesson allows, not every command the lesson mentions; leave when empty for a lesson about no single moment. No coordinates, no player names, no story. Describe a message by what it means, not word for word: messages are reworded when the bot is updated. Skip anything already covered by a current lesson. Prefer few, strong lessons over many weak ones. When the list is full, each new lesson pushes out a current one, those marked "next to go" first: add a lesson only where it matters more than the one it would push out.
 - retag: current lessons whose moments are missing, wrong or too wide (each current lesson shows its moments and how often it came up), with the right ones: {"num": 3, "when": ["fillBox air"]}; an empty list clears them.
+- merge: current lessons that give the same advice in other words (not only the same topic), each group with one text under 180 characters that says it best: {"nums": [3, 7], "text": "..."}. They become one lesson with all their counts and moments, which frees their places for new lessons.
 - wrong_lessons: numbers of current lessons the log shows are wrong or harmful (the bot followed it and it caused a failure, or a player said so, or it says a command fails and the command worked after a TOOLS UPDATED line where the lesson said it fails, or it was learned from what a command did or said that a change listed under WHAT CHANGED IN HIS TOOLS replaced: give that change as the evidence). Give the evidence.
 - skills: saved skills that failed in the log, with what went wrong. action is "keep" (worked overall), "fix" (useful but has a bug, describe it), or "hide" (keeps failing, should not be offered).
 - practice: up to 3 small exercises the bot should practise on its own, based on what it failed at or was slow at. Each must work at an empty spot away from its base, with cheap blocks (dirt, cobblestone, planks) or things it can gather there, and say how to check it worked, e.g. "Build a 5x5 ring of cobblestone one block high, then !scan it and count 16 blocks".
@@ -51,7 +53,7 @@ Work out what the bot should learn. Only use what the log shows; never invent ev
 - summary: 2-3 plain sentences on how the session went.
 
 Reply with ONLY a JSON object:
-{"summary":"...","new_lessons":[{"text":"...","when":["..."],"from":["12:20:41","12:20:50"]}],"retag":[{"num":1,"when":["..."]}],"wrong_lessons":[{"num":1,"evidence":"..."}],"skills":[{"name":"...","action":"keep|fix|hide","problem":"..."}],"practice":["..."],"corrections":["..."],"wrong_memory":[{"text":"...","evidence":"..."}]}`;
+{"summary":"...","new_lessons":[{"text":"...","when":["..."],"from":["12:20:41","12:20:50"]}],"retag":[{"num":1,"when":["..."]}],"merge":[{"nums":[2,5],"text":"..."}],"wrong_lessons":[{"num":1,"evidence":"..."}],"skills":[{"name":"...","action":"keep|fix|hide","problem":"..."}],"practice":["..."],"corrections":["..."],"wrong_memory":[{"text":"...","evidence":"..."}]}`;
 
 function readLines(file) {
     if (!existsSync(file)) return [];
@@ -284,6 +286,7 @@ export function parseReflection(text) {
                     : null)
                 .filter(Boolean) : [],
             retag: Array.isArray(r.retag) ? r.retag.filter(x => Number.isInteger(x?.num) && Array.isArray(x.when)) : [],
+            merge: Array.isArray(r.merge) ? r.merge.filter(x => Array.isArray(x?.nums) && x.nums.filter(Number.isInteger).length >= 2 && typeof x.text === 'string') : [],
             wrong_lessons: Array.isArray(r.wrong_lessons) ? r.wrong_lessons.filter(x => Number.isInteger(x?.num)) : [],
             skills: Array.isArray(r.skills) ? r.skills.filter(x => typeof x?.name === 'string') : [],
             practice: Array.isArray(r.practice) ? r.practice.filter(x => typeof x === 'string').slice(0, 3) : [],
@@ -368,7 +371,8 @@ export class Reflection {
         try { going = L?.nextToGo ? L.nextToGo(MAX_NEW_LESSONS) : []; } catch (err) { console.warn('[reflection] could not tell which lessons go next:', err?.message || err); }
         const lessons = (L?.lessons || []).map((l, i) => {
             const next = going.indexOf(i);
-            const tags = [whenText(l) || 'no moments set', l.reminded ? `came up ${l.reminded}x` : '', next < 0 ? '' : next === 0 ? 'next to go' : `next to go, ${ordinal(next + 1)}`].filter(Boolean).join('; ');
+            const tags = [whenText(l) || 'no moments set', l.reminded ? `came up ${l.reminded}x` : '', l.worked ? `the command worked after it ${l.worked}x` : '',
+                next < 0 ? '' : next === 0 ? 'next to go' : `next to go, ${ordinal(next + 1)}`].filter(Boolean).join('; ');
             return `${i + 1}. [${tags}] ${l.text}`;
         }).join('\n') || '(none)';
         const head = going.length ? `CURRENT LESSONS (${L.lessons.length}; he keeps at most ${MAX_LESSONS}, so each new lesson pushes out one marked "next to go", the first to go first):` : 'CURRENT LESSONS:';
@@ -412,7 +416,7 @@ export class Reflection {
             this.state.corrections = [...this.state.corrections, ...r.corrections.map(text => ({ t: upto, text }))].slice(-100);
             this._save();
             exp?.record('reflection', { why, lines: lines.length, cost_usd: cost, summary: r.summary, ...changes, practice: r.practice });
-            console.log(`[reflection] ${lines.length} lines: +${changes.added.length} lessons, -${changes.forgot.length}, ${changes.hidden.length} skills hidden, ${changes.unremembered.length} memory facts dropped. ${r.summary}`);
+            console.log(`[reflection] ${lines.length} lines: +${changes.added.length} lessons, -${changes.forgot.length}, ${changes.merged?.length || 0} merged, ${changes.hidden.length} skills hidden, ${changes.unremembered.length} memory facts dropped. ${r.summary}`);
             // Each change on its own line, so the log can be checked for wrong causes.
             const k = checked.report;
             if (k.asked) console.log(`[reflection] replayed ${k.asked} new lesson(s) on the lines they came from: ${k.kept.length} kept, ${k.turned.length} turned the right way, ${k.left_out.length} left out${k.shortened.length ? `, ${k.shortened.length} shortened` : ''}${k.unchecked.length ? `, ${k.unchecked.length} not checked` : ''}.`);
@@ -512,7 +516,7 @@ export class Reflection {
                 Promise.resolve(H.save?.()).catch(e => console.warn('[reflection] could not save memory:', e?.message));
             }
         }
-        if (!L) return { added, forgot, hidden, flagged, unremembered, retagged: [] };
+        if (!L) return { added, forgot, hidden, flagged, unremembered, retagged: [], merged: [] };
         // Moments first, then forgetting: numbers refer to the list the model saw.
         const retagged = [];
         if (typeof L.setLessonWhen === 'function') {
@@ -521,11 +525,24 @@ export class Reflection {
                 if (l && L.setLessonWhen(t.num, t.when)) retagged.push({ text: cut(l.text, 200), when: whenText(l) || 'no moments' });
             }
         }
-        // then forget, highest number first
+        // Numbers refer to the list the model saw, so the lessons to forget and to merge are found first.
         const nums = [...new Set(r.wrong_lessons.map(w => w.num))].sort((a, b) => b - a).slice(0, MAX_FORGET);
-        for (const n of nums) {
-            const text = L.lessons[n - 1]?.text;
-            if (text && L.forgetLesson(n)) forgot.push({ text, evidence: cut(r.wrong_lessons.find(w => w.num === n)?.evidence, 300) });
+        const wrong = nums.map(n => ({ n, l: L.lessons[n - 1] })).filter(x => x.l);
+        const groups = (r.merge || []).slice(0, MAX_MERGES)
+            .map(m => ({ text: m.text, ls: [...new Set(m.nums)].map(n => L.lessons[n - 1]).filter(l => l && !wrong.some(x => x.l === l)) }))
+            .filter(g => g.ls.length >= 2);
+        // then merge: same advice in other words, one place
+        const merged = [];
+        if (typeof L.mergeLessons === 'function') {
+            for (const g of groups) {
+                const n = g.ls.filter(l => L.lessons.includes(l)).length;
+                if (L.mergeLessons(g.ls, g.text)) merged.push({ text: cut(g.text, 200), from: n });
+            }
+        }
+        // then forget
+        for (const { n, l } of wrong) {
+            const i = L.lessons.indexOf(l);
+            if (i >= 0 && L.forgetLesson(i + 1)) forgot.push({ text: l.text, evidence: cut(r.wrong_lessons.find(w => w.num === n)?.evidence, 300) });
         }
         // Counted by what addLesson did, not by the list's length: once the list is full every new
         // lesson drops an old one, the length stays at 30, and live on 30 Nov the runs at 15:14,
@@ -553,13 +570,14 @@ export class Reflection {
             }
         }
         if (flagged.length) L._saveSkills();
-        return { added, forgot, hidden, flagged, unremembered, retagged, confirmed, dropped };
+        return { added, forgot, hidden, flagged, unremembered, retagged, confirmed, dropped, merged };
     }
 
     noteFor(r, c) {
         const parts = [];
         if (c.added.length) parts.push(`new lessons: ${c.added.join(' | ')}`);
         if (c.forgot.length) parts.push(`dropped wrong lessons: ${c.forgot.map(f => f.text).join(' | ')}`);
+        if (c.merged?.length) parts.push(`lessons that said the same thing, now one each: ${c.merged.map(m => m.text).join(' | ')}`);
         if (c.hidden.length) parts.push(`stopped offering skills that keep failing: ${c.hidden.join(', ')}`);
         if (c.unremembered?.length) parts.push(`removed from your memory notes because they were wrong: ${c.unremembered.map(u => `"${u.text}"`).join(', ')}`);
         if (r.practice.length) parts.push(`worth practising: ${r.practice.join('; ')}`);

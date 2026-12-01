@@ -23,6 +23,11 @@ const RETIRED_STARTERS = ['inspectArea', 'placeRow', 'placeAt', 'farmArea', 'bre
 const LESSON_MIN_GAP_MS = 3 * 60 * 1000;
 const LESSONS_PER_DAY = 15;
 export const MAX_LESSONS = 30;
+// His archive of lessons that went to make room (Learning._archive), and what brings one back.
+export const MAX_ARCHIVED = 200;
+export const RESTORE_GAP_MS = 20 * 60 * 1000; // after a failure brings one back, the next failure of that command waits this long
+export const GOAL_RESTORES = 3;               // a new goal brings back at most this many
+const SHOWN_RESULT_MS = 10 * 60 * 1000;       // a command's result counts for the lessons shown before it this long
 
 // What a lesson is worth keeping when the list is full: each time it was learned again counts 2, each
 // time it came up before acting counts 1, and so does each plan that followed it (think.js). Live on 1
@@ -39,9 +44,11 @@ function faded(at, now) {
     const age = now - Date.parse(at || '');
     return age > 0 ? Math.pow(0.5, age / LESSON_FADE_MS) : 1;
 }
+// A command that worked right after the lesson came up before it counts 1 more (worked, noteCommandResult).
 export function lessonWorth(l, now = null) {
     const f = (at) => (now === null ? 1 : faded(at, now));
-    return 2 * Math.max(0, (l?.confirmed || 1) - 1) + (l?.reminded || 0) * f(l?.reminded_at) + (l?.used || 0) * f(l?.used_at);
+    return 2 * Math.max(0, (l?.confirmed || 1) - 1) + (l?.reminded || 0) * f(l?.reminded_at) + (l?.used || 0) * f(l?.used_at)
+        + (l?.worked || 0) * f(l?.worked_at);
 }
 
 // A lesson learned in the last LESSON_GRACE_MS hasn't had its chance to come up yet, so when the
@@ -61,9 +68,13 @@ const DANGER_LESSON = /\b(?:lava|magma|fall(?:s|ing)?|fall damage|cliffs?|ravine
 export function isDangerLesson(text) {
     return DANGER_LESSON.test(String(text || ''));
 }
+// When a lesson came into the list: learned, or brought back from his archive (Learning._restore).
+export function cameIn(l) {
+    return Math.max(Date.parse(l?.created || '') || 0, Date.parse(l?.restored || '') || 0);
+}
 export function keepWorth(l, now = Date.now()) {
     const w = lessonWorth(l, now);
-    const age = now - Date.parse(l?.created || '');
+    const age = now - cameIn(l);
     return (age >= 0 && age < LESSON_GRACE_MS ? Math.max(w, 1) : w) + (isDangerLesson(l?.text) ? 1 : 0);
 }
 
@@ -465,8 +476,10 @@ export function nearTwinScore(a, b) {
 
 // Which lessons bear on the goal (its text and the friends' words that gave it): the ones sharing two
 // or more of its words that few lessons have ("block" or "check" is in many and says nothing about the
-// goal), at most half the list, the closest first. texts: the lessons' texts.
-export function goalLessons(texts, goal) {
+// goal), at most a third of the list, the closest first. texts: the lessons' texts. Half was too many:
+// live on 1 Dec, 15 of 30 bore on the netherite goal, its new lessons were all kept, and the ones that
+// went were his broad lessons that had come up 4 and 5 times (15:21 to 16:12).
+export function goalLessons(texts, goal, max = Math.floor(texts.length / 3)) {
     const gw = keyWords(goal);
     if (!gw.size || !texts.length) return new Set();
     const words = texts.map(t => keyWords(t));
@@ -474,7 +487,7 @@ export function goalLessons(texts, goal) {
     for (const ws of words) for (const w of ws) df.set(w, (df.get(w) || 0) + 1);
     const rare = Math.max(2, Math.floor(texts.length / 5));
     return new Set(words.map((ws, i) => ({ i, n: [...ws].filter(w => gw.has(w) && df.get(w) <= rare).length }))
-        .filter(x => x.n >= 2).sort((a, b) => b.n - a.n).slice(0, Math.floor(texts.length / 2)).map(x => x.i));
+        .filter(x => x.n >= 2).sort((a, b) => b.n - a.n).slice(0, max).map(x => x.i));
 }
 
 function headInWater(bot) {
@@ -511,6 +524,10 @@ export class Learning {
         this.skills = this._load(this.skills_fp, {});
         this.lessons = this._load(this.lessons_fp, []);
         this._mergeTwinLessons();
+        // Lessons that went to make room, kept to bring back (_archive, _restore).
+        this.archive_fp = `${this.dir}/lessons_archive.json`;
+        this.archive = this._load(this.archive_fp, []);
+        if (!Array.isArray(this.archive)) this.archive = [];
         this.protected_fp = `${this.dir}/protected.json`;
         this.protected = this._load(this.protected_fp, []);
         setProtectedAreas(this.protected);
@@ -546,7 +563,7 @@ export class Learning {
         if (added) this._saveSkills();
         this.lesson_times = [];
         this.success_history = []; // recent code that worked, to spot jobs done twice
-        console.log(`[learning] ${Object.keys(this.skills).length} skills, ${this.lessons.length} lessons loaded from ${this.dir}`);
+        console.log(`[learning] ${Object.keys(this.skills).length} skills, ${this.lessons.length} lessons${this.archive.length ? ` (and ${this.archive.length} in his archive)` : ''} loaded from ${this.dir}`);
     }
 
     // ---------- storage ----------
@@ -572,6 +589,7 @@ export class Learning {
 
     _saveSkills() { this._write(this.skills_fp, this.skills); }
     _saveLessons() { this._write(this.lessons_fp, this.lessons); }
+    _saveArchive() { this._write(this.archive_fp, this.archive); }
 
     // Lessons saved before twins were recognized (isTwinLesson) can say the same thing two or three
     // times; live on 30 Nov three "drop a whole stack" lessons each steered him back to discarding.
@@ -1148,7 +1166,7 @@ LESSON: NONE, unless the two tries show plainly why that lesson is wrong here.`;
         if (skill) names.push(skill[1]);
         const call = msg.includes('!' + name) ? msg.slice(msg.indexOf('!' + name)) : msg; // the command and its arguments
         const due = this._dueLessons(names, now, call);
-        return due.length ? { label: skill ? skill[1] : name, due } : null;
+        return due.length ? { label: skill ? skill[1] : name, due, names } : null;
     }
 
     _urgent(now) {
@@ -1165,6 +1183,7 @@ LESSON: NONE, unless the two tries show plainly why that lesson is wrong here.`;
         if (urgent) { console.log(`[learning] no lesson check before !${c.label}: ${urgent}`); return null; }
         this._last_command_hold = now;
         const shown = this._remind(c.due, message, 'command', now);
+        this.last_shown = { names: c.names, lessons: shown, at: now };
         const one = shown.length === 1;
         return `Lesson check (your command has not run yet, and the player has not seen your message): you learned ${one ? 'this lesson' : 'these lessons'} about !${c.label}:\n`
             + shown.map(l => `- ${this._lessonText(l)}`).join('\n')
@@ -1190,6 +1209,7 @@ LESSON: NONE, unless the two tries show plainly why that lesson is wrong here.`;
         // (15:17:02 and 15:17:04 on 30 Nov: one reply, two holds, three paid answers).
         const c = now - (this._last_command_hold || 0) < HOLD_GAP_MS ? null : this._commandDue(null, message, now);
         const also = c ? this._remind(c.due.filter(l => !shown.includes(l)), message, 'command', now) : [];
+        if (also.length) this.last_shown = { names: c.names, lessons: also, at: now };
         this._last_command_hold = now;
         const one = shown.length === 1;
         const quote = said.replace(/\s+/g, ' ');
@@ -1247,6 +1267,15 @@ LESSON: NONE, unless the two tries show plainly why that lesson is wrong here.`;
             return null;
         }
         this.last_dropped = null;
+        // Learned again after it went to the archive: it comes back with its counts, learned once more.
+        const put_away = this.archive.find(a => isTwinLesson(a.text, text));
+        if (put_away) {
+            put_away.confirmed = (put_away.confirmed || 1) + 1;
+            put_away.updated = new Date().toISOString();
+            if (moments.length) put_away.when = normalizeWhen([...(put_away.when || []), ...moments]);
+            this._restore(put_away, 'learned again');
+            return null;
+        }
         const lesson = { text, confirmed: 1, created: new Date().toISOString(), ...(moments.length ? { when: moments } : {}) };
         if (this.lessons.length >= MAX_LESSONS) this._makeRoom(lesson);
         this.lessons.push(lesson);
@@ -1263,8 +1292,8 @@ LESSON: NONE, unless the two tries show plainly why that lesson is wrong here.`;
     // in !lessons. Live on 1 Dec at 13:28:44 and 13:32:14, with the goal "...walk in through the gate,
     // confirm with !entities, close the gate", the lessons on placing and fixing a pen gate went, as
     // the oldest that hadn't come up yet: at 3 new lessons a look-back, an unused lesson lived an hour.
-    _makeRoom(lesson) {
-        const { pool, keep } = this._roomPool();
+    _makeRoom(lesson, now = Date.now()) {
+        const { pool, keep } = this._roomPool(now);
         const older = (a, b) => String(a.created || '') < String(b.created || '');
         // The closest near twins, the one worth less (else the older) going into the other.
         let pair = null;
@@ -1276,7 +1305,7 @@ LESSON: NONE, unless the two tries show plainly why that lesson is wrong here.`;
                 // Of a pair that can both go, the one worth less goes (else the older).
                 const a = this.lessons[i];
                 const goes = j < 0 || keep.has(j) || !pool.includes(j) ? true
-                    : lessonWorth(a) < lessonWorth(l) || (lessonWorth(a) === lessonWorth(l) && older(a, l));
+                    : lessonWorth(a, now) < lessonWorth(l, now) || (lessonWorth(a, now) === lessonWorth(l, now) && older(a, l));
                 if (goes && (!pair || score > pair.score)) pair = { i, into: l, score };
             }
         }
@@ -1288,14 +1317,14 @@ LESSON: NONE, unless the two tries show plainly why that lesson is wrong here.`;
             into.confirmed = (into.confirmed || 1) + Math.max(0, (gone.confirmed || 1) - 1);
             if (gone.reminded) into.reminded = (into.reminded || 0) + gone.reminded;
             if (gone.used) into.used = (into.used || 0) + gone.used;
+            if (gone.worked) into.worked = (into.worked || 0) + gone.worked;
             // The counts it takes fade from the newer of the two times (lessonWorth).
-            for (const k of ['reminded_at', 'used_at']) if (gone[k] && !(String(into[k] || '') >= gone[k])) into[k] = gone[k];
+            for (const k of ['reminded_at', 'used_at', 'worked_at']) if (gone[k] && !(String(into[k] || '') >= gone[k])) into[k] = gone[k];
             if (gone.when?.length) into.when = normalizeWhen([...(into.when || []), ...gone.when]);
             why = `a lesson much like it stays${into === lesson ? ' (the new one)' : ''}: "${into.text}"`;
         } else {
             // The new lesson is always kept: a list that only kept lessons worth more would stop him
             // learning anything new once every lesson had come up twice.
-            const now = Date.now();
             let worst = pool[0];
             for (const i of pool.slice(1)) {
                 const a = this.lessons[i], b = this.lessons[worst];
@@ -1304,9 +1333,11 @@ LESSON: NONE, unless the two tries show plainly why that lesson is wrong here.`;
             }
             [gone] = this.lessons.splice(worst, 1);
             why = `the oldest of the least used (one from the last ${LESSON_GRACE_MS / 3600000} hours counts as having come up once, and what came up long ago counts for less)`;
+            this._archive(gone, now);
+            why += '; it is kept in his archive, and a failure at its command or a goal it bears on brings it back';
         }
         this.last_dropped = gone;
-        console.log(`[learning] the lesson list is full (${MAX_LESSONS}), so one went: "${gone.text}" (confirmed ${gone.confirmed || 1}x, came up ${gone.reminded || 0}x${gone.used ? `, followed by ${gone.used} plan${gone.used === 1 ? '' : 's'}` : ''}, learned ${String(gone.created || '').slice(0, 16)}); ${why}`
+        console.log(`[learning] the lesson list is full (${MAX_LESSONS}), so one went: "${gone.text}" (confirmed ${gone.confirmed || 1}x, came up ${gone.reminded || 0}x${gone.used ? `, followed by ${gone.used} plan${gone.used === 1 ? '' : 's'}` : ''}${gone.worked ? `, worked after it ${gone.worked}x` : ''}, learned ${String(gone.created || '').slice(0, 16)}); ${why}`
             + (keep.size ? `. ${keep.size} that bear on the goal stayed` : ''));
     }
 
@@ -1324,7 +1355,7 @@ LESSON: NONE, unless the two tries show plainly why that lesson is wrong here.`;
         const keep = goal ? goalLessons(this.lessons.map(l => l.text), goal) : new Set();
         let pool = this.lessons.map((_, i) => i).filter(i => !keep.has(i));
         if (!pool.length) pool = this.lessons.map((_, i) => i);
-        const settled = pool.filter(i => !(now - Date.parse(this.lessons[i].created || '') < LESSON_FRESH_MS));
+        const settled = pool.filter(i => !(now - cameIn(this.lessons[i]) < LESSON_FRESH_MS));
         if (settled.length) pool = settled;
         return { pool, keep };
     }
@@ -1340,6 +1371,140 @@ LESSON: NONE, unless the two tries show plainly why that lesson is wrong here.`;
         const created = (i) => String(this.lessons[i].created || '');
         return pool.slice().sort((i, j) => keepWorth(this.lessons[i], now) - keepWorth(this.lessons[j], now)
             || (created(i) < created(j) ? -1 : created(i) > created(j) ? 1 : 0)).slice(0, n);
+    }
+
+    // ---------- his archive of lessons that went to make room ----------
+    // Live on 1 Dec the full list dropped 40 lessons from 13:04 to 16:12, about 13 an hour, so it
+    // turned over in 2.5 hours, and what went was his broad knowledge that had come up 4 and 5 times
+    // ("Before crafting, check that you hold the ingredients multiplied by the count...", "When a goto
+    // target is a solid block... pick a nearby open tile"). A lesson that goes is kept here, and comes
+    // back when a command it is about fails, when a new goal bears on it, or when it is learned again.
+
+    _archive(l, now = Date.now()) {
+        if (!l?.text) return;
+        const twin = this.archive.find(a => isTwinLesson(a.text, l.text));
+        if (twin) {
+            twin.confirmed = Math.max(twin.confirmed || 1, l.confirmed || 1);
+            for (const k of ['reminded', 'used', 'worked']) if (l[k]) twin[k] = Math.max(twin[k] || 0, l[k]);
+            for (const k of ['reminded_at', 'used_at', 'worked_at']) if (l[k] && !(String(twin[k] || '') >= l[k])) twin[k] = l[k];
+            twin.archived = new Date(now).toISOString();
+        } else {
+            const a = { ...l, archived: new Date(now).toISOString() };
+            delete a.restored;
+            this.archive.push(a);
+        }
+        // Full: the one worth least goes for good, the longest archived first on a tie.
+        while (this.archive.length > MAX_ARCHIVED) {
+            let worst = 0;
+            for (let i = 1; i < this.archive.length; i++) {
+                const wa = lessonWorth(this.archive[i], now), wb = lessonWorth(this.archive[worst], now);
+                if (wa < wb || (wa === wb && String(this.archive[i].archived || '') < String(this.archive[worst].archived || ''))) worst = i;
+            }
+            this.archive.splice(worst, 1);
+        }
+        this._saveArchive();
+    }
+
+    // An archived lesson back into the list (made room for like a new one), fresh again for
+    // LESSON_FRESH_MS (cameIn).
+    _restore(a, why, now = Date.now()) {
+        const i = this.archive.indexOf(a);
+        if (i < 0) return null;
+        this.archive.splice(i, 1);
+        const l = { ...a, restored: new Date(now).toISOString() };
+        delete l.archived;
+        if (this.lessons.length >= MAX_LESSONS) this._makeRoom(l, now);
+        this.lessons.push(l);
+        this._saveLessons();
+        this._saveArchive();
+        console.log(`[learning] brought a lesson back from his archive (${why}): "${l.text}" (confirmed ${l.confirmed || 1}x, came up ${l.reminded || 0}x)`);
+        return l;
+    }
+
+    // A command (or saved skill) failed: the archived lesson about it that fits the failure best comes
+    // back, at most one per command every RESTORE_GAP_MS. kind: as Coder.noteRun names it ("smeltItem",
+    // "skill name"). Returns the lesson, or null.
+    restoreFor(kind, output, now = Date.now()) {
+        if (!this.archive.length) return null;
+        const k = String(kind || '');
+        const names = k.startsWith('skill ') ? ['runSkill', k.slice(6)] : [k];
+        if (!names.at(-1) || names.at(-1) === 'code') return null;
+        this._restored_at ||= {};
+        const key = names.join(' ');
+        if (now - (this._restored_at[key] || 0) < RESTORE_GAP_MS) return null;
+        const call = String(output || '').split('\n')[0].replace(/^Command:\s*/, '');
+        const fits = this._putAway(this.archive.filter(a => lessonApplies(a, names, call)));
+        if (!fits.length) return null;
+        const words = keyWords(output);
+        const score = (a) => {
+            const w = [...keyWords(a.text)];
+            return (w.length ? w.filter(x => words.has(x)).length / w.length : 0) + 0.1 * Math.min(lessonWorth(a), 10);
+        };
+        const best = fits.sort((a, b) => score(b) - score(a))[0];
+        this._restored_at[key] = now;
+        return this._restore(best, `!${names.at(-1)} failed`, now);
+    }
+
+    // A new goal: the archived lessons that bear on it most come back (at most GOAL_RESTORES).
+    onNewGoal(goal, now = Date.now()) {
+        if (!this.archive.length || !String(goal || '').trim()) return [];
+        const out = this._putAway(this.archive);
+        const picks = [...goalLessons(out.map(a => a.text), goal, GOAL_RESTORES)].map(i => out[i]);
+        return picks.map(a => this._restore(a, 'his new goal bears on it', now)).filter(Boolean);
+    }
+
+    // The archived lessons in list that are not in his list already: one learned again since it went
+    // is there as a new lesson, and bringing it back would make two.
+    _putAway(list) {
+        return list.filter(a => !this.lessons.some(l => isTwinLesson(l.text, a.text)));
+    }
+
+    // A command's result (Coder.noteRun). Right after a lesson check before it, a command that worked
+    // counts for each lesson shown (worked); one that failed brings back an archived lesson about it.
+    noteCommandResult(kind, ok, output, now = Date.now()) {
+        const k = String(kind || '');
+        const names = k.startsWith('skill ') ? ['runSkill', k.slice(6)] : [k];
+        const s = this.last_shown;
+        if (s && now - s.at < SHOWN_RESULT_MS && s.names.at(-1) === names.at(-1)) {
+            this.last_shown = null;
+            if (ok) {
+                const at = new Date(now).toISOString();
+                for (const l of s.lessons) if (this.lessons.includes(l)) { l.worked = (l.worked || 0) + 1; l.worked_at = at; }
+                this._saveLessons();
+            }
+        }
+        if (!ok) {
+            const back = this.restoreFor(kind, output, now);
+            if (back) this.agent?.history?.add?.('system', `A lesson about !${names.at(-1)} that you had put away came back: ${back.text}`);
+            return back;
+        }
+        return null;
+    }
+
+    // Lessons that give the same advice in other words become one (his look-back names them, merge):
+    // the text that says it best, in the place of the first, with all their counts and moments. The
+    // same idea learned N times is confirmed N times. Live on 1 Dec three "discard in open space or it
+    // comes back" lessons (14:36, 14:51, 15:02) took a place each. Returns the lesson, or null.
+    mergeLessons(list, text, now = Date.now()) {
+        const ls = [...new Set(list)].filter(l => this.lessons.includes(l)).sort((a, b) => this.lessons.indexOf(a) - this.lessons.indexOf(b));
+        text = String(text || '').trim().replace(/\s+/g, ' ');
+        if (ls.length < 2 || text.length < 8 || text.length > MAX_LESSON_CHARS || notALesson(text)) return null;
+        const keep = ls[0];
+        const sum = (k) => ls.reduce((n, l) => n + (l[k] || 0), 0);
+        const latest = (k) => ls.map(l => l[k]).filter(Boolean).sort().at(-1);
+        const merged_from = ls.map(l => l.text);
+        keep.text = text;
+        keep.confirmed = ls.reduce((n, l) => n + (l.confirmed || 1), 0);
+        for (const k of ['reminded', 'used', 'worked']) { const n = sum(k); if (n) keep[k] = n; }
+        for (const k of ['reminded_at', 'used_at', 'worked_at']) { const t = latest(k); if (t) keep[k] = t; }
+        keep.created = ls.map(l => l.created).filter(Boolean).sort()[0] || keep.created;
+        const when = normalizeWhen(ls.flatMap(l => l.when || []));
+        if (when.length) keep.when = when; else delete keep.when;
+        keep.merged = new Date(now).toISOString();
+        for (const l of ls.slice(1)) this.lessons.splice(this.lessons.indexOf(l), 1);
+        this._saveLessons();
+        console.log(`[learning] ${ls.length} lessons that said the same thing are one now: "${text}" (from ${merged_from.map(t => `"${t.slice(0, 60)}"`).join(', ')})`);
+        return keep;
     }
 
     // Lessons a plan followed (think.js): each counts toward keeping it, like coming up before acting.
