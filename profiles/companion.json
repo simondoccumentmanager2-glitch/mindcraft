@@ -21,6 +21,9 @@
         "model": "claude-sonnet-5-5",
         "params": {
             "max_tokens": 16000,
+            "output_config": {
+                "effort": "medium"
+            },
             "stable_cache_ttl": "1h",
             "budget": {
                 "monthly_usd": 85,
