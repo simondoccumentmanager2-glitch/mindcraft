@@ -166,8 +166,12 @@ export function parseReviewAnswer(text, known = []) {
 // ("Every time you mess up ... Backcraft_ will kill you"), a job ("Build the cow pen in the general
 // area near x:-627 z:-745") and "Remember this location as 'the cottage'", made from the conversation
 // around a line that said none of it. Shown as orders "over your goal", they pulled him off his work.
+// At 12:19:54 Simon's warning "the sheep are the problem. they keep blocking the gate. if you kill them
+// wrongly, you might end up killing the cow" was kept as "...kill the sheep carefully, targeting only
+// sheep": a permission he never gave.
 const WHAT_IS_AN_ORDER = `A standing order is a rule about $NAME's own actions that holds from now on, whatever the job. It often says never, always, don't (as a rule), from now on, every time, whenever, or remember. For example: "never dig near the cottage", "always close the gate behind you", "from now on ask me before you give items away", "remember: don't kill the cows", or "don't kill them" when the conversation shows that "them" are the cows being kept.
-Not a standing order: an instruction about what is happening right now ("don't let it finish", "stop", "don't go there yet", "get wheat"); a goal or a job, even one that says remember or always ("remember, you also need to enchant your gear", "build the pen near x -627 z -745"); a threat, a joke or a punishment ("every time you mess up I kill you"); a name for a place, or a request to remember where something is (that goes in its memory); what the friend will do; a question, praise, a complaint, an insult, or a fact about the world.`;
+Not a standing order: an instruction about what is happening right now ("don't let it finish", "stop", "don't go there yet", "get wheat"); a goal or a job, even one that says remember or always ("remember, you also need to enchant your gear", "build the pen near x -627 z -745"); a threat, a joke or a punishment ("every time you mess up I kill you"); a warning or advice about what could happen ("if you kill them wrongly, you might end up killing the cow"); a name for a place, or a request to remember where something is (that goes in its memory); what the friend will do; a question, praise, a complaint, an insult, or a fact about the world.
+An order says only what the friend said: never add an action, a step or a permission they didn't give.`;
 
 const FOR_LINE = 'FOR: <the commands above whose use could break the order or must follow it, comma-separated, or none> | <the things it is about, if it names any (cows, lava, the cottage), or nothing>';
 

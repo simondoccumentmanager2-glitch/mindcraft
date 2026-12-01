@@ -3,7 +3,7 @@ import { ESLint } from 'eslint';
 import { Vec3 } from 'vec3';
 import * as skills from './library/skills.js';
 import * as world from './library/world.js';
-import { makeCompartment, lockdown } from './library/lockdown.js';
+import { makeCompartment, lockdown, outputConsole } from './library/lockdown.js';
 import { wordOverlapScore } from '../utils/text.js';
 import { starterSkills } from './library/starter_skills.js';
 import { setProtectedAreas } from './library/protected_areas.js';
@@ -39,8 +39,36 @@ export function notALesson(text) {
     return t.length > 240 || /\b(?:cause|reason)\b[^.]{0,20}\b(?:isn'?t|is not|wasn'?t|was not|not)\s+(?:shown|known|clear|visible)\b|\b(?:unclear|not clear|unknown) why\b/i.test(t);
 }
 const MAX_LESSON_CHARS = 200;
+export const PRAISE_PROOF_MS = 15 * 60 * 1000; // !saveLesson takes a friend's praise from this long ago as proof
+
+// A lesson over the limit loses whole sentences from its end, not the end of a sentence: live on
+// 1 Dec at 12:22:44 a lesson was kept as "...check with !entities that the animal is inside before
+// closing the gate. Don't close it just".
+export function fitLesson(text, max = MAX_LESSON_CHARS) {
+    const t = String(text || '');
+    if (t.length <= max) return t;
+    let end = -1;
+    for (const m of t.slice(0, max + 1).matchAll(/[.!?;](?=\s|$)/g)) {
+        if (m.index >= max) break;
+        if (m[0] === '.' && /\b(?:e\.g|i\.e|vs|approx)$/i.test(t.slice(0, m.index))) continue;
+        end = m.index;
+    }
+    if (end >= max / 2) return t.slice(0, end) + (t[end] === ';' ? '.' : t[end]);
+    const sp = t.lastIndexOf(' ', max - 1);
+    return t.slice(0, sp > max / 2 ? sp : max - 1).replace(/[\s,;:]+$/, '') + '…';
+}
 const REMIND_GAP_MS = 20 * 60 * 1000; // a lesson comes up before its command or claim at most this often
 const HOLD_GAP_MS = 2 * 60 * 1000;    // after a command is held for its lessons, no other command is held for this long
+export const SKILL_FAIL_SHOW_MS = 3 * 60 * 60 * 1000; // a saved skill's failure is shown before it runs again within this long
+
+// The line of a command's output that says what failed, for the skill check.
+export function failLine(output) {
+    const lines = String(output || '').split('\n').map(l => l.trim()).filter(Boolean);
+    const hit = lines.find(l => /\b(GOAL CHECK FAIL|FAILED|refused|error|exception|couldn'?t|could not|cannot|can'?t|unable|not enough|no path)\b/i.test(l)
+        && !/\bfail(ed|ures?)?:? (none|0)\b/i.test(l));
+    const t = hit || '';
+    return t.length > 200 ? t.slice(0, 197) + '...' : t;
+}
 const MAX_SHOWN = 5;                  // lessons shown at one hold: every due lesson at once, so one command is never held twice in a row
 const NAME_RE = /^[a-zA-Z][a-zA-Z0-9]{1,39}$/;
 const PARAM_RE = /^[a-zA-Z][a-zA-Z0-9_]{0,29}$/;
@@ -453,7 +481,9 @@ export class Learning {
     _compile(s) {
         lockdown();
         const src = `(async function ${s.name}(bot, args) {\n${s.code}\n})`;
-        const compartment = makeCompartment({ skills, world, Vec3, log: skills.log, learned: this.callable() });
+        // The same names !newAction code has (coder.js), console included (outputConsole)
+        const compartment = makeCompartment({ skills, world, Vec3, log: skills.log, learned: this.callable(),
+            console: outputConsole(text => { if (this.agent?.bot) skills.log(this.agent.bot, text); }) });
         return compartment.evaluate(src);
     }
 
@@ -511,6 +541,37 @@ export class Learning {
         if (ok && s.hidden && s.uses > s.fails) delete s.hidden; // hidden by reflection, but working again
         s.last_used = new Date().toISOString();
         this._saveSkills();
+    }
+
+    // A saved skill's last run, for the skill check: when, whether it worked, and the line of its
+    // output that says why not (the runSkill command calls it with what the run printed).
+    noteSkillRun(name, ok, output, now = Date.now()) {
+        const s = this.skills[name];
+        if (!s) return;
+        s.last_run = { at: new Date(now).toISOString(), ok: !!ok, ...(ok ? {} : { why: failLine(output) }) };
+        this._saveSkills();
+    }
+
+    // Before !runSkill: a skill whose last run failed, within the last 3 hours, is held once for that
+    // failure, with when and why, like a lesson check. Live on 1 Dec fixFenceGateOrientation (saved
+    // when Simon praised the gate at 11:51) failed at 12:16:45: it broke the gate, which was already
+    // right, and the server refused to put it back. At 12:20:34, to close the gate with the cow
+    // inside, he ran it again, it failed the same way, and the cow walked out. Returns the note, or null.
+    skillCheck(message, now = Date.now()) {
+        const m = /!runSkill\(\s*"([^"]+)"/.exec(String(message || ''));
+        const s = m && this.skills[m[1]];
+        const r = s?.last_run;
+        if (!r || r.ok || !(now - Date.parse(r.at) < SKILL_FAIL_SHOW_MS)) return null;
+        const key = `${s.name}|${r.at}`;
+        this.skill_checked ||= {};
+        if (this.skill_checked[key]) return null;
+        this.skill_checked[key] = now;
+        const at = `${r.at.slice(11, 16)} UTC`;
+        console.log(`[learning] held !runSkill("${s.name}") to show that it failed at ${at}${r.why ? `: ${r.why}` : ''}`);
+        return `Skill check (your command has not run yet, and your friend has not seen your message): your skill ${s.name} failed the last time it ran, at ${at}${r.why ? `: "${r.why}"` : ''}.`
+            + (s.problem ? ` Known problem: ${s.problem}` : '')
+            + ` What it does: ${String(s.description || '').trim().replace(/([^.!?])$/, '$1.')} A saved skill does its whole job again from the start, so on a job that is already partly or fully done it can undo what is there. `
+            + 'Check what is there now first. If running it is still right, reply with just SAME and it runs as it was; if not, do the job another way. Don\'t mention this check.';
     }
 
     // "block=oak_planks x1=-575 x2=-570 y=66 z=-748" -> {block:'oak_planks', x1:-575, ...}
@@ -620,6 +681,7 @@ export class Learning {
     }
 
     onPraise(from, coder) {
+        this.last_praise = { from, at: Date.now() }; // proof for !saveLesson (praisedRecently)
         const last = coder?.last_action;
         if (!last || Date.now() - last.time > 10 * 60 * 1000) return null;
         if (last.type === 'skill' && this.skills[last.name]) {
@@ -638,6 +700,15 @@ export class Learning {
         return null;
     }
 
+    // A friend praised how something went within PRAISE_PROOF_MS: like a retry that worked, that
+    // proves a lesson about it (!saveLesson). Live on 1 Dec the memory notes kept sending how-to tips
+    // to !saveLesson, which took only a retry, so a method praised as "AMAZING WORK WITH THE FARM!"
+    // at 11:49 could not be written down.
+    praisedRecently(now = Date.now()) {
+        const p = this.last_praise;
+        return p && now - p.at < PRAISE_PROOF_MS ? p : null;
+    }
+
     // ---------- automatic learning ----------
     // These run in the background (never block the bot) and each costs at most one API call.
 
@@ -649,6 +720,9 @@ async function (bot, args), where every coordinate, block name or count that wou
 instead of being hard-coded. Keep the logic that made it work. Keep checks that confirm the result. Use log(bot, ...)
 for a short summary at the end. Return an object with the results; if the job was not fully done, include
 error (a short reason) or failed (a list of what did not work). Available: bot, args, skills, world, Vec3, log, learned.
+Start with the check the code ends with, where it can be read from the world before acting: if the result is already
+there, log that it was already done and return {ok: true, already: true} without changing anything, so running the skill
+on a job that is done can't undo it.
 Use await for every async call. Do not use console.log, setTimeout, setInterval or imports.
 Reply with only a JSON object, no other text:
 {"name":"camelCaseName","description":"what it does and when to use it, one sentence","params":[{"name":"x1","type":"number","description":"..."}],"code":"...function body..."}
@@ -961,7 +1035,13 @@ If the difference was just luck or nothing general can be learned, reply exactly
     addLesson(text, when = null) {
         text = String(text || '').trim().replace(/\s+/g, ' ');
         if (text.length < 8) return 'Lesson is too short to be useful.';
-        if (text.length > MAX_LESSON_CHARS) text = text.slice(0, MAX_LESSON_CHARS);
+        this.last_cut = null;
+        if (text.length > MAX_LESSON_CHARS) {
+            const whole = text;
+            text = fitLesson(text);
+            this.last_cut = { whole, kept: text };
+            console.log(`[learning] a lesson was over ${MAX_LESSON_CHARS} characters, so it keeps only its first whole sentences: "${text}" (was: "${whole}")`);
+        }
         const moments = normalizeWhen(when);
         const dup = this.lessons.find(l => isTwinLesson(l.text, text));
         this.last_twin = dup || null;

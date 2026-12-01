@@ -1,4 +1,5 @@
 import * as ledger from './library/ledger.js';
+import { whereThrown } from './library/code_where.js';
 export class ActionManager {
     constructor(agent) {
         this.agent = agent;
@@ -171,14 +172,17 @@ export class ActionManager {
             this.cancelResume();
             console.error("Code execution triggered catch:", err);
             // Log the full stack trace
-            console.error(err.stack);
+            console.error(err?.stack);
             await this.stop();
-            err = err.toString();
+            // The stack is read before the error becomes a string: "Stack trace: " + err.stack after
+            // err = err.toString() gave the model "Stack trace: undefined" (live on 1 Dec at 12:23:47).
+            const where = whereThrown(err?.stack, { skills: this.agent.learning?.skills });
+            err = String(err);
 
             let message = this.getBotOutputSummary() +
                 '!!Code threw exception!!\n' +
                 'Error: ' + err + '\n' +
-                'Stack trace:\n' + err.stack+'\n';
+                (where ? 'Where it threw:\n' + where + '\n' : '');
 
             let interrupted = this.agent.bot.interrupt_code;
             this.agent.clearBotLogs();

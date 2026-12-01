@@ -164,6 +164,10 @@ writeFileSync(path.join(logDir, 'experience.jsonl'), [
     const { readFileSync } = await import('fs');
     const profile = JSON.parse(readFileSync(path.join(repo, 'profiles/companion.json'), 'utf8'));
     ok(profile.conversing.includes("Summarized memory (short, so older facts drop out of it; your saved log keeps them and everything anyone said, and !recall searches it: check there before you say what someone did or didn't say):'$MEMORY'"), 'his chat prompt says the memory is short and !recall finds the rest');
+    // Live on 1 Dec at 12:37:26 he saved "Pen is west/south; don't drift east", a direction he had
+    // worked out wrong, and followed it away from the pen for 10 minutes.
+    ok(profile.saving_memory.includes("Don't record a direction, distance or count you worked out yourself") && profile.saving_memory.includes('record the facts it came from (coordinates, what you saw, who said it)'),
+        'the memory keeps the facts a direction came from, not the direction he worked out');
 }
 
 console.log(bad ? `\n${bad} problem(s)` : '\nAll memory and recall checks passed');

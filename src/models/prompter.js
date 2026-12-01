@@ -247,6 +247,12 @@ export class Prompter {
             notes.push(`You replaced your goal ${Math.max(1, Math.round((now - rep.at) / 60000))} min ago. The goal before it said: "${old}". `
                 + 'If a friend gave you that goal, check that your new one still holds everything they asked for.');
         }
+        // What friends praised while a goal runs is done: not to be redone (SelfPrompter.noteDone).
+        const done = sp && !sp.isStopped() ? sp.doneText?.(now) : '';
+        if (done) notes.push(done);
+        // The friends' own words for the goal, once his own rewrite of it came later (SelfPrompter.originText).
+        const origin = sp && !sp.isStopped() ? sp.originText?.() : '';
+        if (origin) notes.push(origin);
         // What a friend said after his goal was set or his plan made wins over them. Live on 30 Nov at
         // 19:56:36 Simon said "remember. dont kill them. you're making a cow pen", but the goal still
         // said "kill cows (-657,64,-700) for leather" on every goal reminder and the 19:54 plan said

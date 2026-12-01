@@ -1,10 +1,11 @@
 import { writeFile, readFile, mkdirSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { makeCompartment, lockdown } from './library/lockdown.js';
+import { makeCompartment, lockdown, outputConsole } from './library/lockdown.js';
 import * as ledger from './library/ledger.js';
 import { looksFailed } from './learning.js';
 import { areaCheckText } from './area_check.js';
+import { whereThrown } from './library/code_where.js';
 import * as skills from './library/skills.js';
 import * as world from './library/world.js';
 import { Vec3 } from 'vec3';
@@ -199,9 +200,13 @@ export class Coder {
                 console.warn('trying again...');
 
                 const code_output = this.agent.actions.getBotOutputSummary();
+                // Where it threw, with the line of code: the code's first line is line 3 of the template
+                const where = whereThrown(e?.stack, { skills: this.agent.learning?.skills,
+                    main: { code: this._sanitizeCode(code), first_line: this._firstCodeLine() } });
+                const thrown = e.toString() + (where ? `\nWhere it threw:\n${where}` : '');
                 this.agent.experience?.record('code', { task: task.slice(0, 500), attempt: i + 1, result: 'error',
-                    error: e.toString().slice(0, 500), code: this._sanitizeCode(code).slice(0, 4000), output: code_output.slice(0, 1500) });
-                if (!first_failure) first_failure = '```' + this._sanitizeCode(code) + '```\n' + code_output + '\nERROR: ' + e.toString();
+                    error: thrown.slice(0, 500), code: this._sanitizeCode(code).slice(0, 4000), output: code_output.slice(0, 1500) });
+                if (!first_failure) first_failure = '```' + this._sanitizeCode(code) + '```\n' + code_output + '\nERROR: ' + thrown;
 
                 messages.push({
                     role: 'assistant',
@@ -209,7 +214,7 @@ export class Coder {
                 });
                 messages.push({
                     role: 'system',
-                    content: `Code Output:\n${code_output}\nCODE EXECUTION THREW ERROR: ${e.toString()}\n Please try again:`
+                    content: `Code Output:\n${code_output}\nCODE EXECUTION THREW ERROR: ${thrown}\n Please try again:`
                 });
             }
         }
@@ -307,6 +312,7 @@ export class Coder {
             world,
             Vec3,
             learned: this.agent.learning.callable(),
+            console: outputConsole(text => skills.log(this.agent.bot, text)), // console.warn( etc. aren't rewritten above
         });
         const mainFn = compartment.evaluate(src);
         
@@ -315,6 +321,12 @@ export class Coder {
             return null;
         }
         return { func:{main: mainFn}, src_lint_copy: src_lint_copy };
+    }
+
+    // The line of what is evaluated that holds the code's first line (3 with bots/execTemplate.js).
+    _firstCodeLine() {
+        const head = String(this.code_template || '').split('/* CODE HERE */')[0];
+        return head ? head.split('\n').length : 1;
     }
 
     _sanitizeCode(code) {

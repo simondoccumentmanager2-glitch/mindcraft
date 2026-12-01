@@ -165,6 +165,7 @@ const CMDS = ['attack', 'useOn', 'collectBlocks', 'goToCoordinates', 'runSkill',
     ok(parseOrderAnswer('FOR: attack | cows').length === 0, 'a FOR line with no change before it is nothing');
     ok(CHECK_PROMPT.includes("$NAME's commands: $COMMANDS") && CHECK_PROMPT.includes('FOR: <the commands above') && CHECK_PROMPT.includes('a threat, a joke or a punishment') && CHECK_PROMPT.includes('a request to remember where something is'), 'the check asks for a FOR line and says a goal, a threat or a place name is no order');
     ok(CHECK_PROMPT.includes('Only the friend\'s own words below can do that'), 'only the friend\'s own line can make an order, not the conversation around it');
+    ok(CHECK_PROMPT.includes('a warning or advice about what could happen') && CHECK_PROMPT.includes("never add an action, a step or a permission they didn't give"), 'a warning is no order, and an order adds nothing the friend didn\'t say (12:19:54)');
     const r = parseReviewAnswer('KEEP 1 FOR: attack | cows\nDROP 2: a goal, not a rule\n- KEEP 3\nDROP 4 - a threat', CMDS);
     ok(r.length === 4 && r[0].for?.commands.join() === 'attack' && r[1].op === 'drop' && r[1].why === 'a goal, not a rule' && r[2].op === 'keep' && r[2].for === null && r[3].why === 'a threat', 'the review\'s answer: KEEP with its FOR line, DROP with why: ' + JSON.stringify(r));
 }

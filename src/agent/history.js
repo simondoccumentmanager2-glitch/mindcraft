@@ -333,6 +333,7 @@ export class History {
                 turns: this.turns,
                 self_prompting_state: this.agent.self_prompter.state,
                 self_prompt: this.agent.self_prompter.isStopped() ? null : this.agent.self_prompter.prompt,
+                self_prompt_origins: this.agent.self_prompter.isStopped() ? [] : (this.agent.self_prompter.origins || []),
                 taskStart: this.agent.task.taskStartTime,
                 last_sender: this.agent.last_sender,
                 // places saved with !rememberHere, so they survive a restart too

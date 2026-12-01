@@ -315,5 +315,68 @@ ok(describe({ t: '2026-12-01T08:11:40Z', kind: 'tools_updated', build: 'aaaa' })
     ok(sp.replaceNote('Replant the field', t + 60 * 60000) === null, 'no goal running: a new goal replaces nothing');
 }
 
+// ---------- what a friend praised during a goal is done ----------
+{
+    const { SelfPrompter, DONE_MS } = await import(path.join(repo, 'src/agent/self_prompter.js'));
+    const sp = new SelfPrompter({});
+    sp.state = 1;
+    sp.prompt = 'Fix the orientation of the fence gate in the cow pen, then get cows into the pen using wheat, and breed them.';
+    const t = Date.parse('2026-12-01T11:51:58Z');
+    ok(sp.doneText(t) === '', 'nothing praised: nothing done');
+    sp.noteDone('Backcraft_', 'GOOD JOB ON THE GATE!', 'code for "Stand at (-631,64,-731) and re-place the gate facing the wall"', t);
+    const d = sp.doneText(t + 60000);
+    ok(d === 'Done already, as your friends said: Backcraft_ at 11:51 UTC: "GOOD JOB ON THE GATE!" (after your code for "Stand at (-631,64,-731) and re-place the gate facing the wall"). Don\'t redo these, and if your goal still lists one as a step, take it out with !goal.', 'the 11:51:58 praise is a finished step: ' + d);
+    const n = await quiet(() => sp.replaceNote('Lead the cow to the pen in short hops', t + 20 * 60000));
+    ok(n && n.includes('Done already, as your friends said: Backcraft_ at 11:51 UTC: "GOOD JOB ON THE GATE!"') && n.includes('Leave those out.'), 'the goal check says to leave the finished step out of the new goal');
+    for (let i = 0; i < 5; i++) sp.noteDone('Backcraft_', `nice work ${i}`, '', t + (i + 1) * 60000);
+    ok(sp.done.length === 4 && sp.done[0].said === 'nice work 1', 'at most 4 are kept, the newest');
+    ok(sp.doneText(t + 5 * 60000 + DONE_MS + 1) === '', 'after 3 hours they are no longer shown');
+    const { Prompter } = await import(path.join(repo, 'src/models/prompter.js'));
+    const pp = Object.create(Prompter.prototype);
+    pp.agent = { self_prompter: sp, actions: {}, player_messages: [] };
+    const notes = pp.turnNotes([{ role: 'system', content: 'You are self-prompting with the goal' }], t + 6 * 60000);
+    ok(notes.includes('\nDone already, as your friends said:'), 'his goal turns show what is done');
+    sp.state = 0;
+    ok(!pp.turnNotes([], t + 6 * 60000).includes('Done already'), '...only while a goal runs');
+}
+
+// ---------- the friend's own words stay with the goal ----------
+{
+    const { SelfPrompter } = await import(path.join(repo, 'src/agent/self_prompter.js'));
+    const sp = new SelfPrompter({ actions: { stop: async () => {} } });
+    sp.startLoop = () => {}; // no loop in a unit check
+    const said = 'GOAL: fix the orientation of the fence gate in the cow pen. get cows into the cow pen using your wheat. and breed the cows as much as possible.';
+    const t0 = Date.parse('2026-12-01T11:50:43Z');
+    sp.noteOrigin('Backcraft_', said, t0);
+    const realNow = Date.now;
+    try {
+        Date.now = () => t0 + 7000;
+        sp.start('Fix the gate, then get cows into the pen using wheat, and breed them as much as possible.');
+        ok(sp.origins.length === 1 && sp.origins[0].said === said && sp.pending_origin === null, 'a goal set in answer to a friend keeps their words');
+        ok(sp.originText() === '', 'no rewrite yet: nothing extra in his goal turns');
+        Date.now = () => Date.parse('2026-12-01T12:03:18Z');
+        sp.start('Keep the cow here and build a 2 block wide bridge. Fix the gate first.'); // his own rewrite: no friend's words with it
+        ok(sp.origins.length === 1, 'his own rewrite keeps the friend\'s words');
+        const o = sp.originText();
+        ok(o.startsWith("Your friends' own words for this goal (your goal text is your own rewrite; where they differ, theirs hold): Backcraft_ at 11:50 UTC: \"GOAL: fix the orientation") && o.includes('breed the cows as much as possible'), 'after his rewrite, his goal turns show the friend\'s words: ' + o);
+        sp.noteOrigin('Backcraft_', 'you could keep the cow here, then construct a 2 block wide bridge', Date.parse('2026-12-01T12:03:05Z'));
+        Date.now = () => Date.parse('2026-12-01T12:03:20Z');
+        sp.start('Keep the cow here, build the bridge, then the pen goal.');
+        ok(sp.origins.length === 2 && sp.origins[1].said.startsWith('you could keep the cow here'), 'a friend\'s change while the goal runs is added to their words, not put in their place');
+        const n = await quiet(() => sp.endNote());
+        ok(n && n.startsWith('Goal end check (your command has not run yet') && n.includes('and breed the cows as much as possible') && n.includes('by what you saw') && n.includes('SAME'), 'the 12:25:23 !endGoal is held against the friend\'s words, breeding included: ' + n);
+        ok(sp.endNote() === null, 'once per goal');
+        await sp.stop(false);
+        ok(sp.endNote() === null, 'no goal: nothing to check');
+        Date.now = () => Date.parse('2026-12-01T13:00:00Z');
+        sp.start('Explore for diamonds.');
+        ok(sp.origins.length === 0, 'a new goal after the last one ended starts with no friend\'s words');
+    } finally {
+        Date.now = realNow;
+    }
+    const pp2 = (await import(path.join(repo, 'src/models/prompter.js'))).Prompter.prototype;
+    ok(typeof pp2.turnNotes === 'function', 'his goal turns read originText (prompter.turnNotes)');
+}
+
 console.log(bad ? `\n${bad} problem(s)` : '\nAll update and first-start checks passed');
 process.exit(bad ? 1 : 0);

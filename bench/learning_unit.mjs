@@ -6,7 +6,7 @@ import path from 'path';
 // Runs from the repo (skill checks lint with its eslint config); test bots live in bots/_unit_*.
 const repo = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 process.chdir(repo);
-const { Learning, lessonNames, isDoneClaim, normalizeWhen, whenText, lessonApplies, isTwinLesson, repeatedFailures, repeatNote, looksFailed, lessonWorth, notALesson } = await import(path.join(repo, 'src/agent/learning.js'));
+const { Learning, lessonNames, isDoneClaim, normalizeWhen, whenText, lessonApplies, isTwinLesson, repeatedFailures, repeatNote, looksFailed, lessonWorth, notALesson, failLine, SKILL_FAIL_SHOW_MS } = await import(path.join(repo, 'src/agent/learning.js'));
 const { Reflection, parseReflection } = await import(path.join(repo, 'src/agent/reflection.js'));
 const made = [];
 process.on('exit', () => { for (const n of made) rmSync(`./bots/${n}`, { recursive: true, force: true }); });
@@ -424,6 +424,101 @@ try {
         FL.lessons[3].confirmed = 2;
         FL.addLesson('Another new lesson about discarding in open space.');
         check(FL.last_dropped?.text === 'Lesson number 5 about thing 5 and its quirks.', `one learned twice stays too (${FL.last_dropped?.text})`);
+    }
+    // A saved skill that failed the last time it ran is shown with when and why before it runs again
+    // (live 1 Dec: fixFenceGateOrientation broke a gate that was right at 12:16:45, and again at 12:20:34).
+    {
+        ({ agent } = makeAgent());
+        const SL = new Learning(agent);
+        SL.skills.fixFenceGateOrientation = { name: 'fixFenceGateOrientation', description: 'Break the fence gate and place it back facing the wall', params: [], code: 'return {ok: true};', uses: 1, fails: 0 };
+        const out = 'Broke oak_fence_gate at (-631,64,-733).\nThe server refused to place oak_fence_gate at (-631,64,-733).\nGOAL CHECK FAIL: gate at (-631,64,-733) facing south';
+        check(failLine(out) === 'The server refused to place oak_fence_gate at (-631,64,-733).' && failLine('All 9 placed. FAILED: none') === '' && failLine('') === '',
+            `the line that says what failed (${failLine(out)})`);
+        const t = Date.parse('2026-12-01T12:16:45Z');
+        SL.noteSkillRun('fixFenceGateOrientation', false, out, t);
+        const call = 'Closing the gate. !runSkill("fixFenceGateOrientation", "")';
+        const n = SL.skillCheck(call, t + 4 * 60000);
+        check(n && n.startsWith('Skill check (your command has not run yet') && n.includes('failed the last time it ran, at 12:16 UTC: "The server refused to place oak_fence_gate')
+            && n.includes('What it does: Break the fence gate and place it back facing the wall.') && n.includes('it can undo what is there') && n.includes('SAME'), `the 12:20:34 run is held with the 12:16 failure: ${n}`);
+        check(SL.skillCheck(call, t + 5 * 60000) === null, 'once per failure: SAME runs it');
+        SL.noteSkillRun('fixFenceGateOrientation', false, out, t + 6 * 60000);
+        check(SL.skillCheck(call, t + 7 * 60000) !== null, 'a new failure is shown again');
+        check(SL.skillCheck(call, t + 6 * 60000 + SKILL_FAIL_SHOW_MS + 1) === null, 'a failure over 3 hours old is not');
+        SL.noteSkillRun('fixFenceGateOrientation', true, 'Gate placed facing the wall.', t + 8 * 60000);
+        check(SL.skillCheck(call, t + 9 * 60000) === null && SL.skills.fixFenceGateOrientation.last_run.ok, 'after a run that worked, nothing is held');
+        check(SL.skillCheck('!runSkill("noSuchSkill", "")', t) === null && SL.skillCheck('!stay(3)', t) === null, 'no saved skill by that name, or no skill: nothing held');
+        SL.skills.fixFenceGateOrientation.problem = 'Breaks an open gate when the cow is near.';
+        SL.noteSkillRun('fixFenceGateOrientation', false, out, t + 10 * 60000);
+        check((SL.skillCheck(call, t + 11 * 60000) || '').includes('Known problem: Breaks an open gate when the cow is near.'), 'the look-back\'s note on the skill is shown too');
+        const src = readFileSync(path.join(repo, 'src/agent/learning.js'), 'utf8');
+        check(src.includes('Start with the check the code ends with') && src.includes('return {ok: true, already: true} without changing anything'), 'a new skill starts by checking whether the job is already done');
+    }
+    // A saved skill has the console its code had as !newAction (live 1 Dec 12:23:47: the saved skill
+    // fixFenceGateFacing threw "Cannot read properties of undefined (reading 'log')" at its first
+    // console.log), and when a skill throws, the model is told where, with the line of code.
+    {
+        ({ agent } = makeAgent());
+        const CL = new Learning(agent);
+        agent.bot = { output: '' };
+        CL.skills.fixFenceGateFacing = { name: 'fixFenceGateFacing', description: 'Fix a gate', params: [], uses: 1, fails: 0,
+            code: "const gate = { name: 'oak_fence_gate' };\nconsole.log('gate before: ' + gate.name, { open: true });\nconsole.warn('a warning');\nreturn { ok: true };" };
+        const r = await CL.callable().fixFenceGateFacing(agent.bot, {});
+        check(r?.ok === true && agent.bot.output.includes('gate before: oak_fence_gate {"open":true}') && agent.bot.output.includes('a warning'),
+            `a skill's console.log and console.warn write to the output like log(bot, ...) (${JSON.stringify(agent.bot.output)})`);
+        const { whereThrown } = await import(path.join(repo, 'src/agent/library/code_where.js'));
+        CL.skills.brokenSkill = { name: 'brokenSkill', description: 'x', params: [], uses: 0, fails: 0, code: "const props = undefined;\nlog(bot, 'start');\nconst open = props.open;\nreturn { ok: open };" };
+        let thrown = null;
+        try { await CL.callable().brokenSkill(agent.bot, {}); } catch (e) { thrown = e; }
+        const where = whereThrown(thrown?.stack, { skills: CL.skills });
+        check(where === 'in your skill brokenSkill, line 3: const open = props.open;', `a skill that throws is reported with its own line of code (${where})`);
+        const live = "TypeError: Cannot read properties of undefined (reading 'log')\n    at fixFenceGateFacing (eval at <anonymous> (eval at makeEvaluate (file:///app/node_modules/ses/src/make-evaluate.js:92:27)), <anonymous>:3:9)";
+        check(whereThrown(live, { skills: CL.skills }) === "in your skill fixFenceGateFacing, line 2: console.log('gate before: ' + gate.name, { open: true });", 'the live stack of 12:23:47 points at the line');
+        // !newAction code comes after the "javascript" of its fence, so it starts with an empty line;
+        // lines are counted as the model wrote them (fake world, 1 Dec 12:48: row 6 of what ran).
+        const ranCode = '\nconsole.warn("reading the gate");\nconst props = undefined;\nlog(bot, "open: " + props.open);\nawait skills.wait(bot, 10);';
+        const ran = "TypeError: Cannot read properties of undefined (reading 'open')\n    at eval (eval at <anonymous> (eval at makeEvaluate (file:///app/node_modules/ses/src/make-evaluate.js:92:27)), <anonymous>:6:31)";
+        check(whereThrown(ran, { main: { code: ranCode, first_line: 3 } }) === 'in your code, line 3: log(bot, "open: " + props.open);', `code of !newAction: the line as the model counts it (${whereThrown(ran, { main: { code: ranCode, first_line: 3 } })})`);
+        const am = readFileSync(path.join(repo, 'src/agent/action_manager.js'), 'utf8');
+        check(!am.includes("'Stack trace:\\n' + err.stack") && am.includes('Where it threw'), 'the error the model reads no longer has "Stack trace: undefined"');
+    }
+    // A lesson over 200 characters keeps its whole first sentences (live 1 Dec 12:22:44: "...before
+    // closing the gate. Don't close it just").
+    {
+        const { fitLesson } = await import(path.join(repo, 'src/agent/learning.js'));
+        const long = "To lead an animal into a pen, walk in through the gate first, then deep into the pen, past the entrance, and check with !entities that the animal is inside before closing the gate. Don't close it just because it followed you.";
+        check(fitLesson(long) === 'To lead an animal into a pen, walk in through the gate first, then deep into the pen, past the entrance, and check with !entities that the animal is inside before closing the gate.',
+            `cut at the last whole sentence (${fitLesson(long)})`);
+        const one = 'When a fill leaves spots ' + 'and more words '.repeat(15) + 'end';
+        const f1 = fitLesson(one);
+        check(f1.length <= 200 && f1.endsWith('…') && !/\s…$/.test(f1), `one long sentence is cut at a word, marked with … (${f1.length})`);
+        check(fitLesson('Short one.') === 'Short one.', 'a short lesson is untouched');
+        ({ agent } = makeAgent());
+        const FL2 = new Learning(agent);
+        FL2.addLesson(long, ['claim']);
+        check(FL2.lessons.at(-1).text.endsWith('before closing the gate.') && FL2.last_cut?.whole === long, 'addLesson keeps whole sentences and says what it cut');
+    }
+    // !saveLesson takes a friend's praise as proof, like a retry that worked (live 1 Dec: tips the
+    // memory notes sent to !saveLesson could not be saved without a retry).
+    {
+        await import(path.join(repo, 'src/agent/commands/index.js')); // first, as the agent loads them (see think_unit)
+        const { actionsList } = await import(path.join(repo, 'src/agent/commands/actions.js'));
+        const save = actionsList.find(a => a.name === '!saveLesson');
+        ({ agent } = makeAgent());
+        const PL = new Learning(agent);
+        agent.learning = PL;
+        agent.coder = { retryProven: () => false, recent_runs: [] };
+        const refused = save.perform(agent, 'Lead a cow by holding wheat; walk deep into the pen before closing the gate.');
+        check(refused.startsWith('Not saved') && refused.includes('a friend praising how it went'), `no retry and no praise: not saved (${refused})`);
+        PL.onPraise('Backcraft_', { last_action: null });
+        const ok1 = save.perform(agent, 'Lead a cow by holding wheat; walk deep into the pen before closing the gate.');
+        check(ok1 === 'Lesson saved.' && PL.lessons.at(-1).text.startsWith('Lead a cow by holding wheat'), `after a friend's praise it is saved (${ok1})`);
+        check(save.perform(agent, 'A second lesson from the same praise is one too many.').startsWith('Not saved'), 'one lesson for each praise');
+        PL.last_praise = { from: 'Backcraft_', at: Date.now() - 16 * 60 * 1000 };
+        check(!PL.praisedRecently() && save.perform(agent, 'Praise from 16 minutes ago is too old to prove this.').startsWith('Not saved'), 'praise over 15 minutes old is no proof');
+        agent.coder.retryProven = () => true;
+        check(save.perform(agent, 'A retry that worked still proves a lesson, as before.') === 'Lesson saved.', 'a retry that worked still does');
+        const cutMsg = save.perform(agent, "To lead an animal into a pen, walk in through the gate first, then deep into the pen, past the entrance, and check with !entities that the animal is inside before closing the gate. Don't close it just because it followed you.");
+        check(cutMsg.startsWith('Lesson saved, cut to whole sentences') && cutMsg.includes('before closing the gate."'), `a cut lesson is shown as saved (${cutMsg})`);
     }
     // An answer that isn't one short lesson with a cause is not kept (live 1 Dec 11:50:05).
     check(notALesson('The cause isn\'t shown in the output, but the second try used a different block.') && notALesson('It is unclear why the first try failed.')

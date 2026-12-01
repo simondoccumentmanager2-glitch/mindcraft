@@ -2,6 +2,10 @@ const STOPPED = 0
 const ACTIVE = 1
 const PAUSED = 2
 const REPLACE_HOLD_MS = 10 * 60 * 1000; // the goal check is shown once per goal in this long
+export const DONE_MS = 3 * 60 * 60 * 1000; // a friend's praise is shown as a finished step this long
+const DONE_MAX = 4;
+const ORIGINS_MAX = 3;           // a friend's messages that gave or changed the goal, kept with it
+const ORIGIN_DRIFT_MS = 2 * 60 * 1000; // a goal he rewrote this long after a friend's words shows those words
 export class SelfPrompter {
     constructor(agent) {
         this.agent = agent;
@@ -10,6 +14,9 @@ export class SelfPrompter {
         this.interrupt = false;
         this.prompt = '';
         this.replaced = null; // { old, at }: see noteReplaced
+        this.done = [];       // what friends praised: { from, said, at, after } (see noteDone)
+        this.origins = [];    // the friends' own words that gave this goal: { from, said, at } (see noteOrigin)
+        this.pending_origin = null;
         this.set_at = 0;      // when the goal was last set: a friend's later words win over it (Prompter.turnNotes)
         this.idle_time = 0;
         this.cooldown = 2000;
@@ -25,6 +32,7 @@ export class SelfPrompter {
         }
         else this.set_at = Date.now();
         this.noteReplaced(prompt);
+        this.takeOrigin();
         this.state = ACTIVE;
         this.prompt = prompt;
         // A goal loop already running takes the new goal at its next turn ("already active, ignoring
@@ -55,9 +63,72 @@ export class SelfPrompter {
         this.replace_held = { old, at: now };
         const shown = old.length > 600 ? old.slice(0, 600) + '…' : old;
         console.log(`[goal] held a new goal to show the one it replaces: "${shown.slice(0, 120)}"`);
+        const done = this.doneText(now);
         return `Goal check (your command has not run yet, and your friend has not seen your message): !goal replaces the goal you have now, which says:\n"${shown}"\n`
+            + (done ? done.replace(/ Don't redo these,.*$/, ' Leave those out.') + '\n' : '')
             + 'If the new request comes on top of it, put what is still left of the current goal into the new one (the new job first, then the rest), so the rest isn\'t lost when the new job is done. '
             + 'If your friend wants the current goal dropped, or your new goal already holds what is left of it, reply with just SAME and your message goes out as it was. Don\'t mention this check.';
+    }
+
+    // A friend praised what he just did: that step is done. Live on 1 Dec Simon said "GOOD JOB ON THE
+    // GATE!" at 11:51:58, but the goals he wrote at 12:03 and 12:13 still said to fix the gate's
+    // orientation first. Every goal turn pointed him back at it, and at 12:16:45 and 12:20:34 the gate
+    // skill broke the gate that was right. after: what he had just done (his last command).
+    noteDone(from, said, after = '', now = Date.now()) {
+        this.done = this.done.filter(d => now - d.at < DONE_MS).slice(-(DONE_MAX - 1));
+        this.done.push({ from, said: String(said || '').slice(0, 200), at: now, after: String(after || '').slice(0, 160) });
+    }
+
+    // The finished steps, for his goal turns and the goal check, or ''.
+    doneText(now = Date.now()) {
+        const done = this.done.filter(d => now - d.at < DONE_MS);
+        if (!done.length) return '';
+        const clock = (t) => new Date(t).toISOString().slice(11, 16);
+        return 'Done already, as your friends said: ' + done.map(d => `${d.from} at ${clock(d.at)} UTC: "${d.said}"${d.after ? ` (after your ${d.after})` : ''}`).join('; ')
+            + '. Don\'t redo these, and if your goal still lists one as a step, take it out with !goal.';
+    }
+
+    // A friend's message that a !goal answers (Agent.handleMessage calls it before the command runs).
+    // Live on 1 Dec Simon's 11:50:43 goal said "...and breed the cows as much as possible". His own
+    // rewrites at 12:03 and 12:13 left the breeding out, the memory trim dropped the rest, and at
+    // 12:25:23 he ended the goal ("That wraps the goal") with no breeding done.
+    noteOrigin(from, said, now = Date.now()) {
+        this.pending_origin = { from, said: String(said || '').slice(0, 300), at: now };
+    }
+
+    // At start(): the friend's words that asked for this goal go with it. A goal set while another
+    // runs adds them to the ones before (a change or an addition); a new goal after none starts over.
+    takeOrigin(now = Date.now()) {
+        const p = this.pending_origin && now - this.pending_origin.at < 2 * 60 * 1000 ? this.pending_origin : null;
+        this.pending_origin = null;
+        if (this.state === STOPPED) this.origins = p ? [p] : [];
+        else if (p && !this.origins.some(o => o.said === p.said)) this.origins = [...this.origins, p].slice(-ORIGINS_MAX);
+    }
+
+    _originsText() {
+        const clock = (t) => new Date(t).toISOString().slice(11, 16);
+        return this.origins.map(o => `${o.from} at ${clock(o.at)} UTC: "${o.said}"`).join('; ');
+    }
+
+    // For his goal turns: the friends' own words, once his own rewrite of the goal came after them.
+    originText() {
+        const last = this.origins.at(-1);
+        if (!last || !(this.set_at - last.at > ORIGIN_DRIFT_MS)) return '';
+        return `Your friends' own words for this goal (your goal text is your own rewrite; where they differ, theirs hold): ${this._originsText()}.`;
+    }
+
+    // Before !endGoal: the friends' words for the goal, to check each part is done. Once per goal.
+    // Returns the note (the command is held, like a lesson check), or null.
+    endNote() {
+        if (this.state === STOPPED || !this.origins.length) return null;
+        const key = `${this.prompt}|${this.origins.map(o => o.at).join(',')}`;
+        if (this.end_checked === key) return null;
+        this.end_checked = key;
+        console.log(`[goal] held !endGoal to check the goal against the friends' words: ${this._originsText().slice(0, 160)}`);
+        return `Goal end check (your command has not run yet, and your friend has not seen your message): before you end this goal, check it against your friends' own words for it: ${this._originsText()}. `
+            + 'Go through each part they asked for: is it done, by what you saw (a check, a scan, a result) and not by what you remember? '
+            + 'If a part is not done, go on with it instead, and put it back in your goal with !goal if your goal text lost it. '
+            + 'If every part is done, or a friend told you to stop, reply with just SAME and your message goes out as it was. Don\'t mention this check.';
     }
 
     isActive() {
@@ -87,6 +158,7 @@ export class SelfPrompter {
     setPromptPaused(prompt) {
         this.set_at = Date.now();
         this.noteReplaced(prompt);
+        this.takeOrigin();
         this.prompt = prompt;
         this.state = PAUSED;
     }

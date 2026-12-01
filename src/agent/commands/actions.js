@@ -838,10 +838,13 @@ export const actionsList = [
             try {
                 await learning.callable()[skill_name](agent.bot, args);
                 const ran = `Command: !runSkill(${JSON.stringify(skill_name)}, ${JSON.stringify(settings_text || '')})\n`;
-                agent.coder.noteRun(!looksFailed(agent.bot.output), 'skill ' + skill_name, ran + agent.bot.output);
+                const worked = !looksFailed(agent.bot.output);
+                agent.coder.noteRun(worked, 'skill ' + skill_name, ran + agent.bot.output);
+                learning.noteSkillRun?.(skill_name, worked, agent.bot.output); // for the skill check before its next run
                 agent.coder.last_action = { type: 'skill', name: skill_name, time: Date.now() };
             } catch (e) {
                 agent.coder.noteRun(false, 'skill ' + skill_name, `Command: !runSkill(${JSON.stringify(skill_name)}, ${JSON.stringify(settings_text || '')})\n` + agent.bot.output + '\n' + e);
+                learning.noteSkillRun?.(skill_name, false, agent.bot.output + '\n' + e);
                 throw e;
             }
         })
@@ -876,15 +879,19 @@ export const actionsList = [
     },
     {
         name: '!saveLesson',
-        description: 'Write down a lesson after something failed and a retry fixed it: what went wrong and what worked instead. Short and specific. Only works right after a retry succeeded, so lessons are proven, not guesses.',
+        description: 'Write down a lesson after something failed and a retry fixed it (what went wrong and what worked instead), or after a friend praised how a job went (the method that worked). Short and specific. Only works within 15 minutes of such a retry or praise, so lessons are proven, not guesses.',
         params: { 'lesson': { type: 'string', description: 'The lesson, under 200 characters.' } },
         perform: function (agent, lesson) {
-            if (!agent.coder.retryProven())
-                return 'Not saved: a lesson needs a retry that worked in the last 15 minutes. If you are not sure it is true, test it first.';
+            const retry = agent.coder.retryProven();
+            const praise = !retry && agent.learning.praisedRecently?.();
+            if (!retry && !praise)
+                return 'Not saved: a lesson needs proof from the last 15 minutes: a retry that worked, or a friend praising how it went. If you are not sure it is true, test it first.';
             const err = agent.learning.addLesson(lesson);
             if (err) return err;
-            agent.coder.recent_runs = [];
-            return 'Lesson saved.';
+            if (retry) agent.coder.recent_runs = [];
+            else agent.learning.last_praise = null; // one lesson for each praise
+            const cut = agent.learning.last_cut;
+            return cut ? `Lesson saved, cut to whole sentences under 200 characters: "${cut.kept}"` : 'Lesson saved.';
         }
     },
     {

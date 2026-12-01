@@ -267,6 +267,8 @@ export class Agent {
             if (init_message) {
                 this.history.add('system', init_message);
             }
+            // The friends' words for the goal come back with it (SelfPrompter.origins).
+            if (Array.isArray(save_data.self_prompt_origins)) this.self_prompter.origins = save_data.self_prompt_origins.slice(-3);
             await this.self_prompter.handleLoad(save_data.self_prompt, save_data.self_prompting_state);
         }
         if (save_data?.last_sender) {
@@ -417,6 +419,11 @@ export class Agent {
         // Handle other user messages
         await this.history.add(source, message);
         if (!self_prompt && !from_other_bot && this.learning.isPraise(message)) {
+            // While a goal runs, what was praised is a finished step (SelfPrompter.noteDone).
+            const last = this.experience?.recent?.at(-1);
+            if (!this.self_prompter.isStopped())
+                this.self_prompter.noteDone(source, message, last && Date.now() - Date.parse(last.t) < 10 * 60 * 1000
+                    ? (last.label === 'newAction' ? `code for "${String(last.command || '').replace(/^!newAction\(\s*"?|"?\s*\)$/g, '').slice(0, 100)}"` : String(last.command || '!' + last.label).slice(0, 120)) : '');
             const note = this.learning.onPraise(source, this.coder);
             if (note) await this.history.add('system', note);
         }
@@ -536,6 +543,15 @@ export class Agent {
                     continue;
                 }
 
+                // Ending a goal a friend gave: held once, to check each part against their own words (SelfPrompter.endNote).
+                const end_note = command_name === '!endGoal' ? this.self_prompter.endNote() : null;
+                if (end_note) {
+                    this.held_reply = { text: res, time: Date.now() };
+                    this.history.add('system', end_note);
+                    if (i + 1 >= max_responses && extra_reply-- > 0) max_responses++;
+                    continue;
+                }
+
                 // A new goal that would replace the one he has is held once, to show what it replaces
                 // (SelfPrompter.replaceNote): a short request had wiped the rest of a friend's goal.
                 if (command_name === '!goal') {
@@ -555,6 +571,15 @@ export class Agent {
                 if (order_note) {
                     this.held_reply = { text: res, time: Date.now(), orders: this.orders.last_hold };
                     this.history.add('system', order_note);
+                    if (i + 1 >= max_responses && extra_reply-- > 0) max_responses++;
+                    continue;
+                }
+
+                // A saved skill that failed the last time it ran is held once, with when and why (learning.js).
+                const skill_note = command_name === '!runSkill' ? this.learning.skillCheck?.(res) : null;
+                if (skill_note) {
+                    this.held_reply = { text: res, time: Date.now() };
+                    this.history.add('system', skill_note);
                     if (i + 1 >= max_responses && extra_reply-- > 0) max_responses++;
                     continue;
                 }
@@ -590,6 +615,8 @@ export class Agent {
                         this.routeResponse(source, pre_message);
                 }
 
+                // A goal set in answer to a friend keeps their own words with it (SelfPrompter.noteOrigin).
+                if (command_name === '!goal' && !self_prompt && !from_other_bot) this.self_prompter.noteOrigin(source, message);
                 let execute_res = await executeCommand(this, res);
 
                 // A command with nothing to hand back (!goal, or an action a !stop cut off: its own
