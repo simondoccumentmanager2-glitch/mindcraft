@@ -26,7 +26,10 @@ export class SelfPrompter {
         this.noteReplaced(prompt);
         this.state = ACTIVE;
         this.prompt = prompt;
-        this.startLoop();
+        // A goal loop already running takes the new goal at its next turn ("already active, ignoring
+        // request" read as if the new goal had been dropped).
+        if (this.loop_active) console.log(`[goal] set; the goal loop already running goes on with it: ${String(prompt).replace(/\s+/g, ' ').slice(0, 120)}`);
+        else this.startLoop();
     }
 
     // A goal he replaces with a different one, which his next prompts show him for a while

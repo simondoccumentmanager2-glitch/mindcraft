@@ -11,6 +11,11 @@ const FARM = new Set(['farmland', 'wheat', 'carrots', 'potatoes', 'beetroots', '
 const PLACED = /^(enchanting_table|crafting_table|furnace|blast_furnace|smoker|chest|trapped_chest|barrel|anvil|chipped_anvil|damaged_anvil|brewing_stand|lectern|bookshelf|chiseled_bookshelf|jukebox|note_block|loom|cartography_table|fletching_table|smithing_table|grindstone|stonecutter|composter|beacon|ender_chest|respawn_anchor|lodestone|bell|campfire|soul_campfire|cauldron|.*_bed|.*_shulker_box|shulker_box|.*_banner|.*_sign|.*_hanging_sign|flower_pot|potted_.*|armor_stand|decorated_pot|crafter)$/;
 const FORBIDDEN = 100;    // the pathfinder never breaks or places where the cost is 100 or more
 const KEEP_OFF_FARM = 10; // walking on farmland still possible when there is no other way
+// A jump or a fall that lands on farmland turns it to dirt; walking onto it doesn't. Such a landing
+// costs as much as 5 steps on farmland, so a path walks round a water hole in a field instead of
+// jumping it: on 1 Dec three farmland blocks beside the hole at (-642,63,-777) turned to dirt
+// during a harvest, and parkour jumps had cost no more than a step (they missed KEEP_OFF_FARM).
+const TRAMPLE = 50;
 const UNDER_WATER = 4;    // per block of a path with water over it, so a path through deep water is the last choice
 const WATERY = new Set(['water', 'bubble_column', 'seagrass', 'tall_seagrass', 'kelp', 'kelp_plant']);
 
@@ -97,5 +102,6 @@ export function safeMovements(bot, { breakCrops = false } = {}) {
         const below = bot.blockAt(b.position.offset(0, -1, 0));
         return below && below.name === 'farmland' ? KEEP_OFF_FARM : 0;
     });
+    m.jumpLandCost = (floor) => floor?.name === 'farmland' ? TRAMPLE : 0; // see TRAMPLE (patched pathfinder)
     return m;
 }

@@ -574,7 +574,7 @@ index 0b8b9de..82879e5 100644
      bot.on('path_update', noPathListener)
      bot.on('goal_updated', goalChangedListener)
 diff --git a/node_modules/mineflayer-pathfinder/lib/movements.js b/node_modules/mineflayer-pathfinder/lib/movements.js
-index a7e3505..f212792 100644
+index a7e3505..5489f03 100644
 --- a/node_modules/mineflayer-pathfinder/lib/movements.js
 +++ b/node_modules/mineflayer-pathfinder/lib/movements.js
 @@ -50,7 +50,12 @@ class Movements {
@@ -606,7 +606,7 @@ index a7e3505..f212792 100644
      this.emptyBlocks = new Set()
  
      this.replaceables = new Set()
-@@ -92,13 +103,15 @@ class Movements {
+@@ -92,15 +103,20 @@ class Movements {
        }
      })
      registry.blocksArray.forEach(block => {
@@ -623,8 +623,26 @@ index a7e3505..f212792 100644
 +    this.canOpenDoors = true
  
      this.exclusionAreasStep = []
++    // Extra cost of a move that ends in a jump or a fall onto this floor block: (block) => number.
++    // Landing that way turns farmland to dirt; walking onto it doesn't. See landCost.
++    this.jumpLandCost = null
      this.exclusionAreasBreak = []
-@@ -216,6 +229,19 @@ class Movements {
+     this.exclusionAreasPlace = []
+ 
+@@ -119,6 +135,12 @@ class Movements {
+     return weight
+   }
+ 
++  // The cost of landing from a jump or a fall on this floor block (jumpLandCost), 0 when not set.
++  landCost (floor) {
++    if (typeof this.jumpLandCost !== 'function' || !floor) return 0
++    return this.jumpLandCost(floor) || 0
++  }
++
+   exclusionStep (block) {
+     if (this.exclusionAreasStep.length === 0) return 0
+     let weight = 0
+@@ -216,6 +238,19 @@ class Movements {
    }
  
    getBlock (pos, dx, dy, dz) {
@@ -644,7 +662,7 @@ index a7e3505..f212792 100644
      const b = pos ? this.bot.blockAt(new Vec3(pos.x + dx, pos.y + dy, pos.z + dz), false) : null
      if (!b) {
        return {
-@@ -230,8 +256,13 @@ class Movements {
+@@ -230,8 +265,13 @@ class Movements {
        }
      }
      b.climbable = this.climbables.has(b.type)
@@ -660,7 +678,7 @@ index a7e3505..f212792 100644
      b.replaceable = this.replaceables.has(b.type) && !b.physical
      b.liquid = this.liquids.has(b.type)
      b.height = pos.y + dy
-@@ -284,25 +315,55 @@ class Movements {
+@@ -284,25 +324,55 @@ class Movements {
      cost += this.exclusionStep(block) // Is excluded so can't move or break
      cost += this.getNumEntitiesAt(block.position, 0, 0, 0) * this.entityCost
      if (block.safe) return cost
@@ -722,7 +740,7 @@ index a7e3505..f212792 100644
  
      let cost = 2 // move cost (move+jump)
      const toBreak = []
-@@ -346,7 +407,11 @@ class Movements {
+@@ -346,7 +416,11 @@ class Movements {
      }
  
      const block0 = this.getBlock(node, 0, -1, 0)
@@ -735,7 +753,15 @@ index a7e3505..f212792 100644
  
      cost += this.safeOrBreak(blockA, toBreak)
      if (cost > 100) return
-@@ -387,8 +452,8 @@ class Movements {
+@@ -354,6 +428,7 @@ class Movements {
+     if (cost > 100) return
+     cost += this.safeOrBreak(blockB, toBreak)
+     if (cost > 100) return
++    cost += this.landCost(blockC) // the block jumped onto (from water too)
+ 
+     neighbors.push(new Move(blockB.position.x, blockB.position.y, blockB.position.z, node.remainingBlocks - toPlace.length, cost, toBreak, toPlace))
+   }
+@@ -387,8 +462,8 @@ class Movements {
      cost += this.safeOrBreak(blockB, toBreak)
      if (cost > 100) return
  
@@ -746,7 +772,37 @@ index a7e3505..f212792 100644
        toPlace.push({ x: node.x + dir.x, y: node.y, z: node.z + dir.z, dx: 0, dy: 0, dz: 0, useOne: true }) // Indicate that a block should be used on this block not placed
      } else {
        cost += this.safeOrBreak(blockC, toBreak)
-@@ -522,7 +587,21 @@ class Movements {
+@@ -449,12 +524,14 @@ class Movements {
+       cost += this.safeOrBreak(this.getBlock(node, 0, 2, 0), toBreak)
+       if (cost > 100) return
+       cost += 1
++      cost += this.landCost(blockC)
+       neighbors.push(new Move(blockC.position.x, blockC.position.y + 1, blockC.position.z, node.remainingBlocks, cost, toBreak))
+     } else if (blockD.physical || blockC.liquid) {
+       neighbors.push(new Move(blockC.position.x, blockC.position.y, blockC.position.z, node.remainingBlocks, cost, toBreak))
+     } else if (this.getBlock(node, dir.x, -2, dir.z).physical || blockD.liquid) {
+       if (!blockD.safe) return // don't self-immolate
+       cost += this.getNumEntitiesAt(blockC.position, 0, -1, 0) * this.entityCost
++      if (!blockD.liquid) cost += this.landCost(this.getBlock(node, dir.x, -2, dir.z))
+       neighbors.push(new Move(blockC.position.x, blockC.position.y - 1, blockC.position.z, node.remainingBlocks, cost, toBreak))
+     }
+   }
+@@ -496,6 +573,7 @@ class Movements {
+     if (blockC.liquid) return // dont go underwater
+ 
+     cost += this.getNumEntitiesAt(blockLand.position, 0, 0, 0) * this.entityCost // add cost for entities
++    if (!blockLand.liquid) cost += this.landCost(this.getBlock(blockLand.position, 0, -1, 0)) // tramples farmland
+ 
+     neighbors.push(new Move(blockLand.position.x, blockLand.position.y, blockLand.position.z, node.remainingBlocks - toPlace.length, cost, toBreak, toPlace))
+   }
+@@ -516,13 +594,28 @@ class Movements {
+     if (this.getBlock(node, 0, 0, 0).liquid) return // dont go underwater
+ 
+     cost += this.getNumEntitiesAt(blockLand.position, 0, 0, 0) * this.entityCost // add cost for entities
++    if (!blockLand.liquid) cost += this.landCost(this.getBlock(blockLand.position, 0, -1, 0)) // tramples farmland
+ 
+     neighbors.push(new Move(blockLand.position.x, blockLand.position.y, blockLand.position.z, node.remainingBlocks - toPlace.length, cost, toBreak, toPlace))
+   }
  
    getMoveUp (node, neighbors) {
      const block1 = this.getBlock(node, 0, 0, 0)
@@ -769,7 +825,7 @@ index a7e3505..f212792 100644
      if (this.getNumEntitiesAt(node, 0, 0, 0) > 0) return // an entity (besides the player) is blocking the building area
  
      const block2 = this.getBlock(node, 0, 2, 0)
-@@ -542,6 +621,7 @@ class Movements {
+@@ -542,6 +635,7 @@ class Movements {
        }
  
        const block0 = this.getBlock(node, 0, -1, 0)
@@ -777,7 +833,7 @@ index a7e3505..f212792 100644
        if (block0.physical && block0.height - node.y < -0.2) return // cannot jump-place from a half block
  
        cost += this.exclusionPlace(block1)
-@@ -554,6 +634,54 @@ class Movements {
+@@ -554,6 +648,54 @@ class Movements {
      neighbors.push(new Move(node.x, node.y + 1, node.z, node.remainingBlocks - toPlace.length, cost, toBreak, toPlace))
    }
  
@@ -832,7 +888,34 @@ index a7e3505..f212792 100644
    // Jump up, down or forward over a 1 block gap
    getMoveParkourForward (node, dir, neighbors) {
      const block0 = this.getBlock(node, 0, -1, 0)
-@@ -656,8 +784,27 @@ class Movements {
+@@ -589,7 +731,7 @@ class Movements {
+       if (ceilingClear && blockB.safe && blockC.safe && blockD.physical) {
+         cost += this.exclusionStep(blockB)
+         // Forward
+-        neighbors.push(new Move(blockC.position.x, blockC.position.y, blockC.position.z, node.remainingBlocks, cost, [], [], true))
++        neighbors.push(new Move(blockC.position.x, blockC.position.y, blockC.position.z, node.remainingBlocks, cost + this.landCost(blockD), [], [], true))
+         break
+       } else if (ceilingClear && blockB.safe && blockC.physical) {
+         // Up
+@@ -597,7 +739,7 @@ class Movements {
+           cost += this.exclusionStep(blockA)
+           if (blockC.height - block0.height > 1.2) break // Too high to jump
+           cost += this.getNumEntitiesAt(blockB.position, 0, 0, 0) * this.entityCost
+-          neighbors.push(new Move(blockB.position.x, blockB.position.y, blockB.position.z, node.remainingBlocks, cost, [], [], true))
++          neighbors.push(new Move(blockB.position.x, blockB.position.y, blockB.position.z, node.remainingBlocks, cost + this.landCost(blockC), [], [], true))
+           break
+         }
+       } else if ((ceilingClear || d === 2) && blockB.safe && blockC.safe && blockD.safe && floorCleared) {
+@@ -606,7 +748,7 @@ class Movements {
+         if (blockE.physical) {
+           cost += this.exclusionStep(blockD)
+           cost += this.getNumEntitiesAt(blockD.position, 0, 0, 0) * this.entityCost
+-          neighbors.push(new Move(blockD.position.x, blockD.position.y, blockD.position.z, node.remainingBlocks, cost, [], [], true))
++          neighbors.push(new Move(blockD.position.x, blockD.position.y, blockD.position.z, node.remainingBlocks, cost + this.landCost(blockE), [], [], true))
+         }
+         floorCleared = floorCleared && !blockE.physical
+       } else if (!blockB.safe || !blockC.safe) {
+@@ -656,8 +798,27 @@ class Movements {
      this.getMoveDown(node, neighbors)
      this.getMoveUp(node, neighbors)
  

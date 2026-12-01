@@ -328,16 +328,19 @@ export function find(bot, what, { since = 0 } = {}) {
     const me = bot.entity?.position || new Vec3(0, 64, 0);
     const out = [];
     for (const [key, rec] of s.chunks) {
-        if (since && Math.max(rec.t || 0, ...Object.values(rec.m || {}).map(v => v[4] || 0)) < since) continue;
-        for (const [n, v] of Object.entries(rec.k || {})) {
+        // since: blocks and biomes of a chunk seen since then; creatures seen themselves since then. A
+        // chunk seen again kept its old creature spots, so !explore said "Found cow" for a cow last
+        // seen 17 h before (1 Dec, 11:52) and walked to an empty field.
+        const chunkSince = !since || (rec.t || 0) >= since;
+        if (chunkSince) for (const [n, v] of Object.entries(rec.k || {})) {
             if (!m.kind(n)) continue;
             out.push({ what: n, x: v[0], y: v[1], z: v[2], n: v[3], depth: v[4], open: !!v[5], t: rec.t, key });
         }
         for (const [n, v] of Object.entries(rec.m || {})) {
-            if (!m.mob(n)) continue;
+            if (!m.mob(n) || (since && (v[4] || 0) < since)) continue;
             out.push({ what: n, mob: true, x: v[0], y: v[1], z: v[2], n: v[3], t: v[4], key });
         }
-        if (m.biome && rec.b && m.biome(rec.b)) {
+        if (chunkSince && m.biome && rec.b && m.biome(rec.b)) {
             const [cx, cz] = key.split(',').map(Number);
             out.push({ what: rec.b, biome: true, x: cx * 16 + 8, y: rec.g ?? 64, z: cz * 16 + 8, t: rec.t, key });
         }

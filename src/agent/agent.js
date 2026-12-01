@@ -566,7 +566,10 @@ export class Agent {
 
                 let execute_res = await executeCommand(this, res);
 
-                console.log('Agent executed:', command_name, 'and got:', execute_res);
+                // A command with nothing to hand back (!goal, or an action a !stop cut off: its own
+                // line above says what it did) printed "got: undefined", which read as a failure.
+                console.log('Agent executed:', command_name, 'and got:', execute_res === undefined
+                    ? '(no result to answer: what it did is in the lines above)' : execute_res);
                 used_command = true;
 
                 if (execute_res) {

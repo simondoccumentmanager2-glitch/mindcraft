@@ -175,7 +175,20 @@ export function recordCheck(bot, label, ok, detail = '') {
     entries(bot).push({ status: ok ? 'pass' : 'fail', what: String(label), check: true, reason: String(detail || '') });
 }
 
+// Farmland that turned to dirt during the action: a jump or a fall onto it does that (or a block put
+// on it), never a dig. It counts as a failure of the action, so the job's own checks passing can't
+// hide it: on 1 Dec at 11:48 a harvest told "Do not touch any other blocks" turned 3 farmland of the
+// field to dirt, its checks passed, and nothing flagged them.
+function noteDamage(bot) {
+    for (const c of bot._changes?.values() || []) {
+        if (c.noted || c.from !== 'farmland' || c.to !== 'dirt') continue;
+        c.noted = true;
+        record(bot, 'failed', 'keep the farmland', c, 'it turned to dirt, which a jump or a fall onto farmland does (walking onto it does not); till it again with a hoe');
+    }
+}
+
 export function counts(bot) {
+    noteDamage(bot);
     const c = { ok: 0, already: 0, failed: 0, pass: 0, fail: 0 };
     for (const e of entries(bot)) c[e.status]++;
     return c;
@@ -239,6 +252,7 @@ export function placedNameMatches(itemName, blockName) {
 
 // The text printed under an action's output. Empty when nothing was recorded.
 export function summary(bot) {
+    noteDamage(bot);
     const list = entries(bot);
     const changes = changesText(bot) + inventoryText(bot);
     if (list.length === 0) return changes;

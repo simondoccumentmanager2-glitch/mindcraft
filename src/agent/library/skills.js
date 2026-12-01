@@ -802,6 +802,14 @@ async function collectBlockRaw(bot, blockType, num=1, exclude=null) {
                 await pickupNearbyItems(bot);
                 success = true;
             }
+            else if (digFromHere(bot, block)) {
+                // Already in reach with nothing in between: dig it from where he stands. The plugin
+                // searches a path first even then, and standing in a fence gate that search timed out
+                // twice for the gate itself (11:51 on 1 Dec), while his own bot.dig broke it at once.
+                await bot.dig(block);
+                await pickupNearbyItems(bot);
+                success = true;
+            }
             else {
                 // Walk to it the way walks go, around rather than through: the plugin's own rules dug
                 // at 1 per block, so it tunnelled whenever that was a little shorter.
@@ -864,6 +872,17 @@ async function collectBlockRaw(bot, blockType, num=1, exclude=null) {
         }
     }
     return collected > 0;
+}
+
+// A block he can break from where he stands: within 4.5 blocks of his eyes, nothing in the way
+// (mineflayer's canSeeBlock), and a free bag slot for what drops (a full bag goes the plugin's way,
+// which says so).
+function digFromHere(bot, block) {
+    if (!block?.position || !bot.entity?.position) return false;
+    const eye = bot.entity.position.offset(0, bot.entity.eyeHeight ?? 1.62, 0);
+    if (eye.distanceTo(block.position.offset(0.5, 0.5, 0.5)) > 4.5) return false;
+    if (typeof bot.inventory?.emptySlotCount === 'function' && bot.inventory.emptySlotCount() === 0) return false;
+    try { return typeof bot.canSeeBlock !== 'function' || !!bot.canSeeBlock(block); } catch { return false; }
 }
 
 export async function pickupNearbyItems(bot) {
