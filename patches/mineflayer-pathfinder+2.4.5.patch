@@ -1,5 +1,5 @@
 diff --git a/node_modules/mineflayer-pathfinder/index.js b/node_modules/mineflayer-pathfinder/index.js
-index b38bd30..54e4f1c 100644
+index b38bd30..f92b942 100644
 --- a/node_modules/mineflayer-pathfinder/index.js
 +++ b/node_modules/mineflayer-pathfinder/index.js
 @@ -14,6 +14,7 @@ const interactableBlocks = require('./lib/interactable.json')
@@ -10,11 +10,12 @@ index b38bd30..54e4f1c 100644
    const ladderId = bot.registry.blocksByName.ladder.id
    const vineId = bot.registry.blocksByName.vine.id
    let stateMovements = new Movements(bot)
-@@ -24,8 +25,21 @@ function inject (bot) {
+@@ -24,8 +25,22 @@ function inject (bot) {
    let path = []
    let pathUpdated = false
    let digging = false
 +  let digErrors = 0 // dig failures in a row, for the current goal
++  let sinkSince = 0 // when the walk began sinking to the bottom to dig from there (see the dig step)
 +  let airborneSince = 0 // when the bot left the ground, while a new path waits for it to land
    let placing = false
    let placingBlock = null
@@ -32,7 +33,7 @@ index b38bd30..54e4f1c 100644
    let lastNodeTime = performance.now()
    let returningPos = null
    let stopPathing = false
-@@ -61,6 +75,10 @@ function inject (bot) {
+@@ -61,6 +76,10 @@ function inject (bot) {
    }
  
    bot.pathfinder.getPathTo = (movements, goal, timeout) => {
@@ -43,7 +44,7 @@ index b38bd30..54e4f1c 100644
      const generator = bot.pathfinder.getPathFromTo(movements, bot.entity.position, goal, { timeout })
      const { value: { result, astarContext: context } } = generator.next()
      astarContext = context
-@@ -116,16 +134,25 @@ function inject (bot) {
+@@ -116,16 +135,26 @@ function inject (bot) {
  
    function detectDiggingStopped () {
      digging = false
@@ -58,6 +59,7 @@ index b38bd30..54e4f1c 100644
      if (!stopPathing && path.length > 0) bot.emit('path_reset', reason)
      path = []
 +    stepGen++
++    sinkSince = 0
 +    resetAfterStep = false
 +    placingTarget = null
 +    placeInFlight = false
@@ -71,7 +73,7 @@ index b38bd30..54e4f1c 100644
        bot.stopDigging()
      }
      placing = false
-@@ -142,6 +169,8 @@ function inject (bot) {
+@@ -142,6 +171,8 @@ function inject (bot) {
    bot.pathfinder.setGoal = (goal, dynamic = false) => {
      stateGoal = goal
      dynamicGoal = dynamic
@@ -80,7 +82,7 @@ index b38bd30..54e4f1c 100644
      bot.emit('goal_updated', goal, dynamic)
      resetPath('goal_updated')
    }
-@@ -165,28 +194,48 @@ function inject (bot) {
+@@ -165,28 +196,48 @@ function inject (bot) {
  
    bot.on('physicsTick', monitorMovement)
  
@@ -147,7 +149,7 @@ index b38bd30..54e4f1c 100644
      }
  
      if (!bot.pathfinder.enablePathShortcut || stateMovements.exclusionAreasStep.length !== 0 || path.length === 0) return path
-@@ -397,11 +446,42 @@ function inject (bot) {
+@@ -397,11 +448,42 @@ function inject (bot) {
  
    bot.on('blockUpdate', (oldBlock, newBlock) => {
      if (!oldBlock || !newBlock) return
@@ -192,7 +194,7 @@ index b38bd30..54e4f1c 100644
    bot.on('chunkColumnLoad', (chunk) => {
      // Reset only if the new chunk is adjacent to a visited chunk
      if (astarContext) {
-@@ -411,12 +491,37 @@ function inject (bot) {
+@@ -411,12 +493,37 @@ function inject (bot) {
            astarContext.visitedChunks.has(`${cx},${cz - 1}`) ||
            astarContext.visitedChunks.has(`${cx + 1},${cz}`) ||
            astarContext.visitedChunks.has(`${cx},${cz + 1}`)) {
@@ -231,7 +233,7 @@ index b38bd30..54e4f1c 100644
      // Test freemotion
      if (stateMovements && stateMovements.allowFreeMotion && stateGoal && stateGoal.entity) {
        const target = stateGoal.entity
-@@ -443,9 +548,12 @@ function inject (bot) {
+@@ -443,9 +550,12 @@ function inject (bot) {
        const results = astarContext.compute()
        results.path = postProcessPath(results.path)
        pathFromPlayer(results.path)
@@ -244,7 +246,7 @@ index b38bd30..54e4f1c 100644
      }
  
      if (bot.pathfinder.LOSWhenPlacingBlocks && returningPos) {
-@@ -462,11 +570,38 @@ function inject (bot) {
+@@ -462,11 +572,38 @@ function inject (bot) {
              stateGoal = null
              fullStop()
            }
@@ -283,7 +285,7 @@ index b38bd30..54e4f1c 100644
            pathUpdated = true
          }
        }
-@@ -481,21 +616,84 @@ function inject (bot) {
+@@ -481,21 +618,86 @@ function inject (bot) {
  
      // Handle digging
      if (digging || nextPoint.toBreak.length > 0) {
@@ -303,9 +305,10 @@ index b38bd30..54e4f1c 100644
 +        // ran out). Stand on the bottom first when the block is still in reach from there.
 +        const b = nextPoint.toBreak[0]
 +        const p = bot.entity.position
-+        if (b && b.y >= Math.floor(p.y) + 2 && performance.now() - lastNodeTime < 4000) {
++        if (!sinkSince) sinkSince = performance.now()
++        if (b && b.y >= Math.floor(p.y) + 2 && performance.now() - sinkSince < 4000) {
 +          let floorY = null
-+          for (let y = Math.floor(p.y) - 1; y >= Math.floor(p.y) - 3; y--) {
++          for (let y = Math.floor(p.y) - 1; y >= Math.floor(p.y) - 5; y--) {
 +            const f = bot.blockAt(new Vec3(Math.floor(p.x), y, Math.floor(p.z)))
 +            if (!f) break
 +            if (f.boundingBox === 'block') { floorY = y + 1; break }
@@ -323,6 +326,7 @@ index b38bd30..54e4f1c 100644
 +        return
 +      }
 +      if (!digging && (bot.entity.onGround || bot.entity.isInWater)) {
++        sinkSince = 0
          const b = nextPoint.toBreak.shift()
          const block = bot.blockAt(new Vec3(b.x, b.y, b.z), false)
 +        if (!block) { // its chunk is not loaded (yet)
@@ -371,7 +375,7 @@ index b38bd30..54e4f1c 100644
              })
          }
  
-@@ -512,9 +710,15 @@ function inject (bot) {
+@@ -512,9 +714,15 @@ function inject (bot) {
      // Handle block placement
      // TODO: sneak when placing or make sure the block is not interactive
      if (placing || nextPoint.toPlace.length > 0) {
@@ -387,7 +391,7 @@ index b38bd30..54e4f1c 100644
          fullStop()
        }
  
-@@ -524,59 +728,97 @@ function inject (bot) {
+@@ -524,59 +732,97 @@ function inject (bot) {
          bot.activateBlock(bot.blockAt(new Vec3(placingBlock.x, placingBlock.y, placingBlock.z))).then(() => {
            lockUseBlock.release()
            placingBlock = nextPoint.toPlace.shift()
@@ -515,7 +519,7 @@ index b38bd30..54e4f1c 100644
        // arrived at next point
        lastNodeTime = performance.now()
        if (stopPathing) {
-@@ -600,6 +842,7 @@ function inject (bot) {
+@@ -600,6 +846,7 @@ function inject (bot) {
          fullStop()
          return
        }
@@ -523,7 +527,7 @@ index b38bd30..54e4f1c 100644
        dx = nextPoint.x - p.x
        dz = nextPoint.z - p.z
      }
-@@ -608,7 +851,26 @@ function inject (bot) {
+@@ -608,7 +855,26 @@ function inject (bot) {
      bot.setControlState('forward', true)
      bot.setControlState('jump', false)
  
