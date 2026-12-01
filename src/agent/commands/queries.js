@@ -112,6 +112,13 @@ export const queryList = [
             else if (agent.bot.game.gameMode === 'creative') {
                 res += '\n(You have infinite items in creative mode. You do not need to gather resources!!)';
             }
+            // The room left, seen every turn, not only once a pickup has failed: live on 1 Dec his
+            // inventory was full from about 13:56, and a door, a crafting table and iron were lost.
+            try {
+                const free = bot.inventory.emptySlotCount();
+                if (Number.isInteger(free))
+                    res += `\nFREE INVENTORY SLOTS: ${free} of 36${free === 0 ? ' (full: anything picked up now is lost or left on the ground)' : ''}`;
+            } catch (e) { /* room unknown */ }
 
             let helmet = bot.inventory.slots[5];
             let chestplate = bot.inventory.slots[6];
