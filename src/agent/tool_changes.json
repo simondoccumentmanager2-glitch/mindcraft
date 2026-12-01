@@ -77,5 +77,12 @@
     "changes": [
       "!inventory (and the inventory he sees each turn) ends its item list with FREE INVENTORY SLOTS: N of 36, and says when it is full that anything picked up now is lost or left on the ground."
     ]
+  },
+  {
+    "id": "7ec4b46",
+    "at": "2026-12-01T14:56:30Z",
+    "changes": [
+      "Every walk (commands and skills in your code) is ended when it gets nowhere: after 30 s within 2 blocks of one spot, or 90 s without getting a block closer to the goal. The result says where you stayed and how far from the goal, so try another way there."
+    ]
   }
 ]
