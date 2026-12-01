@@ -9,7 +9,7 @@ import fs from "fs";
 import * as sightings from "./sightings.js";
 import * as creatures from "./creatures.js";
 import pf from 'mineflayer-pathfinder';
-import { safeMovements, nearlyBroken } from './movement_rules.js';
+import { safeMovements, nearlyBroken, keepLavaShut, lavaBesideOpening } from './movement_rules.js';
 import Vec3 from 'vec3';
 import settings from "../../../settings.js";
 import { discardHold } from "../discard_check.js";
@@ -368,23 +368,21 @@ async function reloadInventoryAfterSmelting(bot, itemName) {
     return confirmed;
 }
 
+const SMELT_START_MS = 6000;
 async function smeltItemRaw(bot, itemName, num=1) {
     /**
      * Puts 1 coal in furnace and smelts the given item name, waits until the furnace runs out of fuel or input items.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
-     * @param {string} itemName, the item name to smelt. Ores must contain "raw" like raw_iron.
+     * @param {string} itemName, the item to smelt as it is in your inventory, like raw_iron, ancient_debris, oak_log or sand.
      * @param {number} num, the number of items to smelt. Defaults to 1.
      * @returns {Promise<boolean>} true if the item was smelted, false otherwise. Fail
      * @example
      * await skills.smeltItem(bot, "raw_iron");
      * await skills.smeltItem(bot, "beef");
      **/
-
-
-    if (!mc.isSmeltable(itemName)) {
-        log(bot, `Cannot smelt ${itemName}. Hint: make sure you are smelting the 'raw' item.`);
-        return false;
-    }
+    // No list of names decides what may go in: the furnace does. Live on 1 Dec at 15:24:10 and
+    // 15:31:41 a fixed list refused ancient_debris ("make sure you are smelting the 'raw' item"), and
+    // he blamed the furnace spot, while his own furnace code smelted the same debris at 15:25:55.
 
     bot._smelt_inventory_confirmed = null; // set below once the inventory is reloaded after using the furnace
     let placedFurnace = null; // where I put down my own furnace, to take that one back afterwards
@@ -423,6 +421,7 @@ async function smeltItemRaw(bot, itemName, num=1) {
     const closeFurnace = () => { if (bot.currentWindow === furnace) bot.closeWindow(furnace); };
     let total = 0; // declared outside the try: the report after it reads them
     let smelted_item = null;
+    let not_started = 0; // seconds the furnace sat with the item and did not start on it
     try {
     // check if the furnace is already smelting something
     let input_item = furnace.inputItem();
@@ -471,14 +470,25 @@ async function smeltItemRaw(bot, itemName, num=1) {
     // wait for the items to smelt
     await new Promise(resolve => setTimeout(resolve, 200));
     let last_collected = Date.now();
+    // A furnace starts at once on an item a smelting recipe takes: its fuel burns and its progress
+    // moves. Neither within a few seconds is what it does with an item no recipe takes.
+    const fuel_before = furnace.fuelItem()?.count ?? 0;
+    const put_at = Date.now();
+    let started = false;
     while (total < num) {
         await new Promise(resolve => setTimeout(resolve, 1000));
+        if ((furnace.progress ?? 0) > 0 || (furnace.fuelItem()?.count ?? 0) < fuel_before) started = true;
         if (furnace.outputItem()) {
+            started = true;
             smelted_item = await furnace.takeOutput();
             if (smelted_item) {
                 total += smelted_item.count;
                 last_collected = Date.now();
             }
+        }
+        if (!started && Date.now() - put_at >= SMELT_START_MS) {
+            not_started = Math.round((Date.now() - put_at) / 1000);
+            break;
         }
         if (Date.now() - last_collected > 11000) {
             break; // if nothing has been collected in 11 seconds, stop
@@ -507,6 +517,10 @@ async function smeltItemRaw(bot, itemName, num=1) {
 
     await reloadInventoryAfterSmelting(bot, itemName);
     if (placedFurnace) await takeBackTempBlock(bot, placedFurnace, 'furnace');
+    if (not_started) {
+        log(bot, `The furnace did not start on ${itemName}: in ${not_started} s with it in the furnace, no fuel burned and nothing cooked, which is what a furnace does with an item no smelting recipe takes. The ${itemName} and the fuel are back in your inventory.`);
+        return false;
+    }
     if (total === 0) {
         log(bot, `Failed to smelt ${itemName}.`);
         return false;
@@ -814,6 +828,10 @@ async function collectBlockRaw(bot, blockType, num=1, exclude=null) {
             break;
         }
         const block = blocks[0];
+        // Which one it goes for, when it has to go there: live on 1 Dec at 15:22:51, meant to pick up a
+        // drop at his feet, a collect tunneled 17 blocks through rock to another ancient debris.
+        const far = bot.entity.position.distanceTo(block.position.offset(0.5, 0.5, 0.5));
+        if (far > 4.5) log(bot, `The nearest ${block.name} to collect is at (${block.position.x}, ${block.position.y}, ${block.position.z}), ${Math.round(far)} blocks away: going to it.`);
         if (skipped_protected.size > 0 && i === 0) reportProtectedSkips(bot, blockType, skipped_protected, block.position);
         if (i === 0) reportMine();
         await bot.tool.equipForBlock(block);
@@ -837,7 +855,9 @@ async function collectBlockRaw(bot, blockType, num=1, exclude=null) {
             }
             else if (mc.mustCollectManually(blockType)) {
                 await goToPosition(bot, block.position.x, block.position.y, block.position.z, 2);
+                const had = world.getInventoryCounts(bot);
                 await bot.dig(block);
+                await waitForDrop(bot, block.position, had);
                 await pickupNearbyItems(bot);
                 success = true;
             }
@@ -845,7 +865,9 @@ async function collectBlockRaw(bot, blockType, num=1, exclude=null) {
                 // Already in reach with nothing in between: dig it from where he stands. The plugin
                 // searches a path first even then, and standing in a fence gate that search timed out
                 // twice for the gate itself (11:51 on 1 Dec), while his own bot.dig broke it at once.
+                const had = world.getInventoryCounts(bot);
                 await bot.dig(block);
+                await waitForDrop(bot, block.position, had);
                 await pickupNearbyItems(bot);
                 success = true;
             }
@@ -899,6 +921,24 @@ async function collectBlockRaw(bot, blockType, num=1, exclude=null) {
             }
             else {
                 if (bot.interrupt_code) break; // a stop rejects the walk: stop here, don't start the next block
+                // The way there can open it up and still end in a failed search: live on 1 Dec at
+                // 15:40:55 the walk dug the two netherrack in front of an ancient debris one block from
+                // him, then "came no closer (about 1 blocks from it)", and his own code dug the debris at
+                // once. In reach and in view now: dig it from here.
+                const now = bot.blockAt(block.position);
+                if (now?.name === block.name && digFromHere(bot, now)) {
+                    try {
+                        const had = world.getInventoryCounts(bot);
+                        await bot.dig(now);
+                        await waitForDrop(bot, block.position, had);
+                        await pickupNearbyItems(bot);
+                    } catch { /* said below, as before */ }
+                    if (bot.blockAt(block.position)?.name !== block.name) {
+                        collected++;
+                        minedAt.push(block.position.clone());
+                        continue;
+                    }
+                }
                 log(bot, `Failed to collect ${blockType}: ${walkWhy(err)}.`);
                 continue;
             }
@@ -908,6 +948,7 @@ async function collectBlockRaw(bot, blockType, num=1, exclude=null) {
             break;  
     }
     log(bot, `Collected ${collected} ${blockType}.`);
+    bot._collect_dug = { n: collected, at: minedAt.map(p => p.clone()), types: blocktypes };
     // Ores and logs come in veins and trees: say what is left of the ones you started on, so they get
     // finished instead of half left behind.
     if (minedAt.length && blocktypes.some(n => /_ore$|_log$|_stem$|ancient_debris/.test(n))) {
@@ -931,7 +972,46 @@ function digFromHere(bot, block) {
     const eye = bot.entity.position.offset(0, bot.entity.eyeHeight ?? 1.62, 0);
     if (eye.distanceTo(block.position.offset(0.5, 0.5, 0.5)) > 4.5) return false;
     if (typeof bot.inventory?.emptySlotCount === 'function' && bot.inventory.emptySlotCount() === 0) return false;
-    try { return typeof bot.canSeeBlock !== 'function' || !!bot.canSeeBlock(block); } catch { return false; }
+    try { if (typeof bot.canSeeBlock !== 'function' || bot.canSeeBlock(block)) return true; } catch { /* look at its faces */ }
+    return faceInView(bot, block, eye);
+}
+
+// Whether any face of the block that is open to air can be seen from his eyes. canSeeBlock looks only
+// at the middle of the block, which a corner hides: live on 1 Dec at 15:19:45 ancient debris one
+// block diagonal from him in a tunnel went to a path search that "came no closer (about 1 blocks)",
+// and his code then mined it at once.
+function faceInView(bot, block, eye) {
+    if (typeof bot.world?.raycast !== 'function') return false;
+    const c = block.position.offset(0.5, 0.5, 0.5);
+    for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+        const next = bot.blockAt(block.position.offset(dx, dy, dz));
+        if (!next || next.boundingBox !== 'empty') continue; // that face is against a block
+        const aim = c.offset(dx * 0.49, dy * 0.49, dz * 0.49);
+        const dir = aim.minus(eye);
+        const range = dir.norm();
+        if (range > 4.5) continue;
+        try {
+            const hit = bot.world.raycast(eye, dir.normalize(), range + 0.3);
+            if (hit?.position?.equals(block.position)) return true;
+        } catch { /* try the next face */ }
+    }
+    return false;
+}
+
+// A block's drop shows up a moment after the block breaks: wait for it to show (or to reach the bag)
+// before looking for drops to pick up. Live on 1 Dec at 15:02:10 the look right after the dig said
+// "No dropped items within 8 blocks to pick up.", and the obsidian reached his bag a second later.
+async function waitForDrop(bot, pos, had, ms = 1200) {
+    const c = pos.offset(0.5, 0.5, 0.5);
+    const t0 = Date.now();
+    while (Date.now() - t0 < ms && !bot.interrupt_code) {
+        const now = world.getInventoryCounts(bot);
+        if (Object.entries(now).some(([n, k]) => k > (had[n] || 0))) return 'bag';
+        if (Object.values(bot.entities || {}).some(e => e?.name === 'item' && e.position?.distanceTo?.(c) < 2.5 && !ledger.isPileItem(bot, e)))
+            return 'ground';
+        await new Promise(r => setTimeout(r, 100));
+    }
+    return null;
 }
 
 // A walk inside another skill that fails says so in one line, as !goToCoordinates does, and the
@@ -965,7 +1045,7 @@ export async function pickupNearbyItems(bot) {
      * await skills.pickupNearbyItems(bot);
      **/
     const distance = 8;
-    const getNearestItem = bot => bot.nearestEntity(entity => entity.name === 'item' && !bot.discarded_items?.has(entity.id) && bot.entity.position.distanceTo(entity.position) < distance);
+    const getNearestItem = bot => bot.nearestEntity(entity => entity.name === 'item' && !ledger.isPileItem(bot, entity) && bot.entity.position.distanceTo(entity.position) < distance);
     const before = world.getInventoryCounts(bot);
     let nearestItem = getNearestItem(bot);
     const seen = nearestItem != null;
@@ -979,7 +1059,10 @@ export async function pickupNearbyItems(bot) {
             left = nearestItem;
             break;
         }
+        // A drop can be picked up only half a second after it fell: wait (up to 1 s) for it to go.
         await new Promise(resolve => setTimeout(resolve, 200));
+        for (let w = 0; w < 8 && bot.entities?.[nearestItem.id] && !bot.interrupt_code; w++)
+            await new Promise(resolve => setTimeout(resolve, 100));
         let prev = nearestItem;
         nearestItem = getNearestItem(bot);
         if (prev === nearestItem) {
@@ -1004,6 +1087,38 @@ export async function pickupNearbyItems(bot) {
     return true;
 }
 
+
+// Why breaking the block at p would let lava at him, or null. Lava right above it or on a side flows
+// into the space opened (the rule collectBlock keeps too, and as there, obsidian is left out of it:
+// it forms where lava met water, so taking it beside lava is how it is mined). Breaking the floor
+// under his feet drops him, so the floor he would land on counts for every block. On 1 Dec he dug
+// beside the lava pool for obsidian (15:01) and at 15:15 started a staircase down to y15 in the
+// nether for ancient debris.
+export function lavaAgainst(bot, p) {
+    const lavaAt = (dx, dy, dz) => {
+        const b = bot.blockAt(p.offset(dx, dy, dz));
+        return b && b.name === 'lava' ? b.position : null;
+    };
+    const fmt = (q) => `(${q.x}, ${q.y}, ${q.z})`;
+    const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+    let q;
+    if (bot.blockAt(p)?.name !== 'obsidian') {
+        if ((q = lavaAt(0, 1, 0))) return `lava at ${fmt(q)} is right above it and would pour in`;
+        for (const [dx, dz] of SIDES) if ((q = lavaAt(dx, 0, dz))) return `lava at ${fmt(q)} is right beside it and would flow in`;
+    }
+    const feet = bot.entity?.position?.floored?.();
+    if (feet && p.x === feet.x && p.z === feet.z && p.y === feet.y - 1) {
+        // His floor: down through open space to where he would land.
+        for (let dy = -1; dy > -6; dy--) {
+            const b = bot.blockAt(p.offset(0, dy, 0));
+            if (!b || b.boundingBox !== 'empty') break;
+            if (b.name === 'lava') return `it is the floor under you, and you would fall into lava at ${fmt(b.position)}`;
+            for (const [dx, dz] of SIDES)
+                if ((q = lavaAt(dx, dy, dz) || lavaAt(dx, dy - 1, dz))) return `it is the floor under you, and you would land beside lava at ${fmt(q)}`;
+        }
+    }
+    return null;
+}
 
 async function breakBlockAtRaw(bot, x, y, z) {
     /**
@@ -1036,6 +1151,11 @@ async function breakBlockAtRaw(bot, x, y, z) {
             movements.allow1by1towers = false;
             bot.pathfinder.setMovements(movements);
             if (!await walkWithin(bot, new pf.goals.GoalNear(pos.x, pos.y, pos.z, 4), `the ${block.name} at (${pos.x}, ${pos.y}, ${pos.z})`)) return false;
+        }
+        const lava = lavaAgainst(bot, block.position);
+        if (lava) {
+            log(bot, `Not breaking the ${block.name} at (${block.position.x}, ${block.position.y}, ${block.position.z}): ${lava}.`);
+            return false;
         }
         if (bot.game.gameMode !== 'creative') {
             await bot.tool.equipForBlock(block);
@@ -1388,10 +1508,27 @@ async function placeBlockRaw(bot, blockType, x, y, z, placeOn='bottom', dontChea
         'powered_rail', 'activator_rail', 'tripwire_hook', 'tripwire', 'water_bucket', 'string'];
     if (!dont_move_for.includes(item_name) && (pos.distanceTo(targetBlock.position) < 1.1 || pos_above.distanceTo(targetBlock.position) < 1.1)) {
         // too close
-        let goal = new pf.goals.GoalNear(targetBlock.position.x, targetBlock.position.y, targetBlock.position.z, 2);
+        const tp = targetBlock.position;
+        const from = bot.entity.position.clone();
+        let goal = new pf.goals.GoalNear(tp.x, tp.y, tp.z, 2);
         let inverted_goal = new pf.goals.GoalInvert(goal);
-        bot.pathfinder.setMovements(safeMovements(bot));
-        await bot.pathfinder.goto(inverted_goal);
+        // Out of the way, never by digging down: live on 1 Dec at 15:45:24 a fillBox over his own
+        // cells in a 1x1 shaft in the nether dug the 3 blocks under him to step aside, and at 15:45:31
+        // two more, and nothing in the result said he had moved.
+        const aside = keepLavaShut(bot, safeMovements(bot));
+        const floorY = Math.floor(from.y);
+        aside.exclusionAreasBreak.push((b) => (b?.position && b.position.y < floorY) ? 100 : 0);
+        bot.pathfinder.setMovements(aside);
+        try {
+            await bot.pathfinder.goto(inverted_goal);
+        } catch (err) {
+            if (bot.interrupt_code) throw err;
+            log(bot, `Cannot place ${blockType} at (${tp.x}, ${tp.y}, ${tp.z}): you stand there, and no way out of the way was found without digging down (${walkWhy(err)}).`);
+            return false;
+        }
+        const to = bot.entity.position;
+        if (to.distanceTo(from) > 0.5)
+            log(bot, `Moved you out of the way of (${tp.x}, ${tp.y}, ${tp.z}): from (${from.x.toFixed(1)}, ${from.y.toFixed(1)}, ${from.z.toFixed(1)}) to (${to.x.toFixed(1)}, ${to.y.toFixed(1)}, ${to.z.toFixed(1)}).`);
         // In a 1x1 shaft the only way out is up, and the pathfinder builds up under him, which
         // fills the target (14:57: "Failed to place granite", and he thought blocks went missing).
         const now = bot.blockAt(target_dest);
@@ -1974,7 +2111,7 @@ export async function goToGoal(bot, goal) {
                 const closer = /came no closer \(about (\d+) blocks/.exec(err?.message || '');
                 if (closer) throw new Error(`no way closer than about ${closer[1]} blocks from the goal was found from here${why}`);
                 if (err?.name === 'Timeout') throw new Error(`no way closer to the goal was found from here${why}`);
-                if (err?.name === 'NoPath') throw new Error(movements === onFoot ? `no way on foot leads there from here${why}` : `no way there, even digging and placing blocks.${protectedHoldWords(bot).replace(/\.$/, '')}`);
+                if (err?.name === 'NoPath') throw new Error(movements === onFoot ? `no way on foot leads there from here${why}` : `no way there, even digging and placing blocks.${protectedHoldWords(bot).replace(/\.$/, '')}${lavaHoldWords(bot).replace(/\.$/, '')}`);
                 throw err;
             } finally {
                 watch?.stop();
@@ -2028,6 +2165,21 @@ export function watchWalkProgress(bot, goal, onStuck) {
 // dig or place blocks inside one, so it can be what keeps him in. Live on 1 Dec at 14:25 he started
 // in his protected well, a block below its rim; getOut said only "No path to the goal" and a walk
 // "no way there, even digging and placing blocks", and he had nothing to go on.
+// Why a walk that may dig to get out found no way: it never opens a block beside lava
+// (movement_rules.keepLavaShut). Empty when no lava is within 6 blocks.
+export function lavaHoldWords(bot) {
+    try {
+        const id = bot.registry?.blocksByName?.lava?.id;
+        if (id == null || typeof bot.findBlocks !== 'function') return '';
+        const me = bot.entity.position;
+        const near = bot.findBlocks({ matching: id, maxDistance: 6, count: 64 })
+            .sort((a, b) => a.distanceTo(me) - b.distanceTo(me));
+        if (!near.length) return '';
+        const p = near[0], d = Math.max(1, Math.round(me.distanceTo(p.offset(0.5, 0.5, 0.5))));
+        return ` Walks never dig open a block beside lava, and there is lava at (${p.x}, ${p.y}, ${p.z}), ${d} block${d === 1 ? '' : 's'} from you.`;
+    } catch (e) { return ''; }
+}
+
 export function protectedHoldWords(bot) {
     const p = bot.entity?.position?.floored?.();
     if (!p) return '';
@@ -2046,7 +2198,7 @@ export function protectedHoldWords(bot) {
 function digOutMovements(bot) {
     // For a bot shut in: digging and placing allowed, each block costing like a 10-block detour times
     // how slow the block is to break, so it digs as little as it can.
-    const m = safeMovements(bot);
+    const m = keepLavaShut(bot, safeMovements(bot)); // and never opens a block beside lava
     for (const name of ['glass', 'glass_pane']) m.blocksCantBreak.add(mc.getBlockId(name));
     m.digCost = 10;
     m.placeCost = 10;
@@ -2665,7 +2817,7 @@ export async function moveAway(bot, distance, timeLimitMs = 30000) {
     const started = Date.now();
     let reached = await walkToGoal(bot, inverted_goal, Math.round(timeLimitMs * 0.6));
     if (!reached && !bot.interrupt_code) {
-        const dig = safeMovements(bot);
+        const dig = keepLavaShut(bot, safeMovements(bot));
         const floorY = Math.floor(pos.y);
         dig.exclusionAreasBreak.push((b) => (b && b.position && b.position.y < floorY) ? 100 : 0);
         dig.allow1by1towers = false;
@@ -3429,6 +3581,11 @@ async function useToolOnce(bot, toolName, targetName) {
     return true;
  }
 
+// How far from his eyes the middle of a block may be for a use from where he stands. The game
+// reaches 4.5 to the face it hits, and a bucket's aim goes through a liquid to the block behind it,
+// so a little less.
+const USE_REACH = 4;
+
  export async function useToolOnBlock(bot, toolName, block) {
     /**
      * Use a tool on a specific block.
@@ -3438,10 +3595,8 @@ async function useToolOnce(bot, toolName, targetName) {
      * @returns {Promise<boolean>} true if action succeeded
      */
 
-    const distance = toolName === 'water_bucket' && block.name !== 'lava' ? 1.5 : 2;
-    await goToPosition(bot, block.position.x, block.position.y, block.position.z, distance);
-    await bot.lookAt(block.position.offset(0.5, 0.5, 0.5));
-
+    const center = block.position.offset(0.5, 0.5, 0.5);
+    const eye = () => bot.entity.position.offset(0, bot.entity.eyeHeight ?? 1.62, 0);
     // if block in view is closer than the target block, it is in our way. try to move closer
     const viewBlocked = () => {
         const blockInView = bot.blockAtCursor(5);
@@ -3449,6 +3604,21 @@ async function useToolOnce(bot, toolName, targetName) {
         return blockInView && 
             !blockInView.position.equals(block.position) && 
             blockInView.position.distanceTo(headPos) < block.position.distanceTo(headPos);
+    }
+    // In reach and in view: used from where he stands, no walk. Live on 1 Dec at 15:01:46 the lava
+    // was in view 3 blocks below him, and the walk to within 2 of it had nowhere to go from the
+    // bottom of his shaft, so it dug out the floor under him and dropped him beside the lava pool.
+    // A full bucket aims through a liquid to the block behind it, which is farther than the middle.
+    const reach = /_bucket$/.test(toolName) && ['water', 'lava'].includes(block.name) ? USE_REACH - 0.5 : USE_REACH;
+    let walk = true;
+    if (eye().distanceTo(center) <= reach) {
+        await bot.lookAt(center);
+        walk = !!viewBlocked();
+    }
+    if (walk) {
+        const distance = toolName === 'water_bucket' && block.name !== 'lava' ? 1.5 : 2;
+        await goToPosition(bot, block.position.x, block.position.y, block.position.z, distance);
+        await bot.lookAt(center);
     }
     const blockInView = bot.blockAtCursor(5);
     if (viewBlocked()) {
@@ -3462,6 +3632,14 @@ async function useToolOnce(bot, toolName, targetName) {
             log(bot, `Block ${blockInView.name} is in the way, not using ${toolName}.`);
             return false;
         }
+    }
+
+    // Out of reach after the walk: say so, instead of using it on whatever is in front of him and
+    // saying it was used on the target.
+    const far = eye().distanceTo(center);
+    if (far > reach + 0.5) {
+        log(bot, `The ${block.name} at (${block.position.x}, ${block.position.y}, ${block.position.z}) is ${far.toFixed(1)} blocks from your eyes, out of reach (about ${reach + 0.5}): not using the ${toolName}.`);
+        return false;
     }
 
     const equipped = await equip(bot, toolName);
@@ -3651,6 +3829,27 @@ export async function tillAndSow(bot, x, y, z, seedType=null) {
     });
 }
 
+// The items the given blocks drop, by name, with the blocks themselves; null when not known.
+const EXTRA_DROPS = { gravel: ['flint'], wheat: ['wheat'], beetroots: ['beetroot'], potatoes: ['potato', 'poisonous_potato'], carrots: ['carrot'],
+    water: ['water_bucket'], lava: ['lava_bucket'] };
+function dropNames(bot, types) {
+    const names = new Set();
+    let known = false;
+    for (const t of types) {
+        names.add(t);
+        for (const e of EXTRA_DROPS[t] || []) names.add(e);
+        if (/_leaves$/.test(t)) { names.add('stick'); names.add('apple'); }
+        const drops = bot.registry?.blocksByName?.[t]?.drops;
+        if (!Array.isArray(drops)) continue;
+        known = true;
+        for (const d of drops) {
+            const name = bot.registry.items?.[typeof d === 'object' ? d.drop : d]?.name;
+            if (name) names.add(name);
+        }
+    }
+    return known ? names : null;
+}
+
 export async function collectBlock(bot, blockType, num=1, exclude=null) {
         /**
      * Collect one of the given block type.
@@ -3677,15 +3876,46 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
         // Why it failed: the last line before the closing "Collected N ..." count.
         const failReason = ret ? '' : (bot.output || '').slice(out0).split('\n').map(l => l.trim())
             .filter(l => l && !/^Collected \d+ /.test(l)).pop() || '';
-        const after = world.getInventoryCounts(bot);
-        const gained = Object.entries(after).filter(([n, c]) => c > (before[n] || 0)).map(([n, c]) => `${c - (before[n] || 0)} ${n}`);
-        if (!ret && gained.length) log(bot, `Into your inventory: ${gained.join(', ')}.`);
+        const dug = bot._collect_dug || { n: 0, at: [], types: [blockType] };
+        bot._collect_dug = null;
+        // What the dug blocks drop (obsidian, cobblestone for stone, flint or gravel for gravel), so a
+        // pile of his own that came back on the way isn't taken for them.
+        const ours = dropNames(bot, dug.types?.length ? dug.types : [blockType]);
+        const gainedNow = () => {
+            const after = world.getInventoryCounts(bot);
+            return Object.entries(after).filter(([n, c]) => c > (before[n] || 0)).map(([n, c]) => ({ n, k: c - (before[n] || 0) }));
+        };
+        const words = (list) => list.map(g => `${g.k} ${g.n}`).join(', ');
+        let gained = gainedNow();
+        // Drops reach the bag a moment after the dig (they can be picked up half a second after they
+        // fall): wait for them before counting. Live on 1 Dec at 15:02:10 "Collected 1 obsidian." came
+        // with "Nothing new reached your inventory." and "1 confirmed", and the obsidian reached his
+        // bag a second later, so the count came early.
+        const reached = () => ours ? gained.filter(g => ours.has(g.n)) : gained;
+        for (let w = 0; ret && dug.n > 0 && !reached().length && w < 15 && !bot.interrupt_code; w++) {
+            await new Promise(r => setTimeout(r, 100));
+            gained = gainedNow();
+        }
+        if (!ret && gained.length) log(bot, `Into your inventory: ${words(gained)}.`);
         if (ret) {
             const free = typeof bot.inventory?.emptySlotCount === 'function' ? bot.inventory.emptySlotCount() : null;
-            if (gained.length) log(bot, `Into your inventory: ${gained.join(', ')}.`);
+            const got = reached();
+            if (got.length) log(bot, `Into your inventory: ${words(gained)}.`);
             else if (free === 0) {
                 why = 'dug, but nothing reached your inventory: it is full (0 free slots), so the drops are still on the ground';
                 log(bot, `Nothing reached your inventory: it is full (0 free slots), so the drops are still on the ground.`);
+                ret = false;
+            }
+            else if (dug.n > 0) {
+                // Dug, and none of it reached the bag: not collected. Say where its drop is, if it is in sight.
+                const near = Object.values(bot.entities || {}).filter(e => e?.name === 'item' && !ledger.isPileItem(bot, e)
+                    && (dug.at || []).some(p => e.position?.distanceTo?.(p.offset(0.5, 0.5, 0.5)) < 4));
+                const drop = near[0]?.position;
+                // (No parentheses around the spot: the ledger takes those out of a reason.)
+                const where = drop ? `its drop lies on the ground at ${Math.floor(drop.x)}, ${Math.floor(drop.y)}, ${Math.floor(drop.z)}`
+                    : 'no drop of it is in sight (lava burns drops, water carries them off, and some blocks drop nothing without the right tool)';
+                why = `dug ${dug.n}, but none of it reached your inventory: ${where}`;
+                log(bot, `None of the ${dug.n} ${blockType} dug reached your inventory${gained.length ? ` (what came in: ${words(gained)})` : ''}: ${where}.`);
                 ret = false;
             }
             else log(bot, 'Nothing new reached your inventory.');
@@ -3725,7 +3955,7 @@ export async function smeltItem(bot, itemName, num=1) {
         /**
      * Puts 1 coal in furnace and smelts the given item name, waits until the furnace runs out of fuel or input items.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
-     * @param {string} itemName, the item name to smelt. Ores must contain "raw" like raw_iron.
+     * @param {string} itemName, the item to smelt as it is in your inventory, like raw_iron, ancient_debris, oak_log or sand.
      * @param {number} num, the number of items to smelt. Defaults to 1.
      * @returns {Promise<boolean>} true if the item was smelted, false otherwise. Fail
      * @example
@@ -3836,7 +4066,8 @@ export async function enchantItem(bot, itemName, option) {
 export function standingSpot(bot, x, y, z, closeness = 2) {
     /**
      * Where to stand for coordinates whose height may be a guess: the spot itself when it is open and
-     * near the ground; the open ground above it when it is inside the ground (up to 12 blocks); the
+     * near the ground; the open ground above it when it is inside the ground (up to 12 blocks), or the
+     * open spot beside it (within 2 blocks) when that is nearer, as in the wall of a tunnel; the
      * ground under it when it hangs in the air higher than the closeness allows (up to 24 blocks); the
      * nearest dry ground (within 8 blocks) when it is in or over water.
      * @returns {{y: number, x?: number, z?: number, note: string}|null} null when that column is not loaded yet.
@@ -3890,6 +4121,7 @@ export function standingSpot(bot, x, y, z, closeness = 2) {
         if (depthAt(top) >= 2) return overWater(top);
     }
     if (solid(feet) && !tree(feet)) {
+        let up = null;
         for (let yy = fy + 1; yy <= fy + 12; yy++) {
             const f = at(yy);
             if (!f) break;
@@ -3897,9 +4129,20 @@ export function standingSpot(bot, x, y, z, closeness = 2) {
             // 1 Dec at 12:42 and 12:43 this went "to the open ground above it" at y=71 and y=75, on the
             // canopy, and he spent a turn getting down each of 11 times in 4 minutes.
             if (tree(f)) return { y: yy, note: `${here} is inside the ground (${feet.name}) under a tree (${f.name} at y=${yy}); going to the ground beside the tree at y=${yy} instead.` };
-            if (open(f) && (open(at(yy + 1)) || !at(yy + 1)))
-                return { y: yy, note: `${here} is inside the ground (${feet.name}); going to the open ground above it at y=${yy} instead.` };
+            if (open(f) && (open(at(yy + 1)) || !at(yy + 1))) { up = yy; break; }
         }
+        // An open spot right beside it, when that is nearer than the open ground above: a spot in the
+        // wall of a cave or a tunnel he is in. Live on 1 Dec at 15:01:12 a walk to the stone one block
+        // east of the bottom of his shaft went "to the open ground above it at y=64", 9 blocks up,
+        // and built his shaft full of dirt to get there.
+        const beside = world.dryStandingSpots(bot, new Vec3(fx, fy, fz), 2, fy - 2, fy + 2, 6)
+            .map(s => ({ ...s, e: Math.hypot(s.x - fx, s.y - fy, s.z - fz) }))
+            .sort((a, b) => a.e - b.e)[0];
+        if (beside && (up == null || beside.e < up - fy)) {
+            const d = Math.max(1, Math.round(beside.e));
+            return { x: beside.x, y: beside.y, z: beside.z, note: `${here} is inside the ground (${feet.name}); going to the nearest open spot beside it instead, at (${beside.x}, ${beside.y}, ${beside.z}), ${d} block${d === 1 ? '' : 's'} from it. A walk doesn't dig: to stand in it, dig it out.` };
+        }
+        if (up != null) return { y: up, note: `${here} is inside the ground (${feet.name}); going to the open ground above it at y=${up} instead.` };
         return { y: fy, note: '' };
     }
     if (solid(feet) || open(feet)) { // in a tree, or in the air: the ground under it
@@ -3928,17 +4171,42 @@ export async function goToCoordinates(bot, x, y, z, closeness = 2) {
     // Hop targets guessed at y=64..68 on hills were inside the ground, so getting within the closeness
     // meant digging down to them (2026-11-30, 19:12-19:17).
     if (x == null || y == null || z == null || bot.modes.isOn('cheat')) return await goToPosition(bot, x, y, z, closeness);
-    let spot = standingSpot(bot, x, y, z, closeness);
-    if (!spot) {
-        try {
-            await goToGoal(bot, new pf.goals.GoalNearXZ(x, z, 16));
-        } catch (err) {
-            if (bot.interrupt_code) { log(bot, 'Pathfinding stopped: you were told to stop.'); return false; }
+    return ledger.tracked(bot, async (top, reasonOf) => {
+        const start = bot.entity.position.clone();
+        let spot = standingSpot(bot, x, y, z, closeness);
+        if (!spot) {
+            try {
+                await goToGoal(bot, new pf.goals.GoalNearXZ(x, z, 16));
+            } catch (err) {
+                if (bot.interrupt_code) { log(bot, 'Pathfinding stopped: you were told to stop.'); return false; }
+            }
+            spot = standingSpot(bot, x, y, z, closeness);
         }
-        spot = standingSpot(bot, x, y, z, closeness);
-    }
-    if (spot?.note) log(bot, spot.note);
-    return await goToPosition(bot, spot?.x ?? x, spot ? spot.y : y, spot?.z ?? z, closeness);
+        if (spot?.note) log(bot, spot.note);
+        const tx = spot?.x ?? x, ty = spot ? spot.y : y, tz = spot?.z ?? z;
+        let ok;
+        try {
+            ok = await goToPosition(bot, tx, ty, tz, closeness);
+        } catch (err) {
+            if (top) ledger.record(bot, 'failed', 'go to', new Vec3(x, y, z), err.message);
+            throw err;
+        }
+        if (!top) return ok;
+        // Checked against the spot asked for too, not only the one walked to. Live on 1 Dec at
+        // 15:01:12 a walk to a spot one block from him went 9 blocks up to the surface instead, and its
+        // RESULT CHECK said "1 action: 1 confirmed".
+        const end = bot.entity.position, asked = spotPoint(x, y, z);
+        const from = start.distanceTo(asked), to = end.distanceTo(asked);
+        if (ok && to > from + 1.5 && to > closeness + 1.5) {
+            // (The reason keeps the walked-to spot out of parentheses: the ledger takes those out.)
+            ledger.record(bot, 'failed', 'go to', new Vec3(x, y, z),
+                `you started ${Math.round(from)} blocks from it and ended ${Math.round(to)} blocks away: the walk went to ${spotWords(tx, ty, tz)} instead of the spot asked`);
+            return false;
+        }
+        const dist = end.distanceTo(spotPoint(tx, ty, tz));
+        ledger.record(bot, ok ? 'ok' : 'failed', 'go to', new Vec3(tx, ty, tz), ok ? '' : `stopped ${Math.round(dist)} blocks away. ${reasonOf()}`);
+        return ok;
+    });
 }
 
 export async function goToPosition(bot, x, y, z, min_distance=2) {

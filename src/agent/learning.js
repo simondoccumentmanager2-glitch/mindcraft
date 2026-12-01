@@ -8,7 +8,7 @@ import { wordOverlapScore } from '../utils/text.js';
 import { starterSkills } from './library/starter_skills.js';
 import { setProtectedAreas } from './library/protected_areas.js';
 import { recentCommands, changedCommandsText } from './new_commands.js';
-import { openFailedChecks } from './library/ledger.js';
+import { openFailedChecks, subjectWords } from './library/ledger.js';
 import { keyWords } from './standing_orders.js';
 
 // Yosi's long-term learning: skills he saved from code that worked, and lessons he proved by
@@ -254,14 +254,53 @@ export function lessonApplies(lesson, names, text = '') {
 
 // Whether a message tells the player a job is finished. An honest partial count ("36 of the 63")
 // or an honest "not yet" is not a claim.
+// Only the words before a command are a claim: a command's text says what he means to do. Live on 1 Dec
+// at 15:23:43 "... standing in place and never walking toward lava ..." inside a !newAction was taken
+// for a done claim, and the message and its command were held.
+function saidPart(message) {
+    return String(message || '').replace(/![a-zA-Z]\w*\([\s\S]*$/, '');
+}
+// And only what he says is so, not what he says he will do next: live on 1 Dec at 15:45:26 "The
+// pocket is filled, so I'll make room another way: put the whole junk stack into my own tunnel" was
+// held as a claim that a whole job was done.
+export function claimPart(message) {
+    return saidPart(message).replace(/\b(i'll|i will|i'm going to|i am going to|let me|next i'll|next i will)\b[^.!?\n]*/gi, ' ');
+}
+
 export function isDoneClaim(message) {
-    const m = String(message || '').toLowerCase()
+    const m = claimPart(message).toLowerCase()
         .replace(/\b(nothing|none)( else)?('s| is| are)? (missing|left)\b/g, 'all'); // "nothing missing" is a claim, not a doubt
     for (const [, a, b] of m.matchAll(/\b(\d+)\s*(?:of|out of|\/)\s*(?:the\s+)?(\d+)\b/g))
         if (Number(a) < Number(b)) return false;
     // ("n't" has no word break before it.)
     if (/\b(not|failed|couldn't|missing|except|but|still|almost|nearly|short|remaining|to go)\b|n't\b|\bneeds?\b[^.!?]{0,30}\bmore\b|\bout of (?!\d)/.test(m)) return false;
-    return /\b(done|finished|complete|completed|built|all set|in place|ready|it's up|tilled|planted|placed|closed|sealed|filled|cleared|removed|fixed)\b/.test(m);
+    // A word in a compound is no claim: "the built-in command fails" (live on 1 Dec at 15:33:06).
+    return /\b(done|finished|complete|completed|built|all set|in place|ready|it's up|tilled|planted|placed|closed|sealed|filled|cleared|removed|fixed)\b(?!-)/.test(m);
+}
+
+// A held message's command does not run either: it is named, so he can send it again. Live on 1 Dec
+// at 15:33:06 a held message took its !saveSkill with it, and his next turn moved on to gold with
+// nothing saved.
+export function droppedCommandText(message) {
+    const m = String(message || '').match(/(?:^|\s)(![a-zA-Z]\w*(?:\([\s\S]*)?)/);
+    if (!m) return '';
+    let cmd = m[1].trim().replace(/\s+/g, ' ');
+    if (cmd.length > 140) cmd = `${cmd.slice(0, 137)}...`;
+    return ` Its command did not run either: ${cmd} If you still mean it, send it again.`;
+}
+
+// A claim about what the last result just confirmed, with nothing failed in it, goes past older
+// failed goal checks of other things: it names something the result confirmed, and nothing an open
+// failed check is about (words like "placed" or "spot" don't count either way). Live on 1 Dec at
+// 14:51:44 "Gravel is placed right next to me" (placeHere had confirmed the gravel 2 s before) and at
+// 15:18:50 "Tunnel's done" (two goal checks of the tunnel had just passed) were stopped by older failed
+// checks of other jobs, and each cost a turn. "The pen is sorted" with the gate's facing check still
+// failed (12:17) names the gate, and is still stopped.
+export function claimBackedByResult(message, o, open, now = Date.now()) {
+    if (!o || now - o.time > 3 * 60 * 1000 || o.failed > 0 || o.fail > 0 || !((o.ok || 0) + (o.already || 0) + (o.pass || 0))) return false;
+    const said = subjectWords(claimPart(message));
+    if (!(o.words || []).some(w => said.has(w))) return false;
+    return !open.some(c => [...subjectWords(c.label)].some(w => said.has(w)));
 }
 
 // What a failed command's output says went wrong, for telling one failure from another: without
@@ -1003,7 +1042,7 @@ LESSON: NONE, unless the two tries show plainly why that lesson is wrong here.`;
         // An honest partial count goes through: "36 of the 63", "14/16". Seen live at 12:50: the
         // old check stopped "Got 36 of the 63 floor spots placed..." and dropped his next command.
         if (!isDoneClaim(message)) return null;
-        const m = String(message || '').toLowerCase()
+        const m = claimPart(message).toLowerCase()
             .replace(/\b(nothing|none)( else)?('s| is| are)? (missing|left)\b/g, 'all');
         const now = Date.now();
         const o = bot.last_outcome;
@@ -1011,20 +1050,21 @@ LESSON: NONE, unless the two tries show plainly why that lesson is wrong here.`;
         if (recent && (o.failed > 0 || o.fail > 0)) {
             bot.last_outcome = null; // only once per result
             return `Self-check (your message was not sent): you were about to say the job is done, but the last RESULT CHECK found ${o.failed || 0} failed action(s) and ${o.fail || 0} failed goal check(s). `
-                + 'Tell the player honestly what is not done yet, then fix it or ask.';
+                + 'Tell the player honestly what is not done yet, then fix it or ask.' + droppedCommandText(message);
         }
         // A goal check that failed and that no check since has passed: a later job's clean result
         // doesn't cover it (ledger.openFailedChecks). Live on 1 Dec at 12:17 a fillBox re-placed the
         // pen's gate, its result checking only those spots, and he said "the pen is sorted" though
         // the gate's facing check had failed a minute before. Once per failed check, so it can't loop.
         const open = openFailedChecks(bot, now).filter(c => !c.claimed);
-        if (open.length) {
+        if (open.length && !claimBackedByResult(message, o, open, now)) {
             for (const c of open) c.claimed = true;
             const c = open[open.length - 1];
             const ago = Math.max(1, Math.round((now - c.t) / 60000));
             return `Self-check (your message was not sent): you were about to say the job is done, but your GOAL CHECK "${c.label}" failed ${ago} min ago${c.detail ? ` (${c.detail})` : ''}`
                 + `${open.length > 1 ? ` (and ${open.length - 1} other goal check(s) failed too)` : ''}, and no check since has passed it: the results after it checked other things. `
-                + 'Check it again before you say the job is done, or tell the player honestly what is not right yet. If your message is about another job, say which.';
+                + 'Check it again before you say the job is done, or tell the player honestly what is not right yet. If your message is about another job, say which.'
+                + droppedCommandText(message);
         }
         // A claim about a whole area needs a check of the whole area. Seen live: a goal check passed
         // on 2 spots, then "Farm's fully planted"; later "full of wheat, all 24 spots" with 2 left.
@@ -1049,9 +1089,10 @@ LESSON: NONE, unless the two tries show plainly why that lesson is wrong here.`;
         const head = 'Self-check (your message was not sent): you were about to say the whole job is done.';
         if (!seen.length)
             return `${head} No result check or scan ran in the last 3 minutes. Check the whole area first (for example with !scan), `
-                + 'count what is still missing, then tell the player.';
+                + 'count what is still missing, then tell the player.' + droppedCommandText(message);
         return `${head} ${seen.join(' ')} If that covers every spot you mean, say so with the count. `
-            + 'If not, check the rest first (for example !scan over the whole area), count what is still missing, then tell the player.';
+            + 'If not, check the rest first (for example !scan over the whole area), count what is still missing, then tell the player.'
+            + droppedCommandText(message);
     }
 
     // ---------- lessons at the moment of acting ----------

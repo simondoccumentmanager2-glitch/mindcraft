@@ -9,7 +9,7 @@ import { checkLevelBlueprint, checkBlueprint } from '../tasks/construction_tasks
 import { load } from 'cheerio';
 import { whenText } from '../learning.js';
 import { gameFactsText } from '../game_facts.js';
-import { wayBackLine } from '../way_back.js';
+import { wayBackLine, dimName } from '../way_back.js';
 
 const pad = (str) => {
     return '\n' + str + '\n';
@@ -26,6 +26,8 @@ export const queryList = [
             let pos = bot.entity.position;
             // display position to 2 decimal places
             res += `\n- Position: x: ${pos.x.toFixed(2)}, y: ${pos.y.toFixed(2)}, z: ${pos.z.toFixed(2)}`;
+            // Which world the coordinates are in: the biome alone left him unsure (15:14:20 on 1 Dec).
+            if (bot.game?.dimension) res += `\n- Dimension: ${dimName(bot.game.dimension)}`;
             try {
                 // Only the places in this dimension: the same numbers are another spot in the nether.
                 const here = bot.game?.dimension;

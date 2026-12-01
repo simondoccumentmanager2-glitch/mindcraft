@@ -94,9 +94,9 @@ export function safeMovements(bot, { breakCrops = false } = {}) {
     m.exclusionAreasStep.push((b) => {
         const piles = bot.discard_piles;
         if (!piles?.length || !b?.position) return 0;
-        const now = Date.now();
+        const now = Date.now(), dim = bot.game?.dimension;
         for (const p of piles)
-            if (now - (p.t || 0) < 5 * 60000 && Math.abs(p.x - (b.position.x + 0.5)) < 1.5
+            if (now - (p.t || 0) < 5 * 60000 && (!p.dim || !dim || p.dim === dim) && Math.abs(p.x - (b.position.x + 0.5)) < 1.5
                 && Math.abs(p.z - (b.position.z + 0.5)) < 1.5 && Math.abs(p.y - b.position.y) < 2) return 20;
         return 0;
     });
@@ -113,6 +113,71 @@ export function safeMovements(bot, { breakCrops = false } = {}) {
         const below = bot.blockAt(b.position.offset(0, -1, 0));
         return below && below.name === 'farmland' ? KEEP_OFF_FARM : 0;
     });
+    // A portal takes him through after 4 s in it: paths go around portal blocks unless one is the goal.
+    // (Live on 1 Dec at 15:14:11 a walk back after a discard ended in the portal he had come through.)
+    m.exclusionAreasStep.push((b) => b && PORTALS.has(b.name) ? PORTAL_DETOUR : 0);
     m.jumpLandCost = (floor) => floor?.name === 'farmland' ? TRAMPLE : 0; // see TRAMPLE (patched pathfinder)
     return m;
+}
+const PORTALS = new Set(['nether_portal', 'end_portal', 'end_gateway']);
+const PORTAL_DETOUR = 30;
+
+// A walk that digs only to get somewhere (it was not asked to dig) never opens a block beside lava,
+// nor one he would drop through onto a floor beside lava. Live on 1 Dec at 15:01:46 a
+// !useOn("water_bucket", "lava") from the bottom of his shaft had nowhere to walk, so its walk dug
+// out the floor under him and dropped him into the cave right beside the lava pool, against Simon's
+// "don't dig down onto lava". Where lava is near is read once per plan (findBlocks), so a plan far
+// from lava costs nothing more. In lava already, it doesn't apply: getting out comes first.
+const DROP_LOOK = 6; // how far down an opened block is followed to the floor he would land on
+export function keepLavaShut(bot, m) {
+    const id = bot.registry?.blocksByName?.lava?.id;
+    if (id == null || typeof bot.findBlocks !== 'function') return m;
+    let cols = null; // "x,z" -> heights of lava in that column, near him
+    const lavaCols = () => {
+        if (cols) return cols;
+        cols = new Map();
+        try {
+            for (const p of bot.findBlocks({ matching: id, maxDistance: 32, count: 4096 })) {
+                const k = `${p.x},${p.z}`;
+                if (!cols.has(k)) cols.set(k, []);
+                cols.get(k).push(p.y);
+            }
+        } catch { /* nothing loaded */ }
+        return cols;
+    };
+    m.exclusionAreasBreak.push((b) => {
+        if (!b?.position || bot.entity?.isInLava) return 0;
+        return lavaBesideOpening(bot, b.position, lavaCols()) ? FORBIDDEN : 0;
+    });
+    return m;
+}
+
+// Whether opening the block at p puts lava within a block of the space opened, or of the spot he
+// would land on, falling through open space under it. cols: lava heights by "x,z" column.
+export function lavaBesideOpening(bot, p, cols) {
+    if (!cols?.size) return false;
+    const at = (dx, dz) => cols.get(`${p.x + dx},${p.z + dz}`);
+    let near = false;
+    for (let dx = -1; dx <= 1 && !near; dx++)
+        for (let dz = -1; dz <= 1 && !near; dz++)
+            near = !!at(dx, dz)?.some(y => y >= p.y - DROP_LOOK - 1 && y <= p.y + 1);
+    if (!near) return false;
+    const ring = (y) => {
+        for (let dx = -1; dx <= 1; dx++)
+            for (let dz = -1; dz <= 1; dz++)
+                if (at(dx, dz)?.includes(y)) return true;
+        return false;
+    };
+    for (let y = p.y + 1; y >= p.y - 1; y--) if (ring(y)) return true;
+    // Down through open space under it to the floor: the spots on the way, and the floor's level.
+    let y = p.y - 1;
+    const open = (yy) => {
+        const b = bot.blockAt(p.offset(0, yy - p.y, 0));
+        return b && b.boundingBox === 'empty';
+    };
+    while (y > p.y - DROP_LOOK && open(y)) {
+        if (ring(y) || ring(y - 1)) return true;
+        y--;
+    }
+    return false;
 }

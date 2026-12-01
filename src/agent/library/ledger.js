@@ -1,6 +1,7 @@
 import { Vec3 } from 'vec3';
 import * as creatures from './creatures.js';
 import { protectedAreaAt } from './protected_areas.js';
+import { dimName as dimensionName } from '../way_back.js';
 
 // The result ledger: every world-changing skill (place, break, till, collect, craft, smelt, move)
 // records whether the world really changed, checked with bot.blockAt / the inventory afterwards,
@@ -40,8 +41,10 @@ export function reset(bot) {
     bot._inv_start = inventorySnapshot(bot);
     bot._held_start = heldName(bot);
     bot._took_back = {};
+    bot._reset_at = Date.now();
     watchChanges(bot);
     watchPickups(bot);
+    watchDimension(bot);
     creatures.watch(bot);       // what happens to the creatures he works with: the CREATURES line
     creatures.startAction(bot);
 }
@@ -100,11 +103,61 @@ function watchPickups(bot) {
     bot._pickup_watch = true;
     bot.on('playerCollect', (collector, collected) => {
         try {
-            if (!collector || collector.id !== bot.entity?.id || !bot.discarded_items?.has(collected?.id)) return;
+            if (!collector || collector.id !== bot.entity?.id || !isPileItem(bot, collected)) return;
             const name = collected.getDroppedItem?.()?.name;
             if (name && collected.position && bot._took_back) bot._took_back[name] = collected.position.clone();
         } catch { /* must never break the bot */ }
     });
+}
+
+// An item lying in a pile he dropped on purpose: one of the items seen landing (by id), or any item
+// lying where a pile of the last 20 minutes is, in this dimension. Items get new ids when their chunk
+// loads again: live on 1 Dec at 15:15:23, after a trip through the portal and back, 14 seeds and 26
+// saplings came back from his piles with no word of it, and he turned item collecting off himself
+// "so it stops undoing my dumping".
+const PILE_MS = 20 * 60000;
+export function isPileItem(bot, e) {
+    if (!e) return false;
+    if (bot.discarded_items?.has(e.id)) return true;
+    if (e.name !== 'item') return false;
+    const p = e.position;
+    if (!p || !bot.discard_piles?.length) return false;
+    const now = Date.now(), dim = bot.game?.dimension;
+    return bot.discard_piles.some(q => now - (q.t || 0) < PILE_MS && (!q.dim || !dim || q.dim === dim)
+        && Math.abs(q.x - p.x) < 1.5 && Math.abs(q.z - p.z) < 1.5 && Math.abs(q.y - p.y) < 2);
+}
+
+// Going through a portal (or respawning in another dimension) changes where every coordinate is: the
+// action's result says so, and a change between actions is told to him (agent.js). Live on 1 Dec at
+// 15:14:11 a discard walked him back into the portal he had come through; at 15:14:17 he was in the
+// overworld, and at 15:14:20 he decided from his stats that his true "I'm in the nether" was wrong.
+export { dimensionName };
+export function watchDimension(bot, onChange = null) {
+    if (onChange) bot._on_dimension_change = onChange;
+    if (bot._dim_watch || typeof bot.on !== 'function') return;
+    bot._dim_watch = true;
+    bot._dim_now = bot.game?.dimension;
+    bot.on('death', () => { bot._died_at = Date.now(); });
+    bot.on('spawn', () => { if (!bot._dim_now) bot._dim_now = bot.game?.dimension; });
+    bot.on('respawn', () => {
+        try {
+            const at = bot.entity?.position?.clone?.() || null; // still where he was: the new spot comes after
+            const from = bot._dim_now, to = bot.game?.dimension;
+            bot._dim_now = to;
+            if (!from || !to || from === to) return;
+            const change = { from, to, at, t: Date.now(), died: Date.now() - (bot._died_at || 0) < 60000 };
+            bot._dim_changes = [...(bot._dim_changes || []), change].slice(-5);
+            // Said once he has landed (his new position comes a moment later).
+            setTimeout(() => { try { bot._on_dimension_change?.(change); } catch { /* never break the bot */ } }, 2000);
+        } catch { /* must never break the bot */ }
+    });
+}
+export function dimensionChangeText(bot, change) {
+    const fmt = (p) => p ? `(${Math.floor(p.x)}, ${Math.floor(p.y)}, ${Math.floor(p.z)})` : '';
+    const here = bot.entity?.position;
+    if (change.died) return `You respawned in ${dimensionName(change.to)}${here ? ` at ${fmt(here)}` : ''}.`;
+    return `You went from ${dimensionName(change.from)} to ${dimensionName(change.to)}${change.at ? ` through the portal at ${fmt(change.at)}` : ''}`
+        + `${here ? `, and are at ${fmt(here)} in ${dimensionName(change.to)} now` : ''}. Standing in a portal for 4 seconds takes you through it.`;
 }
 
 function heldName(bot) {
@@ -275,8 +328,25 @@ export function recordCheck(bot, label, ok, detail = '') {
 // names most of the same things (2 of its 3 words, say), or has the same label.
 const OPEN_CHECK_MS = 20 * 60000;
 const CHECK_STOP = new Set(['the', 'and', 'for', 'with', 'are', 'all', 'has', 'have', 'not', 'from', 'into', 'its', 'any', 'one', 'that', 'this', 'was', 'were', 'now', 'there', 'here']);
-function checkWords(label) {
+export function checkWords(label) {
     return new Set(String(label || '').toLowerCase().replace(/[^a-z]+/g, ' ').split(' ').filter(w => w.length >= 3 && !CHECK_STOP.has(w)));
+}
+
+// The things this result confirmed: words of its confirmed actions and passed goal checks ("gravel"
+// from "place gravel", "tunnel" from "tunnel reached x<=-66"), without the action words themselves.
+// Kept with the last outcome, for the "done" self-check (Learning.checkDoneClaim).
+const ACTION_WORDS = new Set(['place', 'placed', 'collect', 'clear', 'fill', 'craft', 'smelt', 'till', 'plant', 'block', 'blocks',
+    'spot', 'spots', 'every', 'done', 'check', 'keep', 'went', 'reached']);
+export function subjectWords(text) {
+    return new Set([...checkWords(text)].filter(w => !ACTION_WORDS.has(w)));
+}
+export function outcomeWords(bot) {
+    const words = new Set();
+    for (const e of entries(bot)) {
+        if (!(e.status === 'ok' || e.status === 'already' || e.status === 'pass')) continue;
+        for (const w of subjectWords(e.what)) words.add(w);
+    }
+    return [...words].slice(0, 40);
 }
 function noteOpenCheck(bot, label, ok, detail) {
     const now = Date.now();
@@ -373,11 +443,16 @@ export function placedNameMatches(itemName, blockName) {
 }
 
 // The text printed under an action's output. Empty when nothing was recorded.
+function dimensionLines(bot) {
+    const since = bot._reset_at || 0;
+    return (bot._dim_changes || []).filter(c => c.t >= since && !c.died).map(c => `\nDIMENSION CHANGE during this action: ${dimensionChangeText(bot, c)}`).join('');
+}
+
 export function summary(bot) {
     noteDamage(bot);
     const list = entries(bot);
     const changes = changesText(bot) + inventoryText(bot) + creatures.actionText(bot);
-    if (list.length === 0) return changes;
+    if (list.length === 0) return changes + dimensionLines(bot);
     const c = counts(bot);
     const actions = c.ok + c.already + c.failed;
     let out = '\nRESULT CHECK (read from the world, not from the messages above):';
@@ -404,6 +479,7 @@ export function summary(bot) {
         }
     }
     out += changes;
+    out += dimensionLines(bot);
     if (actions > 0 && typeof bot.inventory?.emptySlotCount === 'function' && bot.inventory.emptySlotCount() === 0)
         out += '\nYour inventory is full (0 free slots): new items cannot be picked up.';
     const checks = list.filter(e => e.check);

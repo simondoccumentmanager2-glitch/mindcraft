@@ -798,6 +798,11 @@ export class Agent {
             this.actions.cancelResume();
             this.actions.stop();
         });
+        // A trip through a portal between actions is told to him (one during an action is in its result).
+        ledger.watchDimension(this.bot, (change) => {
+            if (change.died || this.actions.executing) return;
+            this.history.add('system', ledger.dimensionChangeText(this.bot, change));
+        });
         this.bot.on('kicked', (reason) => {
             if (!this._disconnectHandled) {
                 const { msg } = handleDisconnection(this.name, reason);

@@ -379,7 +379,7 @@ export const actionsList = [
             const start_loc = bot.entity.position.clone();
             // Step away first so the items aren't picked straight back up, and not onto an earlier
             // pile (walking over items picks them up); in a tight spot drop in place.
-            const piles = (bot.discard_piles || []).filter(p => p.distanceTo(start_loc) < 16);
+            const piles = (bot.discard_piles || []).filter(p => (!p.dim || p.dim === bot.game?.dimension) && p.distanceTo(start_loc) < 16);
             const awayGoal = (d) => {
                 const goals = [new pf.goals.GoalInvert(new pf.goals.GoalNear(start_loc.x, start_loc.y, start_loc.z, d))];
                 for (const p of piles) goals.push(new pf.goals.GoalInvert(new pf.goals.GoalNear(p.x, p.y, p.z, 2)));
@@ -431,13 +431,19 @@ export const actionsList = [
                 skills.log(bot, `The dropped ${item_name} lie at ${fmt(pile)}.`);
                 const mark = pile.clone();
                 mark.t = Date.now(); // paths avoid it for 5 minutes
+                mark.dim = bot.game?.dimension; // and only in this dimension
                 bot.discard_piles = [...(bot.discard_piles || []), mark].slice(-20);
             }
             let back = count() - (had - tossed);
             if (moved && back <= 0) {
                 const flat = (p, q) => Math.hypot(p.x - q.x, p.z - q.z);
+                const portal = [0, 1].map(dy => bot.blockAt(start_loc.floored().offset(0, dy, 0))?.name).find(n => /^(nether_portal|end_portal|end_gateway)$/.test(n || ''));
                 if (pile && flat(pile, start_loc) < 2.5)
                     skills.log(bot, `Not walking back to ${fmt(start_loc)}: the dropped items lie there, and walking onto them picks them up.`);
+                else if (portal)
+                    // Live on 1 Dec at 15:14:11 this walked him back into the portal he had come through,
+                    // and he was in the overworld 6 s later without knowing it.
+                    skills.log(bot, `Not walking back to ${fmt(start_loc)}: it is inside a ${portal}, and standing in one for 4 seconds takes you through it.`);
                 else {
                     try { await skills.goToPosition(bot, start_loc.x, start_loc.y, start_loc.z, 0); } catch (err) { /* stay here */ }
                     back = count() - (had - tossed);
