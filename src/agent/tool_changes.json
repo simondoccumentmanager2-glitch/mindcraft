@@ -70,5 +70,12 @@
       "!discard throws the items onto dry ground at his level, away from where he stood working and from earlier piles, never down a hole or pit or into water, where they slid back into his work.",
       "When he picks items back up from a pile he dropped, the INVENTORY CHANGES line says so and where the pile lay: walking within a block of dropped items picks them up."
     ]
+  },
+  {
+    "id": "3f474d1",
+    "at": "2026-12-01T14:50:43Z",
+    "changes": [
+      "!inventory (and the inventory he sees each turn) ends its item list with FREE INVENTORY SLOTS: N of 36, and says when it is full that anything picked up now is lost or left on the ground."
+    ]
   }
 ]
