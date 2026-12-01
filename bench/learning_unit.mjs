@@ -520,6 +520,42 @@ try {
         const cutMsg = save.perform(agent, "To lead an animal into a pen, walk in through the gate first, then deep into the pen, past the entrance, and check with !entities that the animal is inside before closing the gate. Don't close it just because it followed you.");
         check(cutMsg.startsWith('Lesson saved, cut to whole sentences') && cutMsg.includes('before closing the gate."'), `a cut lesson is shown as saved (${cutMsg})`);
     }
+    // A walk the result check confirmed is not a failure because a follower lagged, and an auto lesson
+    // is an instruction, not the comparison of the tries (live 1 Dec 13:03:57 and 13:04:02).
+    {
+        const { autoLessonText } = await import(path.join(repo, 'src/agent/learning.js'));
+        const walk = 'Found a way on foot (no digging or building).\nStopped 1.2 blocks from -640, 64, -515 (closeness asked: 1); you are at (-639.6, 63.0, -514.5), not on that spot.\n\n'
+            + 'RESULT CHECK (read from the world, not from the messages above): 1 action: 1 confirmed.\n'
+            + 'CREATURES you are working with (you moved 10 blocks): cow: 90 blocks from you at the start, 96 at the end: it did not keep up; cow: 2 blocks from you at the start, 8 at the end: it did not keep up.\n'
+            + 'No goal check ran, so only these actions are confirmed, not the whole job.';
+        check(!looksFailed(walk), 'the walk of 13:03:57 worked: its CREATURES line is about the cow, not the walk');
+        check(!looksFailed('Placed oak_fence_gate.\nWORLD CHANGES within 6 blocks of you during this action (from the server): gone 1 oak_fence_gate at (-631,64,-733).\n1 of the blocks that are gone or changed had appeared during your own earlier actions: 1 oak_fence_gate at (-631,64,-733).\nINVENTORY CHANGES during this action: +1 oak_fence_gate.'),
+            'the lines about what changed around him are facts, not failures');
+        check(looksFailed('Could not find any oak_log within 32 blocks.\nCREATURES you are working with (you moved 0 blocks): cow: 3 blocks from you at the start, 3 at the end.')
+            && looksFailed('RESULT CHECK (read from the world, not from the messages above): 3 actions: 2 confirmed, 1 FAILED.\n- place dirt: nothing to place on at (1,2,3)')
+            && looksFailed('RESULT CHECK (read from the world, not from the messages above): 1 action: 1 confirmed.\nGOAL CHECK FAIL: gate faces north/south and closed'),
+            'the command\'s own failure words, a FAILED action and a failed goal check still count');
+        const live = 'The commands differ in the target position: the failed one asked for y=64 and ended up at y=63.0, 1.2 blocks away, while the successful one asked for y=63, the standing level, and arrived. The lesson is about choosing the y value.';
+        check(notALesson(live) && notALesson('The try that worked waited for the cow first.') && !notALesson('Give the y of the farmland block, not the air above it.')
+            && !notALesson('If the first try of a path times out, pick a nearer waypoint at a reachable height.'), 'a comparison of the tries is no lesson; an instruction is');
+        check(autoLessonText('The two commands differ only in y.\n\nLESSON: Give goToCoordinates the y you stand at, not the block below it.') === 'Give goToCoordinates the y you stand at, not the block below it.'
+            && autoLessonText('Compared.\n**LESSON:** NONE') === 'NONE' && autoLessonText('Give the y of the farmland block, not the air above it.') === 'Give the y of the farmland block, not the air above it.',
+            'the lesson is read from its LESSON: line, or from the first line of an answer in the old form');
+        const asked = [];
+        const answers = ['The commands differ in the target position: the failed one asked for y=64.\nThe successful one asked for y=63.\nLESSON: Give goToCoordinates the y you stand at, not the block below it.', live];
+        ({ agent } = makeAgent());
+        agent.prompter.code_model = { sendRequest: async (turns, system) => { asked.push(system); return answers.shift(); } };
+        const AL = new Learning(agent);
+        AL.autoLesson('goToCoordinates', 'Command: !goToCoordinates(-640, 64, -515, 1)\nCould not reach it', 'Command: !goToCoordinates(-633, 63, -515, 1)\nYou have reached -633, 63, -515.');
+        await sleep(30);
+        check(asked[0]?.includes('end with one line: LESSON: the lesson') && asked[0].includes('It is not a\ndescription of the two tries') && AL.lessons.at(-1)?.text === 'Give goToCoordinates the y you stand at, not the block below it.',
+            `the auto lesson is the instruction on its LESSON: line (${AL.lessons.at(-1)?.text})`);
+        const n = AL.lessons.length;
+        AL.lesson_times = [];
+        AL.autoLesson('goToCoordinates', 'Command: !goToCoordinates(-640, 64, -515, 1)\nCould not reach it', 'Command: !goToCoordinates(-633, 63, -515, 1)\nYou have reached it.');
+        await sleep(30);
+        check(AL.lessons.length === n, 'an answer that only compares the tries is not kept');
+    }
     // An answer that isn't one short lesson with a cause is not kept (live 1 Dec 11:50:05).
     check(notALesson('The cause isn\'t shown in the output, but the second try used a different block.') && notALesson('It is unclear why the first try failed.')
         && notALesson('x'.repeat(250)) && !notALesson('Wheat must be ripe (age 7) before breaking it, or it drops only seeds.') && !notALesson(''),

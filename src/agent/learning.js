@@ -34,9 +34,21 @@ export function lessonWorth(l) {
 // An answer that isn't one short lesson with a cause: the writer was told to keep it under 180
 // characters and to name only a cause the two tries show, else say NONE. Live on 1 Dec at 11:50:05
 // a 400-character answer that said "The cause isn't shown" was kept as a lesson.
+// It also isn't one when it describes the tries instead of saying what to do (live 1 Dec 13:04:02:
+// "The commands differ in the target position: the failed one asked for y=64 ...").
 export function notALesson(text) {
     const t = String(text || '');
-    return t.length > 240 || /\b(?:cause|reason)\b[^.]{0,20}\b(?:isn'?t|is not|wasn'?t|was not|not)\s+(?:shown|known|clear|visible)\b|\b(?:unclear|not clear|unknown) why\b/i.test(t);
+    return t.length > 240 || /\b(?:cause|reason)\b[^.]{0,20}\b(?:isn'?t|is not|wasn'?t|was not|not)\s+(?:shown|known|clear|visible)\b|\b(?:unclear|not clear|unknown) why\b/i.test(t)
+        || /\b(?:the (?:failed|successful|working) (?:one|try|attempt|command|run)|the try that (?:worked|failed)|the (?:two )?(?:commands|tries|attempts|runs) differ|the lesson is|the difference (?:is|was|lies))\b/i.test(t);
+}
+
+// The lesson in an auto lesson answer: its last "LESSON:" line, else (an answer in the old form) its
+// first line. '' when there is none.
+export function autoLessonText(answer) {
+    const raw = String(answer || '').replace(/<\/?think>[\s\S]*?(<\/think>)?/g, '').trim();
+    const tagged = [...raw.matchAll(/^[ \t*_#>-]*LESSON[ \t*_]*:[ \t*_]*(.*)$/gim)].pop();
+    const line = tagged ? tagged[1] : raw.split('\n')[0];
+    return String(line || '').trim().replace(/^["'“]+|["'”*_]+$/g, '').trim();
 }
 const MAX_LESSON_CHARS = 200;
 export const PRAISE_PROOF_MS = 15 * 60 * 1000; // !saveLesson takes a friend's praise from this long ago as proof
@@ -80,7 +92,14 @@ const PARAM_RE = /^[a-zA-Z][a-zA-Z0-9_]{0,29}$/;
 // 18:56-18:57 five crafts that worked ("1 action: 1 confirmed") read as failed because the check
 // ended with "Your inventory is full (0 free slots): new items cannot be picked up.": he was told
 // "REPEATED FAILURE ... It will keep failing" three times, and his look-back saw them as FAILED.
-const STATE_LINES = [/^Your inventory is full \(0 free slots\): new items cannot be picked up\.[ \t]*$/gim];
+// The report lines about what changed around him are facts too, not how the command went: live on
+// 1 Dec at 13:03:57 a walk the check confirmed ("1 action: 1 confirmed") read as failed because its
+// CREATURES line said a cow "did not keep up", and the next walk made an auto lesson out of the pair.
+const STATE_LINES = [
+    /^Your inventory is full \(0 free slots\): new items cannot be picked up\.[ \t]*$/gim,
+    /^(?:WORLD CHANGES|INVENTORY CHANGES|CREATURES you are working with)\b.*$/gm,
+    /^\d+ of the blocks that are gone or changed had appeared during your own earlier actions\b.*$/gm,
+];
 
 export function looksFailed(output) {
     let t = String(output || '');
@@ -813,18 +832,24 @@ Param types are number, string or boolean. Use at most 10 params.`;
         if (this.lesson_times.length >= LESSONS_PER_DAY) return;
         if (this.lesson_times.length && now - this.lesson_times[this.lesson_times.length - 1] < LESSON_MIN_GAP_MS) return;
         this.lesson_times.push(now);
+        // The lesson is asked for on a line of its own: live on 1 Dec at 13:04:02 the answer's first
+        // line, which was kept, was the comparison ("The commands differ in the target position: the
+        // failed one asked for y=64 ... The lesson is about choosing the y value.").
         const system = `You help a Minecraft bot learn from its own mistakes. It tried something, it failed, then a later try worked.
-Write ONE general lesson (under 180 characters) about what made the difference, useful next time in a different place.
 Compare the two commands first: if only their settings differ (a height, a position, a count, a block), the lesson is
-about how to choose that setting, said generally (for example: give the y of the ground block, not the air above it).
+about how to choose that setting, said generally.
+The lesson is ONE instruction the bot can follow next time in a different place, under 180 characters: when or if
+something is so, what to do or not do (for example: Give the y of the ground block, not the air above it). It is not a
+description of the two tries.
 Only name a cause the two tries show. No coordinates, no names of players, no story.
 Describe a message by what it means, not word for word: messages are reworded when the bot is updated.
-If the difference was just luck or nothing general can be learned, reply exactly NONE.`;
+Write your comparison first if it helps, then end with one line: LESSON: the lesson. If the difference was just luck
+or nothing general can be learned, end with LESSON: NONE.`;
         const clip = (t) => String(t || '').slice(0, 1500);
         const user = `Kind of action: ${kind}\n\nFAILED TRY:\n${clip(failed)}\n\nTRY THAT WORKED:\n${clip(worked)}`;
         // The code model: lessons are rare and a wrong one misleads him for days, so this is worth the stronger model.
         this.agent.prompter.code_model.sendRequest([{ role: 'user', content: user }], system).then(res => {
-            const text = String(res || '').replace(/<\/?think>[\s\S]*?(<\/think>)?/g, '').trim().split('\n')[0].trim();
+            const text = autoLessonText(res);
             if (!text || /^none\b/i.test(text) || text.length < 12) { console.log('[learning] no lesson from', kind); return; }
             if (notALesson(text)) { console.log(`[learning] no lesson from ${kind}: the answer was not one short lesson with a cause: ${text.slice(0, 160)}`); return; }
             // Its moment: the command or saved skill that failed and then worked, or writing code.
