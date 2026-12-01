@@ -15,6 +15,7 @@ import * as sightings from './library/sightings.js';
 import * as creatures from './library/creatures.js';
 import { NPCContoller } from './npc/controller.js';
 import { MemoryBank } from './memory_bank.js';
+import { WayBack } from './way_back.js';
 import { SelfPrompter } from './self_prompter.js';
 import convoManager from './conversation.js';
 import { handleTranslation, handleEnglishTranslation } from '../utils/translator.js';
@@ -86,6 +87,7 @@ export class Agent {
         this.coder = new Coder(this);
         this.npc = new NPCContoller(this);
         this.memory_bank = new MemoryBank();
+        this.way_back = new WayBack(this); // the portals he goes through, saved as places
         this.self_prompter = new SelfPrompter(this);
         convoManager.initAgent(this);
         await this.prompter.initExamples();
@@ -771,6 +773,7 @@ export class Agent {
             }
         });
         this.bot.on('death', () => {
+            this.way_back?.noteDeath(); // his respawn is no portal trip
             this.actions.cancelResume();
             this.actions.stop();
         });
@@ -784,7 +787,7 @@ export class Agent {
             if (jsonMsg.translate && jsonMsg.translate.startsWith('death') && message.startsWith(this.name)) {
                 console.log('Agent died: ', message);
                 let death_pos = this.bot.entity.position;
-                this.memory_bank.rememberPlace('last_death_position', death_pos.x, death_pos.y, death_pos.z);
+                this.memory_bank.rememberPlace('last_death_position', death_pos.x, death_pos.y, death_pos.z, this.bot.game?.dimension);
                 let death_pos_text = null;
                 if (death_pos) {
                     death_pos_text = `x: ${death_pos.x.toFixed(2)}, y: ${death_pos.y.toFixed(2)}, z: ${death_pos.z.toFixed(2)}`;
@@ -826,6 +829,7 @@ export class Agent {
     }
 
     async update(delta) {
+        try { this.way_back?.tick(); } catch (err) { console.log('[places] way back failed:', err?.message || err); }
         await this.bot.modes.update();
         this.self_prompter.update(delta);
         this.updates?.tick(delta); // play time on this code (code_updates.js)

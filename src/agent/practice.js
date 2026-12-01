@@ -142,7 +142,8 @@ export class Practice {
     // A spot on dry ground at least min_distance from every remembered place and protected area,
     // found by walking out from the middle of them. Null if there's none in the loaded world.
     findSpot() {
-        const places = Object.values(this.agent.memory_bank?.memory || {}).filter(p => Array.isArray(p) && p.length >= 3);
+        const here = this.agent.bot?.game?.dimension;
+        const places = Object.values(this.agent.memory_bank?.memory || {}).filter(p => Array.isArray(p) && p.length >= 3 && (!p[3] || !here || p[3] === here));
         const areas = this.agent.learning?.protected || [];
         const pos = this.agent.bot?.entity?.position;
         const points = [...places.map(p => [p[0], p[2]]), ...areas.map(a => [(a.x1 + a.x2) / 2, (a.z1 + a.z2) / 2])];

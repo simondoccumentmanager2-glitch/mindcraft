@@ -6,7 +6,7 @@ import path from 'path';
 
 const repo = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 process.chdir(repo);
-const { History, memoryFacts, keptByOrders, newerLinesText, NEWER_CHARS, FRIEND_WORDS_KEEP_MS, isDangerFact } = await import(path.join(repo, 'src/agent/history.js'));
+const { History, memoryFacts, keptByOrders, newerLinesText, NEWER_CHARS, FRIEND_WORDS_KEEP_MS, isDangerFact, isWayBackFact } = await import(path.join(repo, 'src/agent/history.js'));
 const { searchLog, recallText, quotesIn, whoSaid, chatEntries, logFiles, readTail } = await import(path.join(repo, 'src/agent/saved_log.js'));
 const { recallList } = await import(path.join(repo, 'src/agent/commands/recall.js'));
 const { Prompter } = await import(path.join(repo, 'src/models/prompter.js'));
@@ -274,6 +274,107 @@ writeFileSync(path.join(logDir, 'experience.jsonl'), [
     await pp.promptMemFactsToDrop(['a.', 'b.'], 1200, 300, 1500, ['', '']);
     ok(question.includes('history that is over and changes nothing now (an order that was cancelled or carried out, a complaint or question you already answered, a one-off event)')
         && question.includes('dangers to stay away from (lava, water pockets, flooded pits, drops)'), 'the trim is told to drop closed history first and keep dangers');
+}
+
+// ---------- his way back to where he lives stays when the memory is trimmed ----------
+// Live on 1 Dec at 15:15:31, in the nether at the start of a long goal, the trim dropped the overworld
+// portal and kept the long quote on building; by 15:19:16 his memory had no portal on either side.
+{
+    const live = 'Base: wheat x-646..-638,z-781..-773 (don\'t trample crops; water(-642,63,-777) stays); furnace(-577,64,-747); cottage x-578..-570,z-748..-742, bed(-575,64,-746); chests(-571,64,-747); dock: cobble pier x-574,z-739..-737 y63. Never kill cows. '
+        + 'Backcraft_ on building: "i want you to build in the area of the cottage. whatever you want." Tour cancelled ("just cancel the tour. pause"). '
+        + 'Overworld portal frame x-509,y64..68,z-802..-799 (skill buildNetherPortal); I\'m in the nether. Have flint&steel, bucket. '
+        + 'Nether side: portal on small obsidian platform y86 with big drops; netherrack roof at y89.';
+    const facts = memoryFacts(live);
+    const at = (x) => facts.findIndex(f => f.includes(x));
+    ok(isWayBackFact(facts[at('Overworld portal')]) && isWayBackFact(facts[at('Base: wheat')]) && isWayBackFact(facts[at('Nether side')]),
+        'the portal on both sides, and his base with his bed, are his way back');
+    ok(!isWayBackFact(facts[at('Have flint')]) && !isWayBackFact(facts[at('Tour cancelled')]) && !isWayBackFact(facts[at('Never kill cows')])
+        && !isWayBackFact('Old portal at (1,64,2) is broken.') && !isWayBackFact('Need to build a portal.') && !isWayBackFact('Backcraft_ said "go home to (1,2,3)".'),
+        'what he has, closed history, a portal that is gone or not built yet, and a friend\'s quoted words are not');
+    const h = new History({ name: '_unit_wayback', experience: { dir: dir() }, orders: { orders: [] }, prompter: {} });
+    h.memory = live;
+    const notes = h.factNotes(facts, Date.parse('2026-12-01T15:15:31Z'));
+    ok(notes[at('Overworld portal')].keep && notes[at('Overworld portal')].text === 'your way back to where you live, so it stays' && notes[at('Nether side')].keep && notes[at('Base: wheat')].keep,
+        'the trim keeps the way back and says why: ' + notes[at('Overworld portal')].text);
+    ok(!notes[at('Have flint')].keep && !notes[at('Tour cancelled')].keep, 'what he has and closed history can go');
+    const { readFileSync } = await import('fs');
+    const profile = JSON.parse(readFileSync(path.join(repo, 'profiles/companion.json'), 'utf8'));
+    ok(profile.saving_memory.includes('Keep your way back home with its coordinates: your base and bed, and while you are away, the portal you came through on each side.'),
+        'a memory save keeps the way back home with its coordinates');
+}
+
+// ---------- the portals he goes through are saved as places on both sides ----------
+// Live on 1 Dec he went through his portal at 15:08, and by 15:19 neither his memory nor his places
+// said where it was on either side.
+{
+    const { WayBack, wayBackLine, otherDimensionText, PORTAL_PLACES, SETTLE_MS, DEATH_MS } = await import(path.join(repo, 'src/agent/way_back.js'));
+    const { MemoryBank } = await import(path.join(repo, 'src/agent/memory_bank.js'));
+    const bot = { game: { dimension: 'overworld' }, entity: { position: { x: -509.5, y: 64, z: -800.5 } } };
+    const bank = new MemoryBank();
+    let saves = 0;
+    const agent = { bot, memory_bank: bank, history: { save: () => { saves++; } } };
+    const wb = new WayBack(agent);
+    const log0 = console.log; console.log = () => {};
+    let t = Date.parse('2026-12-01T15:08:00Z');
+    let out = [];
+    try {
+        out.push(wb.tick(t));
+        out.push(wb.tick(t += 300));
+        bot.game.dimension = 'the_nether'; // the dimension comes first, his position a moment later
+        out.push(wb.tick(t += 300));
+        bot.entity.position = { x: -63.5, y: 86, z: -100.5 };
+        out.push(wb.tick(t += 300));
+    } finally { console.log = log0; }
+    ok(out.slice(0, 3).every(x => x === null) && out[3] && bank.recallPlace('overworld_portal')?.join() === '-509.5,64,-800.5,overworld'
+        && bank.recallPlace('nether_portal')?.join() === '-63.5,86,-100.5,the_nether' && saves === 1,
+        'through a portal, where he stood last in the overworld and where he came out in the nether are saved, each with its dimension');
+    // Far from the portal in the nether, his stats say the way back.
+    bot.entity.position = { x: -60, y: 40, z: -300 };
+    const line = wayBackLine(bot, bank, (dx, dz) => (dz < 0 ? 'north' : 'south'));
+    ok(line === '- Way back: nether_portal, the portal you came out of, 200 blocks south (-64,86,-101); it leads to overworld_portal (-510,64,-801) in the overworld.',
+        'in the nether his stats show the portal back, how far and which way, and where it leads: ' + line);
+    ok(wayBackLine(bot, new MemoryBank(), () => 'north').includes('no portal back to the overworld is saved in the nether') && wayBackLine({ ...bot, game: { dimension: 'overworld' } }, bank, () => '') === '',
+        'with no portal saved it says so and where to look; in the overworld there is no line');
+    // A place in the other dimension is not walked to: its numbers are another spot here.
+    bank.rememberPlace('debris', -54, 22, -96, 'the_nether');
+    bank.rememberPlace('old_spot', 1, 2, 3);
+    ok(bank.recallPlace('old_spot').length === 3 && otherDimensionText('old_spot', bank.recallPlace('old_spot'), bank, 'overworld') === ''
+        && otherDimensionText('debris', bank.recallPlace('debris'), bank, 'the_nether') === '',
+        'a place with no dimension saved, or one in this dimension, is gone to as before');
+    const far = otherDimensionText('debris', bank.recallPlace('debris'), bank, 'overworld');
+    ok(far.startsWith('"debris" is in the nether and you are in the overworld') && far.includes('!goToRememberedPlace("overworld_portal") (-510,64,-801), then step into it'),
+        'a nether place from the overworld says to go through the portal first: ' + far);
+    // His respawn after dying in the nether is no portal trip.
+    const bank2 = new MemoryBank();
+    const bot2 = { game: { dimension: 'the_nether' }, entity: { position: { x: -40, y: 15, z: -81 } } };
+    const wb2 = new WayBack({ bot: bot2, memory_bank: bank2 });
+    let t2 = Date.parse('2026-12-01T15:30:00Z');
+    console.log = () => {};
+    try {
+        wb2.tick(t2);
+        wb2.noteDeath(t2 += 100);
+        bot2.game.dimension = 'overworld';
+        bot2.entity.position = { x: -575, y: 64, z: -746 };
+        wb2.tick(t2 += 300); wb2.tick(t2 += 300); wb2.tick(t2 += SETTLE_MS);
+        ok(!bank2.recallPlace('overworld_portal') && !bank2.recallPlace('nether_portal'), 'a respawn after dying saves no portal');
+        // A trip whose new position never seems to come is saved after a few seconds anyway.
+        wb2.tick(t2 += DEATH_MS);
+        bot2.game.dimension = 'the_nether';
+        wb2.tick(t2 += 300);
+        const early = bank2.recallPlace('nether_portal');
+        wb2.tick(t2 += SETTLE_MS);
+        ok(!early && bank2.recallPlace('nether_portal')?.join() === '-575,64,-746,the_nether' && bank2.recallPlace('overworld_portal')?.[3] === 'overworld',
+            'a trip whose new position comes late is saved once it has had time to come');
+    } finally { console.log = log0; }
+    ok(PORTAL_PLACES.overworld === 'overworld_portal' && PORTAL_PLACES.the_nether === 'nether_portal', 'the portal places have names he can go to');
+    const { readFileSync } = await import('fs');
+    const q = readFileSync(path.join(repo, 'src/agent/commands/queries.js'), 'utf8');
+    const a = readFileSync(path.join(repo, 'src/agent/commands/actions.js'), 'utf8');
+    const ag = readFileSync(path.join(repo, 'src/agent/agent.js'), 'utf8');
+    ok(q.includes("wayBackLine(bot, agent.memory_bank, world.directionName16)") && q.includes(".filter(([, p]) => !p?.[3] || !here || p[3] === here)")
+        && a.includes('agent.memory_bank.rememberPlace(name, pos.x, pos.y, pos.z, agent.bot.game?.dimension)') && a.includes('otherDimensionText(name, pos, agent.memory_bank, agent.bot.game?.dimension)')
+        && ag.includes('this.way_back?.tick()') && ag.includes('this.way_back?.noteDeath()'),
+        'his stats show the way back and only this dimension\'s places, !rememberHere saves the dimension, and the agent ticks the way back and notes deaths');
 }
 
 console.log(bad ? `\n${bad} problem(s)` : '\nAll memory and recall checks passed');
