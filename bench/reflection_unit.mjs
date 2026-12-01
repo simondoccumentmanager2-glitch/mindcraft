@@ -242,5 +242,94 @@ ok(await r4.maybeReflect() === null, 'the 17th does not');
     ok(R6.state.runs[0].checked?.turned?.length === 1, 'the run record keeps what the check did');
 }
 
+// What his reflexes did is in his log, and the look-back and the replay see it: live on 1 Dec the
+// self_preservation mode pulled him up for air at 14:33:03 (5 of 20) out of the shaft he had dug
+// beside water, the replay of "don't open a shaft next to a water pocket" found "no shaft being dug
+// and no flood" and left it out, and "Have diamond pickaxe." went for evidence that he crafted one.
+{
+    const { describe, sourceLines, showsComingTrue } = await import('../src/agent/reflection.js');
+    const { modeRecord } = await import('../src/agent/modes.js');
+    const air = 'Action output:\nCame up for air (air was 5 of 20).\nGot out of the water onto dry ground at (-546, 63, -778), 3 blocks from (-548, 61, -778).\n\n'
+        + 'RESULT CHECK (read from the world, not from the messages above): 1 action: 1 confirmed.\nYour inventory is full (0 free slots): new items cannot be picked up.\n'
+        + 'No goal check ran, so only these actions are confirmed, not the whole job.';
+    const rec = modeRecord('self_preservation', 'action:newAction', { message: air, interrupted: false }, 3200);
+    ok(rec && rec.mode === 'self_preservation' && rec.stopped === 'action:newAction' && rec.ok === true && rec.output.startsWith('Came up for air (air was 5 of 20).'),
+        'a mode that did something is recorded, with what it stopped and what it did: ' + JSON.stringify(rec).slice(0, 120));
+    ok(modeRecord('item_collecting', '', { message: '', interrupted: false }, 10) === null, 'a mode that did nothing and stopped nothing leaves no line');
+    const stuck = modeRecord('unstuck', 'action:getOut', { message: 'Could not get out of the water (took too long). You are at (-550, 61, -776), head above the water.\nRESULT CHECK (read from the world, not from the messages above): 1 action: 0 confirmed, 1 FAILED.', interrupted: false }, 30000);
+    ok(stuck.ok === false, 'a mode that failed reads as failed');
+    const cut = modeRecord('unstuck', '', { message: 'Progress before the stop:\nRESULT CHECK ...', interrupted: true, stopped_by: 'mode:self_preservation' }, 20000);
+    ok(cut.interrupted && cut.stopped_by === 'mode:self_preservation', 'a mode stopped by another says which');
+    const t = '2026-12-01T14:33:03.000Z';
+    const modeLine = describe({ t, kind: 'mode', ...rec });
+    ok(modeLine.startsWith('14:33:03 MODE self_preservation (a reflex, not a command he chose; it stopped !newAction) -> ok (3s)') && modeLine.includes('Came up for air (air was 5 of 20).'),
+        'the look-back reads it as a reflex, with what it stopped: ' + modeLine.slice(0, 110));
+    ok(describe({ t, kind: 'mode', ...cut }).includes('-> interrupted by the self_preservation mode'), 'and which mode stopped a mode');
+    const dig = describe({ t: '2026-12-01T14:33:01.000Z', kind: 'command', label: 'newAction', command: 'Dig down to the iron at y 62 beside the water', ok: false, interrupted: true, stopped_by: 'mode:self_preservation', ms: 10000, output: '' });
+    ok(dig.startsWith('14:33:01 COMMAND Dig down to the iron at y 62 beside the water -> interrupted by the self_preservation mode (10s)'), 'a command a mode stopped names the mode: ' + dig.slice(0, 120));
+    ok(describe({ t, kind: 'command', command: '!goToCoordinates(1, 2, 3)', ok: false, interrupted: true, stopped_by: 'action:collectBlocks', ms: 1, output: '' }).includes('-> interrupted by !collectBlocks'), 'or the command that took over');
+    ok(describe({ t, kind: 'command', command: '!stop', ok: false, interrupted: true, ms: 1, output: '' }).includes('-> interrupted ('), 'and nothing when nobody is named');
+    // 14:34:39: the closing lines took the place of the WORLD CHANGES line, the shaft he dug.
+    const out = 'Gave up on the iron_ore at (-549,56,-777): getting it and its drop took over 60 s.\nCollected 0 iron_ore.\nInto your inventory: 2 dirt, 54 leaf_litter.\n\n'
+        + 'RESULT CHECK (read from the world, not from the messages above): 1 action: 0 confirmed, 1 FAILED.\n- collect 1 iron_ore: Gave up on the iron_ore: getting it and its drop took over 60 s.\n'
+        + 'WORLD CHANGES within 6 blocks of you during this action (from the server): gone 4 stone at (-551,61,-776) (-550,61,-777) (-550,61,-776) (-550,62,-776); gone 2 dirt at (-550,62,-777) (-550,63,-776).\n'
+        + 'INVENTORY CHANGES during this action: +2 dirt, +54 leaf_litter; tools worn: diamond_pickaxe used 4 times (1556 uses left). You now hold diamond_pickaxe in your hand (you held torch when this action began).\n'
+        + 'Your inventory is full (0 free slots): new items cannot be picked up.\nThe job is NOT fully done. Do not say it is; fix or report what failed.';
+    const collect = { t: '2026-12-01T14:34:39.000Z', kind: 'command', command: '!collectBlocks("iron_ore", 1)', ok: false, ms: 70000, output: out };
+    const line = describe(collect);
+    ok(line.includes('WORLD CHANGES within 6 blocks of you during this action (from the server): gone 4 stone') && line.includes('(HIS INVENTORY WAS FULL') && line.includes('1 action: 0 confirmed, 1 FAILED'),
+        'a long result shows what changed in the world, since its line already says FAILED and the full inventory');
+    const said = { t: '2026-12-01T14:32:50.000Z', kind: 'said', text: 'The iron is at y 62 right beside the water, so I will dig straight down to it.' };
+    const air2 = { t: '2026-12-01T14:36:45.000Z', kind: 'mode', ...modeRecord('self_preservation', 'action:goToCoordinates', { message: 'Came up for air (air was 0 of 20).\nCould not get out of the water (took too long). You are at (-550, 61, -777), head under water, air 20 of 20.' }, 20000) };
+    const src = sourceLines([said, { t, kind: 'mode', ...rec }, collect, air2], ['14:32:50', '14:33:03', '14:36:45']);
+    ok(src.includes('Came up for air (air was 5 of 20)') && src.includes('Came up for air (air was 0 of 20)') && src.includes('gone 4 stone'),
+        'the replay of a lesson sees the reflexes and the world lines of its moments');
+    const long = { t: '2026-12-01T14:40:00.000Z', kind: 'command', command: '!newAction("' + 'build the wall '.repeat(13) + '")', ok: false, ms: 1000,
+        output: 'y'.repeat(380) + '\nRESULT CHECK (read from the world, not from the messages above): 3 actions: 1 confirmed, 2 FAILED.\nWORLD CHANGES within 6 blocks of you during this action (from the server): new 1 cobblestone at (1,2,3).' };
+    ok(sourceLines([long], ['14:40:00']).includes('WORLD CHANGES within 6 blocks'), 'a long line keeps its world lines in the replay');
+    // The pickaxe: crafted at 14:31:30, and the notes written after.
+    ok(showsComingTrue('Have diamond pickaxe.', 'At 14:31:06 the bot said it had no pickaxe, held a diamond_axe, and crafted a new diamond_pickaxe at 14:31:30.'),
+        'evidence that shows a note coming true backs it up');
+    ok(showsComingTrue('Barn built (door placed)', 'built the barn and placed the door at 14:02'), 'a build too');
+    ok(!showsComingTrue('Have diamond pickaxe.', 'crafted a diamond_pickaxe at 13:00 but it broke at 14:00') && !showsComingTrue('Have diamond pickaxe.', 'At 14:31 the inventory shows no diamond_pickaxe.')
+        && !showsComingTrue('Have diamond pickaxe.', 'crafted a diamond_pickaxe at 13:00, then gave it to Backcraft_ at 13:05') && !showsComingTrue('Have diamond pickaxe.', ''),
+        'not when it was undone after, or never came true');
+    ok(!showsComingTrue('Iron ore seen at (-549,62,-777) (dirt pit beside water, grass above)', 'At 14:33:29 collectBlocks located the iron_ore at (-549,56,-777), not y=62.'),
+        'a long note about a place is judged as before');
+    let saves3 = 0;
+    const r7 = Object.create(Reflection.prototype);
+    r7.agent = { learning: { lessons: [], skills: {}, _saveSkills() {} }, history: { memory: 'Have diamond pickaxe. Iron ore seen at (-549,62,-777).', save() { saves3++; } } };
+    const logs7 = []; const log7 = console.log; console.log = (m) => logs7.push(String(m));
+    let c7;
+    try {
+        c7 = r7.apply(parseReflection(JSON.stringify({ summary: 's', wrong_memory: [
+            { text: 'Have diamond pickaxe.', evidence: 'At 14:31:06 the bot said it had no pickaxe, held a diamond_axe, and crafted a new diamond_pickaxe at 14:31:30.' },
+            { text: 'Iron ore seen at (-549,62,-777).', evidence: 'At 14:33:29 collectBlocks located the iron_ore at (-549,56,-777), not y=62.' }] })));
+    } finally { console.log = log7; }
+    ok(r7.agent.history.memory === 'Have diamond pickaxe.' && c7.unremembered.length === 1 && saves3 === 1, 'the pickaxe stays in his memory, the wrong ore spot goes: ' + r7.agent.history.memory);
+    ok(logs7.some(m => m.includes('kept in his memory, since the evidence shows it coming true: "Have diamond pickaxe."')), 'the log says why it stayed');
+    const { readFileSync } = await import('fs');
+    const text = readFileSync(new URL('../src/agent/reflection.js', import.meta.url), 'utf8');
+    ok(text.includes('A MODE line is a reflex that ran on its own, not a command the bot chose') && text.includes('so learn from what the bot was doing that led to it'),
+        'the look-back is told what a MODE line is');
+    ok(text.includes('A note says how things are now, so judge it by the newest lines about it'), 'and to judge a note by the newest lines about it');
+    // Reflex lines alone don't call a look-back.
+    const r8 = Object.create(Reflection.prototype);
+    Object.assign(r8, { running: false, last_activity: Date.now(), agent: { actions: {} }, state: { runs: [] }, reflect: async () => 'ran' });
+    r8.runsToday = () => 0;
+    r8.newLines = () => [...new Array(20).fill({ kind: 'mode' }), ...new Array(24).fill({ kind: 'said' })];
+    ok(await r8.maybeReflect() === null, 'reflex lines do not count toward a look-back');
+    r8.newLines = () => [...new Array(20).fill({ kind: 'mode' }), ...new Array(25).fill({ kind: 'said' })];
+    ok(await r8.maybeReflect() === 'ran', 'the other lines do, as before');
+    const modes = readFileSync(new URL('../src/agent/modes.js', import.meta.url), 'utf8');
+    ok(modes.includes("if (line) agent.experience?.record?.('mode', line);"), 'each mode action goes in his log');
+    const acts = readFileSync(new URL('../src/agent/commands/actions.js', import.meta.url), 'utf8');
+    ok((acts.match(/stopped_by: (?:code_return|ret)\.interrupted \? (?:code_return|ret)\.stopped_by \|\| null : null,/g) || []).length === 2
+        && acts.includes('output: clipKeepingChecks((ret.interrupted && !result ? ret.message : result) || \'\', 1500),'),
+        'commands record who stopped them, and a stopped !newAction what it got done');
+    const coder = readFileSync(new URL('../src/agent/coder.js', import.meta.url), 'utf8');
+    ok((coder.match(/output: clipKeepingChecks\(code_output, 1500\) \}\);/g) || []).length === 2, "a code attempt's record keeps its check lines");
+}
+
 console.log(bad ? `\n${bad} problem(s)` : '\nAll reflection checks passed');
 process.exit(bad ? 1 : 0);

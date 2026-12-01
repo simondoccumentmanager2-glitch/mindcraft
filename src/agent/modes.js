@@ -4,6 +4,8 @@ import * as ledger from './library/ledger.js';
 import * as mc from '../utils/mcdata.js';
 import settings from './settings.js'
 import convoManager from './conversation.js';
+import { clipKeepingChecks } from './experience.js';
+import { looksFailed } from './learning.js';
 import { readFileSync, writeFileSync } from 'fs';
 
 function inWater(bot) {
@@ -373,12 +375,31 @@ export function modeReport(bot, start) {
     return text;
 }
 
+// What a mode did goes in his experience log, like a command he ran: live on 1 Dec at 14:33:03 the
+// self_preservation mode pulled him up for air (5 of 20) out of the shaft he had dug beside water,
+// and again at 14:36:45 (air 0), but neither was in his log, so the replay of the lesson "don't open
+// a shaft next to a water pocket" found "no shaft being dug and no flood" and left it out.
+export function modeRecord(mode, stopped, code_return, ms) {
+    const output = String(code_return?.message || '').replace(/^Action output:\s*/, '').trim();
+    if (!output && !stopped) return null; // it did nothing worth a line
+    return {
+        mode,
+        stopped: stopped || null,
+        ok: !code_return?.interrupted && !looksFailed(output),
+        interrupted: !!code_return?.interrupted,
+        stopped_by: code_return?.interrupted ? code_return.stopped_by || null : null,
+        ms,
+        output: clipKeepingChecks(output, 1500),
+    };
+}
+
 async function execute(mode, agent, func, timeout=-1) {
     if (agent.self_prompter.isActive())
         agent.self_prompter.stopLoop(`the ${mode.name} mode took over`);
     let interrupted_action = agent.actions.currentActionLabel;
     mode.active = true;
     const start = agent.bot.entity.position.clone();
+    const t0 = Date.now();
     let report = '';
     let code_return = await agent.actions.runAction(`mode:${mode.name}`, async () => {
         try {
@@ -391,6 +412,10 @@ async function execute(mode, agent, func, timeout=-1) {
     mode.active = false;
     console.log(`Mode ${mode.name} finished executing, code_return: ${code_return.message}`);
     if (report) agent.bot.modes.behavior_log += `[${mode.name} mode] ${report}\n`;
+    try {
+        const line = modeRecord(mode.name, interrupted_action, code_return, Date.now() - t0);
+        if (line) agent.experience?.record?.('mode', line);
+    } catch (err) { console.log('mode record failed:', err.message); }
 
     let should_reprompt = 
         interrupted_action && // it interrupted a previous action

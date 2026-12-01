@@ -26,6 +26,8 @@ export const DROPPED_REPLY_MS = 2 * 60 * 1000;
 export const GOAL_REPLACED_MS = 5 * 60 * 1000;
 // How long a friend's words said after his goal or plan was set are shown to him with them (see turnNotes).
 export const FRIEND_SAID_MS = 10 * 60 * 1000;
+// How long after a friend's last message, which he answered, a turn that isn't a reply says so (see turnNotes).
+export const ANSWERED_MS = 30 * 60 * 1000;
 // A player's question about what he did ("did you kill the cows?") gets his own log of this long (see turnNotes).
 export const OWN_LOG_MS = 30 * 60 * 1000;
 // The cached middle of the chat prompt (claude.js _layout: memory, standing orders, plan, saved skills
@@ -71,9 +73,11 @@ export const SHORTENING_MEMORY = "You are a minecraft bot named $NAME. Your memo
 // answer is a few tokens, and what it picks comes out exactly.
 export const DROPPING_MEMORY_FACTS = "You are a minecraft bot named $NAME. Your memory is $LENGTH characters, over its limit of $LIMIT. "
     + "Below are its facts, numbered, each with its length in characters. Choose facts to delete that add up to at least $CUT characters. "
-    + "Delete first what the memory itself shows is no longer true and what another fact already says, and facts marked \"one of your standing orders already keeps this\" "
+    + "Delete first what the memory itself shows is no longer true and what another fact already says, history that is over and changes nothing now "
+    + "(an order that was cancelled or carried out, a complaint or question you already answered, a one-off event), and facts marked \"one of your standing orders already keeps this\" "
     + "(only those: you don't see the orders, so a wish that looks like one may be kept nowhere else), then the facts that matter least. "
-    + "Keep, most important first: what your friends want from you and how they want you to act, however long ago they said it; places and what is built where; "
+    + "Keep, most important first: what your friends want from you and how they want you to act, however long ago they said it; dangers to stay away from "
+    + "(lava, water pockets, flooded pits, drops); places and what is built where; "
     + "the newest facts, which are usually the last ones. Facts marked \"so it stays\" are kept whatever you answer: choose among the others. "
     + "A deleted fact is not lost: it stays in your saved log, where !recall finds it. "
     + "Name a few more than enough: they are deleted in your order, only as many as needed. "
@@ -365,6 +369,16 @@ export class Prompter {
                 + (off ? 'the stronger one is off until a restart' : "today's share of the budget for the stronger one is used up; it is back tomorrow (UTC)")
                 + '. Check each result before your next step. If a friend asks why you seem slower or worse, tell them this.');
         }
+        // A friend's message he already answered is not answered again on a turn that isn't a reply.
+        // Live on 1 Dec Simon wrote once, at 14:45:35, "why the fuck are you jumping up and down", and
+        // Yosi said sorry then, and again at 14:49:27 and 14:52:58 ("Backcraft_ is asking about
+        // jumping, so I'll own that quickly") with nothing new from him: the memory's "Backcraft_ was
+        // annoyed by my jumping in place (stuck script); I said sorry." read as a fresh ask.
+        const lp = this.agent.last_player_message;
+        const tail = messages?.[messages.length - 1];
+        if (tail?.role === 'system' && lp?.time && now - lp.time < ANSWERED_MS && (this.agent.recent_said || []).some(x => x.time > lp.time))
+            notes.push(`No friend has written since ${lp.from} at ${clock(lp.time)} UTC ("${quote(lp.text, 80)}"), and you answered that: `
+                + "don't answer it again, or your memory's notes about past chat; say only what is new.");
         // After a command's result or a goal reminder he restated what he had just told the player:
         // at 14:45:56 he asked "What's the harder goal?" twice in a row, and at 14:43:55-14:44:05
         // four lines said he was back at the cottage with the set.

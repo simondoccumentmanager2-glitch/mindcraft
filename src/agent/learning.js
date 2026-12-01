@@ -25,11 +25,13 @@ const LESSONS_PER_DAY = 15;
 const MAX_LESSONS = 30;
 
 // What a lesson is worth keeping when the list is full: each time it was learned again counts 2, each
-// time it came up before acting counts 1. Live on 1 Dec the list was full, and in 4 minutes the
-// oldest of the once-confirmed lessons went to make room for new ones, though "need a crafting table
-// first" and "discard in open space" had come up 3 and 4 times; one that never came up stayed.
+// time it came up before acting counts 1, and so does each plan that followed it (think.js). Live on 1
+// Dec the list was full, and in 4 minutes the oldest of the once-confirmed lessons went to make room
+// for new ones, though "need a crafting table first" and "discard in open space" had come up 3 and 4
+// times; one that never came up stayed. At 14:47:04 "Discard drops items at your feet..." went as
+// "came up 0x", though his 14:39:33 plan had followed it ("discard ... here, then walk 8 blocks").
 export function lessonWorth(l) {
-    return 2 * Math.max(0, (l?.confirmed || 1) - 1) + (l?.reminded || 0);
+    return 2 * Math.max(0, (l?.confirmed || 1) - 1) + (l?.reminded || 0) + (l?.used || 0);
 }
 
 // A lesson learned in the last LESSON_GRACE_MS hasn't had its chance to come up yet, so when the
@@ -882,9 +884,17 @@ description of the two tries.
 Only name a cause the two tries show. No coordinates, no names of players, no story.
 Describe a message by what it means, not word for word: messages are reworded when the bot is updated.
 Write your comparison first if it helps, then end with one line: LESSON: the lesson. If the difference was just luck
-or nothing general can be learned, end with LESSON: NONE.`;
+or nothing general can be learned, end with LESSON: NONE.
+The bot's lessons that bear on it come last. They were learned from other times, often from what went wrong (a flood,
+a fall, a lost item): one try that worked doesn't make them wrong. If your lesson would go against one of them, end with
+LESSON: NONE, unless the two tries show plainly why that lesson is wrong here.`;
         const clip = (t) => String(t || '').slice(0, 1500);
-        const user = `Kind of action: ${kind}\n\nFAILED TRY:\n${clip(failed)}\n\nTRY THAT WORKED:\n${clip(worked)}`;
+        // Live on 1 Dec at 14:47:04 an auto lesson from code said water beside an ore is no reason to
+        // skip it, only lava is, 11 minutes after his air ran out in the shaft he dug beside water, and
+        // against his 14:39 plan's "never dig a block next to water".
+        const related = this.bearingLessons(`${kind}\n${clip(failed)}\n${clip(worked)}`, 5).map(l => `- ${l.text}`);
+        const user = `Kind of action: ${kind}\n\nFAILED TRY:\n${clip(failed)}\n\nTRY THAT WORKED:\n${clip(worked)}`
+            + `\n\nHIS LESSONS THAT BEAR ON IT:\n${related.join('\n') || '(none)'}`;
         // The code model: lessons are rare and a wrong one misleads him for days, so this is worth the stronger model.
         this.agent.prompter.code_model.sendRequest([{ role: 'user', content: user }], system).then(res => {
             const text = autoLessonText(res);
@@ -1166,6 +1176,7 @@ or nothing general can be learned, end with LESSON: NONE.`;
             const into = pair.into;
             into.confirmed = (into.confirmed || 1) + Math.max(0, (gone.confirmed || 1) - 1);
             if (gone.reminded) into.reminded = (into.reminded || 0) + gone.reminded;
+            if (gone.used) into.used = (into.used || 0) + gone.used;
             if (gone.when?.length) into.when = normalizeWhen([...(into.when || []), ...gone.when]);
             why = `a lesson much like it stays${into === lesson ? ' (the new one)' : ''}: "${into.text}"`;
         } else {
@@ -1182,8 +1193,22 @@ or nothing general can be learned, end with LESSON: NONE.`;
             why = `the oldest of the least used (one from the last ${LESSON_GRACE_MS / 3600000} hours counts as having come up once)`;
         }
         this.last_dropped = gone;
-        console.log(`[learning] the lesson list is full (${MAX_LESSONS}), so one went: "${gone.text}" (confirmed ${gone.confirmed || 1}x, came up ${gone.reminded || 0}x, learned ${String(gone.created || '').slice(0, 16)}); ${why}`
+        console.log(`[learning] the lesson list is full (${MAX_LESSONS}), so one went: "${gone.text}" (confirmed ${gone.confirmed || 1}x, came up ${gone.reminded || 0}x${gone.used ? `, followed by ${gone.used} plan${gone.used === 1 ? '' : 's'}` : ''}, learned ${String(gone.created || '').slice(0, 16)}); ${why}`
             + (keep.size ? `. ${keep.size} that bear on the goal stayed` : ''));
+    }
+
+    // Lessons a plan followed (think.js): each counts toward keeping it, like coming up before acting.
+    noteLessonsUsed(list, now = Date.now()) {
+        const at = new Date(now).toISOString();
+        let n = 0;
+        for (const l of new Set(list || [])) {
+            if (!l || !this.lessons.includes(l)) continue;
+            l.used = (l.used || 0) + 1;
+            l.used_at = at;
+            n++;
+        }
+        if (n) this._saveLessons();
+        return n;
     }
 
     // Sets the moments of lesson number num (1-based). An empty list clears them.
@@ -1202,6 +1227,19 @@ or nothing general can be learned, end with LESSON: NONE.`;
         this.lessons.splice(num - 1, 1);
         this._saveLessons();
         return true;
+    }
+
+    // The lessons most of whose words are in a long text (two tries of code, say), most first: the
+    // overlap score of relevantLessons is tiny against a long text, and how often a lesson was
+    // confirmed decides it there.
+    bearingLessons(text, n, min = 0.25) {
+        const words = keyWords(text);
+        return this.lessons
+            .map(l => { const k = [...keyWords(l.text)]; return { l, score: k.length ? k.filter(w => words.has(w)).length / k.length : 0 }; })
+            .filter(x => x.score >= min)
+            .sort((a, b) => b.score - a.score)
+            .slice(0, n)
+            .map(x => x.l);
     }
 
     relevantLessons(text, n) {

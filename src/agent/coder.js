@@ -4,6 +4,7 @@ import { fileURLToPath } from 'url';
 import { makeCompartment, lockdown, outputConsole } from './library/lockdown.js';
 import * as ledger from './library/ledger.js';
 import { looksFailed } from './learning.js';
+import { clipKeepingChecks } from './experience.js';
 import { areaCheckText } from './area_check.js';
 import { whereThrown } from './library/code_where.js';
 import * as skills from './library/skills.js';
@@ -165,7 +166,7 @@ export class Coder {
                 const code_output = this.agent.actions.getBotOutputSummary();
                 this.agent.experience?.record('code', { task: task.slice(0, 500), attempt: i + 1,
                     result: problems ? 'problems' : (goal_passed ? 'goal_passed' : 'ran'),
-                    code: this._sanitizeCode(code).slice(0, 4000), output: code_output.slice(0, 1500) });
+                    code: this._sanitizeCode(code).slice(0, 4000), output: clipKeepingChecks(code_output, 1500) });
                 if (problems && fix_attempts < MAX_FIX_ATTEMPTS && i < MAX_ATTEMPTS - 1) {
                     // The code ran, but the world says part of it didn't work. Give the code model
                     // one go at fixing only what failed, with the exact spots and reasons.
@@ -205,7 +206,7 @@ export class Coder {
                     main: { code: this._sanitizeCode(code), first_line: this._firstCodeLine() } });
                 const thrown = e.toString() + (where ? `\nWhere it threw:\n${where}` : '');
                 this.agent.experience?.record('code', { task: task.slice(0, 500), attempt: i + 1, result: 'error',
-                    error: thrown.slice(0, 500), code: this._sanitizeCode(code).slice(0, 4000), output: code_output.slice(0, 1500) });
+                    error: thrown.slice(0, 500), code: this._sanitizeCode(code).slice(0, 4000), output: clipKeepingChecks(code_output, 1500) });
                 if (!first_failure) first_failure = '```' + this._sanitizeCode(code) + '```\n' + code_output + '\nERROR: ' + thrown;
 
                 messages.push({

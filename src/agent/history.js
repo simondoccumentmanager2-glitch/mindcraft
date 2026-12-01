@@ -22,6 +22,20 @@ const LONG_FACT = 400;
 // A fact quoting what a friend said less than this ago stays when facts are dropped (unless a
 // standing order keeps it), and so does a fact new in this save.
 export const FRIEND_WORDS_KEEP_MS = 30 * 60 * 1000;
+// A danger he learned, often the hard way, stays when the memory is trimmed (factNotes): live on 1 Dec
+// at 14:54:28 the trim dropped "Old pit near (-550,61,-776) flooded, avoid." (where his air ran out at
+// 14:36:45), "Water pocket near (-529,51..53,-791)." and "Lava at (-564,47,-768).", and kept "Backcraft_
+// said "just cancel the tour. pause" (tour cancelled)."; two minutes later he dug beside a lava pocket.
+// It is a place: a danger word with a spot. One that says the danger is gone ("now obsidian", "filled
+// in") is a fact like any other, and so are a friend's quoted words and wishes with no spot ("never
+// return toward cottage when told to stay away" is theirs, kept as theirs).
+const DANGER = /\b(?:avoid|stay away|keep away|danger\w*|hazard\w*|lava|flood\w*|drown\w*|water pocket|trap(?:ped|s)?|cave-?in|drop-?off|cliff|ravine|suffocat\w*)\b/i;
+const SPOT = /-?\d+(?:\.\.-?\d+)?\s*,\s*[xyz]?\s*-?\d+/i;
+const SAFE_NOW = /\b(?:now (?:obsidian|filled|covered|safe|sealed|blocked|gone)|filled in|sealed off|made safe|no longer)\b/i;
+export function isDangerFact(fact) {
+    const f = String(fact || '').replace(/"[^"]*"|\u201c[^\u201d]*\u201d/g, ' ');
+    return DANGER.test(f) && SPOT.test(f) && !SAFE_NOW.test(f);
+}
 
 // The facts of a memory, in order: its sentences, or its lines. Each keeps the space or line break
 // after it, so what is left when some are dropped reads as before. A sentence ends at . ! or ? (a
@@ -302,10 +316,12 @@ export class History {
             const fresh = old_facts.length > 0 && terms.length >= 2
                 && !old_facts.some(o => terms.filter(x => o.has(x)).length / terms.length >= 0.5);
             const age = said ? now - Date.parse(said.t) : Infinity;
-            const keep = fresh || age < FRIEND_WORDS_KEEP_MS;
+            const danger = isDangerFact(f);
+            const keep = fresh || age < FRIEND_WORDS_KEEP_MS || danger;
             const parts = [];
             if (said) parts.push(`${said.from} said this ${agoText(age)}`);
             if (fresh) parts.push('new in this save');
+            if (danger) parts.push('a danger to stay away from');
             return { text: parts.length ? parts.join(', ') + (keep ? ', so it stays' : '') : '', keep };
         });
     }

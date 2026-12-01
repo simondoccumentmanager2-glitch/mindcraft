@@ -7,7 +7,7 @@ import { findNames, factsFor, gameFactsText, briefFactsText } from '../src/agent
 import { Claude, finalText, sourcesOf } from '../src/models/claude.js';
 import { SpendTracker } from '../src/models/spend_tracker.js';
 import { Research, questionMatch } from '../src/agent/research.js';
-import { Thinker, planSteps, roomText } from '../src/agent/think.js';
+import { Thinker, planSteps, lessonsCited, stripCitations } from '../src/agent/think.js';
 import { looksFailed, repeatNote } from '../src/agent/learning.js';
 import { describe } from '../src/agent/reflection.js';
 await import('../src/agent/commands/index.js'); // first, as the agent loads them (actions.js and queries.js import each other through it)
@@ -196,8 +196,10 @@ ok(out.startsWith('Not now: you stepped back 0 min ago and have run 0 commands s
         // Live on 1 Dec from 13:54 to 14:05 he built six things for "make sure i love it" with one
         // remark on looks ("it looks narrow"), and Simon found them awful.
         ok(companion.conversing.split('$CACHE_SPLIT')[0].includes("When you make something for a friend (a build, a farm, a pen, a path), first say in a line what the finished thing should look like and why they'd like it; after each piece, look at it")
-            && companion.conversing.includes('when it\'s done, show them and ask what they would change.'),
-            'his chat prompt: plan the look, look at each piece and fix the worst, then show the friend and ask');
+            && companion.conversing.includes('look at it (!viewArea, free)')
+            && companion.conversing.includes('take real pictures with !lookAtArea and a question')
+            && companion.conversing.includes('then show them and ask what they would change.'),
+            'his chat prompt: plan the look, look at each piece (free views) and fix the worst, take pictures when a part is done, then show the friend and ask');
     }
     ok(tl.calls[1].system.includes('For something made for a friend (a build, a farm, a pen, a path), say in KNOW how the finished thing should look and why they would like it')
         && tl.calls[1].system.includes('the last step shows it to the friend and asks what they would change'),
@@ -213,11 +215,10 @@ ok(out.startsWith('Not now: you stepped back 0 min ago and have run 0 commands s
     ok(tl.calls[1].system.includes('and how many free inventory slots the job needs for what it will pick up')
         && tl.calls[1].system.includes('When the job will pick things up and the free slots are too few, the first step makes room'),
         'a plan counts free slots like any other material, and makes room first when there is too little');
-    ok(roomText({ inventory: { emptySlotCount: () => 0 } }) === 'FREE INVENTORY SLOTS: 0 of 36 (full: anything picked up now is lost or left on the ground)'
-        && roomText({ inventory: { emptySlotCount: () => 7 } }) === 'FREE INVENTORY SLOTS: 7 of 36' && roomText(null) === '',
-        'the state he plans from says how much room is left');
-    ok(readFileSync(new URL('../src/agent/think.js', import.meta.url), 'utf8').includes("if (name === '!inventory') { const room = roomText(this.agent?.bot); if (room) parts.push(room); }"),
-        'the room comes right after the inventory in the state');
+    // The free slots come from !inventory itself (queries.js), so the state says them once.
+    ok(!readFileSync(new URL('../src/agent/think.js', import.meta.url), 'utf8').includes('FREE INVENTORY SLOTS')
+        && readFileSync(new URL('../src/agent/commands/queries.js', import.meta.url), 'utf8').includes('FREE INVENTORY SLOTS: ${free} of 36'),
+        'the state he plans from says how much room is left, once (from !inventory)');
     const tg = thinkAgent([{ text: PLAN }], { goal: 'Backcraft_ said: build straight bridges across the lake so I can lead this cow to the pen.' });
     tg.sp.origins = [{ from: 'Backcraft_', said: "you should build straight bridges like the one you did before. this time to get to the cottage, you'd probably need 2 bridges", at: Date.parse('2026-12-01T13:14:07Z') }];
     tg.sp._originsText = () => tg.sp.origins.map(o => `${o.from} at 13:14 UTC: "${o.said}"`).join('; ');
@@ -456,6 +457,29 @@ ok(describe({ t: '2026-11-30T19:10:00Z', kind: 'plan', why: 'asked', model: 'cla
     console.log = () => {};
     try { await chat.sendRequest([{ role: 'user', content: 'Backcraft_: hi' }], 'SYS'); } finally { console.log = quietLog; }
     ok(chat.last_model === 'claude-haiku-5-5' && chat.on_base_since > 0, 'spend log: a chat request past today\'s share notes the switch to the cheaper model');
+}
+
+{
+    // The lessons a plan follows count toward keeping them: live on 1 Dec at 14:47:04 "Discard drops
+    // items at your feet..." went as "came up 0x", though his 14:39:33 plan had followed it.
+    ok(lessonsCited('1. !discard("leaf_litter", 57) here, then walk 8 blocks (lesson 2). CHECK: 1 free slot\n2. !collectBlocks("iron_ore", 1) (lessons 1 and 3) CHECK: 1 raw iron\n3. scan (lesson 1, 4)').join() === '2,1,3,4'
+        && lessonsCited('no lessons here (less 2)').length === 0, 'the lessons a plan cites');
+    ok(stripCitations('1. Discard here, then walk 8 blocks (lesson 2). CHECK: ok\n2. Collect (lessons 1 and 3) CHECK: x') === '1. Discard here, then walk 8 blocks. CHECK: ok\n2. Collect CHECK: x',
+        'and the plan he sees without the numbers, which are not his lesson numbers');
+    const DISCARD = { text: 'Discard drops items at your feet. Discard junk away from your work site, or walk off before the next collect.' };
+    const OTHER = { text: 'Craft beside a placed table.' };
+    const cited = 'PROBLEM: 8 more shelves.\nPLAN:\n1. !discard("leaf_litter", 57) here, then walk 8 blocks (lesson 2). CHECK: 1 free slot';
+    const tl = thinkAgent([{ text: cited, model: 'claude-opus-5-5' }]);
+    const used = [];
+    tl.agent.learning.relevantLessons = () => [{ l: OTHER }, { l: DISCARD }];
+    tl.agent.learning.noteLessonsUsed = (list) => { used.push(...list); return list.length; };
+    const said = await tl.T.stepBack('Make room for the iron');
+    ok(tl.calls[0].user.includes('LESSONS IT LEARNED:\n1. Craft beside a placed table.\n2. Discard drops items at your feet.')
+        && tl.calls[0].system.includes('Where a step follows one of its LESSONS, end the step with (lesson N).'),
+        'the step back sees its lessons numbered and is asked to cite the ones a step follows');
+    ok(used.length === 1 && used[0] === DISCARD, 'the lesson the plan followed is counted');
+    ok(!said.includes('(lesson 2)') && said.includes('1. !discard("leaf_litter", 57) here, then walk 8 blocks. CHECK: 1 free slot') && !tl.T.plan.text.includes('(lesson'),
+        'and the plan he keeps has no lesson numbers');
 }
 
 console.log(bad ? `\n${bad} problem(s)` : '\nAll think checks passed');

@@ -444,6 +444,31 @@ try {
         results.push([!Prompter.prototype.turnNotes.call(rp, goalTurn).includes('free slot'), 'room: no goal running, nothing (a friend\'s ask is answered as it comes)']);
     }
 
+    // 13d. A friend's message he already answered is not answered again: live on 1 Dec Simon wrote once,
+    // at 14:45:35, "why the fuck are you jumping up and down", and Yosi said sorry then and again at
+    // 14:49:27 and 14:52:58, his memory's "I said sorry" note read as a fresh ask.
+    {
+        const { ANSWERED_MS } = await import('../src/models/prompter.js');
+        const at = Date.parse('2026-12-01T14:45:35Z');
+        const ap = { agent: { actions: { executing: false }, self_prompter: { isStopped: () => false, prompt: 'nether', set_at: at - 600000, origins: [] },
+            last_player_message: { from: 'Backcraft_', text: 'why the fuck are you jumping up and down', time: at },
+            recent_said: [{ text: "Sorry, that's my script getting stuck on the way to the iron staircase.", time: at + 1000 }] } };
+        const tick = [{ role: 'system', content: "You are self-prompting with the goal: 'nether'." }];
+        const n = Prompter.prototype.turnNotes.call(ap, tick, Date.parse('2026-12-01T14:49:20Z'));
+        results.push([n.includes('No friend has written since Backcraft_ at 14:45 UTC ("why the fuck are you jumping up and down"), and you answered that: don\'t answer it again, or your memory\'s notes about past chat; say only what is new.'),
+            `answered: a goal turn is told the friend's last message was answered (${JSON.stringify(n.slice(0, 120))})`]);
+        results.push([Prompter.prototype.turnNotes.call(ap, [{ role: 'system', content: 'Placed gravel.' }], Date.parse('2026-12-01T14:52:50Z')).includes('No friend has written since Backcraft_'),
+            'answered: a command result too']);
+        results.push([!Prompter.prototype.turnNotes.call(ap, [{ role: 'user', content: 'Backcraft_: hi' }], Date.parse('2026-12-01T14:52:50Z')).includes('No friend has written'),
+            'answered: not on a reply to a friend']);
+        ap.agent.recent_said = [{ text: 'Digging for gravel.', time: at - 5000 }];
+        results.push([!Prompter.prototype.turnNotes.call(ap, tick, Date.parse('2026-12-01T14:49:20Z')).includes('No friend has written'),
+            'answered: not while the message still waits for his answer']);
+        ap.agent.recent_said = [{ text: 'Sorry.', time: at + 1000 }];
+        results.push([!Prompter.prototype.turnNotes.call(ap, tick, at + ANSWERED_MS + 1000).includes('No friend has written') && ANSWERED_MS === 30 * 60 * 1000,
+            'answered: and not after 30 minutes']);
+    }
+
     // 14. Notes about this moment go at the end of the prompt, after the cached conversation.
     const t = Date.parse('2026-11-30T14:45:58Z');
     const tp = { agent: { actions: { executing: true, currentActionLabel: 'action:discard', currentCommand: { label: 'action:discard', text: '!discard("granite", 10)' } },

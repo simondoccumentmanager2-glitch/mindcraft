@@ -61,6 +61,8 @@ function runAsAction (actionFn, resume = false, timeout = -1) {
                 command: clip(command, 500),
                 ok: !code_return.interrupted && !looksFailed(code_return.message),
                 interrupted: !!code_return.interrupted,
+                // who stopped it (a mode, another command, !stop), for his look-back
+                stopped_by: code_return.interrupted ? code_return.stopped_by || null : null,
                 timedout: !!code_return.timedout,
                 ms: Date.now() - started,
                 cost_usd: spend0 != null && spend1 != null ? Math.round((spend1 - spend0) * 1e5) / 1e5 : null,
@@ -146,10 +148,13 @@ export const actionsList = [
                     command: clip(prompt, 500),
                     ok: !ret.interrupted && !!result && !looksFailed(result) && !/NOT done|failed after|would not write code/.test(result),
                     interrupted: !!ret.interrupted,
+                    stopped_by: ret.interrupted ? ret.stopped_by || null : null,
                     timedout: !!ret.timedout,
                     ms: Date.now() - started,
                     cost_usd: spend0 != null && spend1 != null ? Math.round((spend1 - spend0) * 1e5) / 1e5 : null,
-                    output: clipKeepingChecks(result, 1500),
+                    // Stopped partway, the code's own result is empty: what it got done is in ret
+                    // (live on 1 Dec at 14:33:01 the shaft dug beside water left an empty line).
+                    output: clipKeepingChecks((ret.interrupted && !result ? ret.message : result) || '', 1500),
                 });
             }
             // Code can do any action: an order's duty after it comes up when what changed names it.

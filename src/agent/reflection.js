@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, writeFileSync, renameSync, mkdirSync } from 'fs';
 import { whenText } from './learning.js';
 import { clipKeepingChecks } from './experience.js';
+import { keyWords } from './standing_orders.js';
 
 // Reflection: every so often, the code model (Sonnet) reads back what Yosi did since last time
 // (the experience log) and learns from it the way a player thinks back on a session:
@@ -35,16 +36,16 @@ const MAX_RETAGS = 30;
 // "Path not found... destructive movements", from lines of the build before the 19:11 restart, which
 // says "No path with little digging found within 1 s; digging and placing blocks where it is shorter".
 const SYSTEM = `You are the reflection step of a Minecraft bot that learns from its own play.
-You get the bot's experience log since its last reflection (player messages, what it said, the commands it ran with results, and each code attempt with its result), its current lessons (numbered), its saved skills with use/fail counts, and its memory notes (a summary it keeps between restarts); in its first hours on updated tools, also what changed in them (WHAT CHANGED IN HIS TOOLS).
+You get the bot's experience log since its last reflection (player messages, what it said, the commands it ran with results, each code attempt with its result, and what its reflexes did on their own), its current lessons (numbered), its saved skills with use/fail counts, and its memory notes (a summary it keeps between restarts); in its first hours on updated tools, also what changed in them (WHAT CHANGED IN HIS TOOLS).
 
-Work out what the bot should learn. Only use what the log shows; never invent events. Lines between PRACTICE START and PRACTICE END are practice the bot did on its own: learn from them the same way, and use them to judge whether its practice goals are getting easier. A PLAN line is a plan the bot made by stepping back (!think); the lines after it show whether it worked. When a plan was followed and a step or check of it was wrong, learn from that like any other mistake. A LESSON CHECK line means the bot was reminded of lessons right before a command, and the lines after it show what it then did. If it made the mistake anyway, the lesson may need clearer wording: add the clearer one as a new lesson and list the old one in wrong_lessons. If a lesson came up where it did not apply (the bot sent the same command again), narrow its moments with retag. A MEMORY DROPPED line lists facts that left the memory notes to keep them short: a how-to tip among them that the log backs up (a retry, a correction or a result that shows it) can become a new lesson, since the notes keep no tips.
+Work out what the bot should learn. Only use what the log shows; never invent events. Lines between PRACTICE START and PRACTICE END are practice the bot did on its own: learn from them the same way, and use them to judge whether its practice goals are getting easier. A MODE line is a reflex that ran on its own, not a command the bot chose (coming up for air and getting out of water, getting unstuck, fighting back, placing a torch, picking up items): it shows what happened to the bot, so learn from what the bot was doing that led to it. A PLAN line is a plan the bot made by stepping back (!think); the lines after it show whether it worked. When a plan was followed and a step or check of it was wrong, learn from that like any other mistake. A LESSON CHECK line means the bot was reminded of lessons right before a command, and the lines after it show what it then did. If it made the mistake anyway, the lesson may need clearer wording: add the clearer one as a new lesson and list the old one in wrong_lessons. If a lesson came up where it did not apply (the bot sent the same command again), narrow its moments with retag. A MEMORY DROPPED line lists facts that left the memory notes to keep them short: a how-to tip among them that the log backs up (a retry, a correction or a result that shows it) can become a new lesson, since the notes keep no tips.
 - new_lessons: general, reusable lessons from failures that later worked, mistakes that repeated, or things a player had to correct, and from what worked: when a job that kept failing, or that a player kept correcting, finally went right, or a player praised how it went, the method that made it work (the steps, their order, and the check after each step). When a player judges something the bot made (how a build looks, whether they like it), learn about its method of making things (how it planned the look, looked at each piece, fixed what looked wrong, and asked the player), not about the blocks. Each is {"text": "...", "when": [...], "from": [...]}: text under 180 characters; from lists the times (like "12:20:41") of the log lines it is learned from: the moment of the mistake (or of what worked) and the line that shows how it went (the failure, a player's words, a check). Every new lesson is replayed on those lines before it is kept, and one that, followed there, would have led to the same failure is turned around or left out, so replay it yourself first and check each "not", "unless" and "only" in it against what happened. when lists the moments the lesson is about, because the bot is shown the lesson right before each of them. A moment is the name of a command or saved skill (without "!", like "fillBox"), "newAction" for writing code, or "claim" for telling a player how a job went (that it is finished, where it is, what is left). Words after the name narrow it to commands that contain them: "fillBox air" comes up only before a fillBox that places air, "claim farm" only before reporting on a farm. Name the moment where the mistake was made, as narrowly as the lesson allows, not every command the lesson mentions; leave when empty for a lesson about no single moment. No coordinates, no player names, no story. Describe a message by what it means, not word for word: messages are reworded when the bot is updated. Skip anything already covered by a current lesson. Prefer few, strong lessons over many weak ones.
 - retag: current lessons whose moments are missing, wrong or too wide (each current lesson shows its moments and how often it came up), with the right ones: {"num": 3, "when": ["fillBox air"]}; an empty list clears them.
 - wrong_lessons: numbers of current lessons the log shows are wrong or harmful (the bot followed it and it caused a failure, or a player said so, or it says a command fails and the command worked after a TOOLS UPDATED line where the lesson said it fails, or it was learned from what a command did or said that a change listed under WHAT CHANGED IN HIS TOOLS replaced: give that change as the evidence). Give the evidence.
 - skills: saved skills that failed in the log, with what went wrong. action is "keep" (worked overall), "fix" (useful but has a bug, describe it), or "hide" (keeps failing, should not be offered).
 - practice: up to 3 small exercises the bot should practise on its own, based on what it failed at or was slow at. Each must work at an empty spot away from its base, with cheap blocks (dirt, cobblestone, planks) or things it can gather there, and say how to check it worked, e.g. "Build a 5x5 ring of cobblestone one block high, then !scan it and count 16 blocks".
 - corrections: things players told the bot it got wrong, quoted word for word.
-- wrong_memory: parts of the memory notes that are wrong or out of date: a player said so, the log shows otherwise (a job the notes call done that the log shows unfinished, or a command the notes say fails that worked after a TOOLS UPDATED line, or a note learned from what a command did or said that a change listed under WHAT CHANGED IN HIS TOOLS replaced), or a current lesson learned from a failure contradicts it. Copy each part exactly as it is written in the notes, the shortest part that holds the wrong fact, and give the evidence: the line that shows it wrong. List the most misleading first (wrong rules and wrong places before old job progress). Leave out anything the log doesn't show is wrong. Missing proof is not evidence: the log covers only the last stretch of play, so a note that something is done, built, placed or protected stays unless a line shows it was undone or never finished. A RESULT CHECK or GOAL CHECK line, and a CODE attempt whose goal check passed, read the blocks in the world.
+- wrong_memory: parts of the memory notes that are wrong or out of date: a player said so, the log shows otherwise (a job the notes call done that the log shows unfinished, or a command the notes say fails that worked after a TOOLS UPDATED line, or a note learned from what a command did or said that a change listed under WHAT CHANGED IN HIS TOOLS replaced), or a current lesson learned from a failure contradicts it. Copy each part exactly as it is written in the notes, the shortest part that holds the wrong fact, and give the evidence: the line that shows it wrong. List the most misleading first (wrong rules and wrong places before old job progress). Leave out anything the log doesn't show is wrong. Missing proof is not evidence: the log covers only the last stretch of play, so a note that something is done, built, placed or protected stays unless a line shows it was undone or never finished. A note says how things are now, so judge it by the newest lines about it: a line from before something made it true (crafted, got, built, placed) does not show it wrong, and a line where it came true backs it up. A RESULT CHECK or GOAL CHECK line, and a CODE attempt whose goal check passed, read the blocks in the world.
 - summary: 2-3 plain sentences on how the session went.
 
 Reply with ONLY a JSON object:
@@ -73,9 +74,22 @@ function dayTime(iso) {
 // A command's result for the log: its start, and in a long one the lines that read the world, which
 // come last (experience.js clipKeepingChecks): at 14:03:43 on 1 Dec the look-back dropped a true
 // note on finished work as "only confirmed by code output", its GOAL CHECK line unseen.
-function outputText(output) {
-    const o = String(output ?? '');
-    return o.length <= 400 ? o : clipKeepingChecks(o, 600);
+// The ledger's closing lines that a look-back line already says (FAILED, HIS INVENTORY WAS FULL) are
+// left out of a long result, so the room goes to what changed in the world: live on 1 Dec at
+// 14:34:39 they took the place of "WORLD CHANGES ...: gone 4 stone ...; gone 2 dirt", the shaft he
+// dug into a water pocket, and the replay found "no shaft being dug".
+const SAID_IN_HEADER = /^[ \t]*(?:Your inventory is full \(0 free slots\): new items cannot be picked up\.|The job is NOT fully done\. Do not say it is; fix or report what failed\.)[ \t]*$\n?/gm;
+function outputText(output, short = 400, max = 600) {
+    let o = String(output ?? '');
+    if (o.length <= short) return o;
+    o = o.replace(SAID_IN_HEADER, '');
+    return o.length <= short ? o : clipKeepingChecks(o, max);
+}
+
+// "action:newAction" -> "!newAction", "mode:unstuck" -> "the unstuck mode".
+function actionName(label) {
+    const l = String(label || '');
+    return l.startsWith('mode:') ? `the ${l.slice(5)} mode` : l.startsWith('action:') ? '!' + l.slice(7) : l;
 }
 
 // A result that says his inventory was full (library/ledger.js, skills.js): the cause of what was
@@ -102,14 +116,35 @@ export function onlyMissingProof(evidence) {
     return NO_PROOF.test(e) && !SHOWS_WRONG.test(e.replace(NO_PROOF, ' '));
 }
 
+// Evidence that shows a note coming true backs it up: live on 1 Dec at 14:36:15 "Have diamond
+// pickaxe." went for "At 14:31:06 the bot said it had no pickaxe, held a diamond_axe, and crafted a
+// new diamond_pickaxe at 14:31:30", and the notes had been written after the craft. A short note
+// (up to four words that carry meaning, besides have, built and the like) is kept when all of them
+// follow a word for getting or making it, and nothing after the last such place says it was undone.
+const CAME_TRUE = /\b(?:crafted|made|smelted|cooked|built|placed|got|obtained|picked up|collected|bought|received|traded for|tamed|planted|filled|repaired|finished|completed)\b/gi;
+const UNDONE_AFTER = /\b(?:no|not|none|never|without|lacks?|lacked|lacking|missing|broke|broken|wore out|worn out|lost|gone|used up|ran out|dropped|discarded|threw|gave|given|handed|stored|destroyed|removed|died|despawned|burn(?:ed|t)|stolen|taken|took|undone|empty|blew|blown|exploded|tore|torn|knocked|flooded|collapsed)\b|n't\b/i;
+const NOTE_VERBS = new Set(['have', 'has', 'had', 'own', 'carry', 'hold', 'build', 'built', 'craft', 'plac', 'place', 'finish', 'made', 'got']);
+export function showsComingTrue(note, evidence) {
+    const keys = [...keyWords(note)].filter(k => !NOTE_VERBS.has(k));
+    if (!keys.length || keys.length > 4) return false;
+    const ev = String(evidence || '');
+    let end = -1;
+    for (const m of ev.matchAll(CAME_TRUE)) {
+        const next = keyWords(ev.slice(m.index + m[0].length).trim().split(/\s+/).slice(0, 7).join(' '));
+        if (keys.every(k => next.has(k))) end = m.index + m[0].length;
+    }
+    return end >= 0 && !UNDONE_AFTER.test(ev.slice(end));
+}
+
 // One experience line as short text for the model.
 export function describe(e) {
     const time = String(e.t || '').slice(11, 19);
     switch (e.kind) {
         case 'player': return `${time} PLAYER ${e.from}: ${cut(e.text, 400)}`;
         case 'said': return `${time} BOT SAID: ${cut(e.text, 300)}`;
-        case 'command': return `${time} COMMAND ${e.command ? cut(e.command, 200) : e.label} -> ${e.interrupted ? 'interrupted' : e.ok ? 'ok' : 'FAILED'}${FULL_INVENTORY.test(String(e.output || '')) ? ' (HIS INVENTORY WAS FULL: what he picked up was lost or left on the ground)' : ''} (${Math.round((e.ms || 0) / 1000)}s)\n  ${outputText(e.output).replace(/\n/g, '\n  ')}`;
-        case 'code': return `${time} CODE attempt ${e.attempt} for "${cut(e.task, 150)}" -> ${CODE_RESULTS[e.result] || e.result}${e.error ? ': ' + cut(e.error, 200) : ''}\n  code: ${cut(e.code, e.result === 'goal_passed' ? 300 : 600).replace(/\n/g, '\n  ')}\n  output: ${cut(e.output, 300).replace(/\n/g, '\n  ')}`;
+        case 'command': return `${time} COMMAND ${e.command ? cut(e.command, 200) : e.label} -> ${e.interrupted ? `interrupted${e.stopped_by ? ' by ' + actionName(e.stopped_by) : ''}` : e.ok ? 'ok' : 'FAILED'}${FULL_INVENTORY.test(String(e.output || '')) ? ' (HIS INVENTORY WAS FULL: what he picked up was lost or left on the ground)' : ''} (${Math.round((e.ms || 0) / 1000)}s)\n  ${outputText(e.output).replace(/\n/g, '\n  ')}`;
+        case 'code': return `${time} CODE attempt ${e.attempt} for "${cut(e.task, 150)}" -> ${CODE_RESULTS[e.result] || e.result}${e.error ? ': ' + cut(e.error, 200) : ''}\n  code: ${cut(e.code, e.result === 'goal_passed' ? 300 : 600).replace(/\n/g, '\n  ')}\n  output: ${outputText(e.output, 300, 450).replace(/\n/g, '\n  ')}`;
+        case 'mode': return `${time} MODE ${e.mode} (a reflex, not a command he chose${e.stopped ? `; it stopped ${actionName(e.stopped)}` : ''}) -> ${e.interrupted ? `interrupted${e.stopped_by ? ' by ' + actionName(e.stopped_by) : ''}` : e.ok ? 'ok' : 'FAILED'} (${Math.round((e.ms || 0) / 1000)}s)\n  ${outputText(e.output).replace(/\n/g, '\n  ')}`;
         case 'practice': return e.phase === 'start'
             ? `${time} PRACTICE START (on his own, nobody asked): ${cut(e.goal, 200)}`
             : `${time} PRACTICE END after ${e.minutes} min: ${cut(e.why, 100)}`;
@@ -142,7 +177,9 @@ A lesson marked TOO LONG also needs "fixed": the same lesson (or the turned one)
 Reply with ONLY a JSON object, with one check for each lesson:
 {"checks":[{"num":1,"replay":"what the bot would have done at those lines, and how it would have gone","verdict":"keep|backwards|unsupported","fixed":""}]}`;
 
-const CHECK_LINE_CHARS = 500;
+// A look-back line is up to about 900 characters (a command and its result); a longer one keeps its
+// world lines (clipKeepingChecks), which the first 500 characters had cut (live on 1 Dec at 14:36:15).
+const CHECK_LINE_CHARS = 900;
 const CHECK_LESSON_CHARS = 4000;  // lines shown for one lesson
 const CHECK_TOTAL_CHARS = 16000;  // lines shown in one check
 const LESSON_MAX_CHARS = 200;     // learning.js keeps at most this much of a lesson
@@ -174,7 +211,7 @@ export function sourceLines(lines, times, maxChars = CHECK_LESSON_CHARS) {
             const d = describe(lines[j]);
             if (!d) continue;
             if (last >= 0 && j > last + 1) out.push('…');
-            out.push(cut(d, CHECK_LINE_CHARS));
+            out.push(clipKeepingChecks(d, CHECK_LINE_CHARS));
             last = j;
         }
         return out.join('\n');
@@ -312,9 +349,10 @@ export class Reflection {
         if (this.running || this.runsToday() >= MAX_PER_DAY) return null;
         const last = this.state.runs.at(-1);
         if (last && Date.now() - Date.parse(last.t) < MIN_GAP_MS) return null;
-        const lines = this.newLines();
+        // What his reflexes did (MODE lines) goes in the look-back, but doesn't call one by itself.
+        const n = this.newLines().filter(e => e.kind !== 'mode').length;
         const idle = Date.now() - this.last_activity > IDLE_MS && !this.agent.actions?.executing;
-        if (lines.length >= MIN_NEW_LINES || (idle && lines.length >= MIN_IDLE_LINES))
+        if (n >= MIN_NEW_LINES || (idle && n >= MIN_IDLE_LINES))
             return this.reflect('auto');
         return null;
     }
@@ -451,6 +489,10 @@ export class Reflection {
                 if (unremembered.length >= MAX_MEMORY_FIXES) break; // a phrase that isn't in the notes uses no place
                 if (onlyMissingProof(w.evidence)) {
                     console.log(`[reflection] kept in his memory, since the evidence only says it wasn't proven: "${cut(w.text, 200)}" (evidence: ${cut(w.evidence, 300)})`);
+                    continue;
+                }
+                if (showsComingTrue(w.text, w.evidence)) {
+                    console.log(`[reflection] kept in his memory, since the evidence shows it coming true: "${cut(w.text, 200)}" (evidence: ${cut(w.evidence, 300)})`);
                     continue;
                 }
                 const next = dropFromMemory(H.memory, w.text);

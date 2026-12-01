@@ -6,7 +6,7 @@ import path from 'path';
 
 const repo = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 process.chdir(repo);
-const { History, memoryFacts, keptByOrders, newerLinesText, NEWER_CHARS, FRIEND_WORDS_KEEP_MS } = await import(path.join(repo, 'src/agent/history.js'));
+const { History, memoryFacts, keptByOrders, newerLinesText, NEWER_CHARS, FRIEND_WORDS_KEEP_MS, isDangerFact } = await import(path.join(repo, 'src/agent/history.js'));
 const { searchLog, recallText, quotesIn, whoSaid, chatEntries, logFiles, readTail } = await import(path.join(repo, 'src/agent/saved_log.js'));
 const { recallList } = await import(path.join(repo, 'src/agent/commands/recall.js'));
 const { Prompter } = await import(path.join(repo, 'src/models/prompter.js'));
@@ -244,6 +244,36 @@ writeFileSync(path.join(logDir, 'experience.jsonl'), [
     // worked out wrong, and followed it away from the pen for 10 minutes.
     ok(profile.saving_memory.includes("Don't record a direction, distance or count you worked out yourself") && profile.saving_memory.includes('record the facts it came from (coordinates, what you saw, who said it)'),
         'the memory keeps the facts a direction came from, not the direction he worked out');
+}
+
+// ---------- a danger he learned stays when the memory is trimmed ----------
+// Live on 1 Dec at 14:54:28 the trim dropped the flooded pit where his air ran out at 14:36:45, the
+// water pocket and the lava, and kept "(tour cancelled)"; two minutes later he dug beside a lava pocket.
+{
+    const live = 'Pen: oak fence box x-634..-629,z-733..-738 y64, gate (-631,64,-733); cows penned, gate closed. Never kill cows. '
+        + 'Backcraft_ said "just cancel the tour. pause" (tour cancelled). Lava at (-564,47,-768). Water pocket near (-529,51..53,-791). '
+        + 'Old pit near (-550,61,-776) flooded, avoid. Backcraft_ was annoyed by my jumping in place (stuck script); I said sorry. '
+        + 'Furnace and crafting table left near (-530,55,-791). Need flint and obsidian.';
+    const facts = memoryFacts(live);
+    const at = (x) => facts.findIndex(f => f.includes(x));
+    ok(isDangerFact(facts[at('Lava at')]) && isDangerFact(facts[at('Water pocket')]) && isDangerFact(facts[at('Old pit')]),
+        'the lava, the water pocket and the flooded pit are dangers to stay away from');
+    ok(!isDangerFact(facts[at('tour cancelled')]) && !isDangerFact(facts[at('jumping in place')]) && !isDangerFact(facts[at('Furnace and crafting')]) && !isDangerFact(facts[at('Never kill cows')]),
+        'a cancelled order, an answered complaint and places are not');
+    ok(!isDangerFact('Lava pool near (-650,-53,-808) now obsidian.') && !isDangerFact('never return toward cottage when told to stay away.') && isDangerFact('Creeper hole at x-540..-536,z-790, avoid.'),
+        'a danger that is gone, or a wish with no spot, is a fact like any other; a spot to avoid is a danger');
+    const h = new History({ name: '_unit_danger', experience: { dir: dir() }, orders: { orders: [] }, prompter: {} });
+    h.memory = live;
+    const notes = h.factNotes(facts, Date.parse('2026-12-01T14:54:28Z'));
+    ok(notes[at('Old pit')].keep && notes[at('Old pit')].text === 'a danger to stay away from, so it stays' && notes[at('Lava at')].keep,
+        'the trim keeps a danger and says why: ' + notes[at('Old pit')].text);
+    ok(!notes[at('tour cancelled')].keep, 'closed history can go');
+    let question = '';
+    const pp = Object.create(Prompter.prototype);
+    Object.assign(pp, { agent: { name: 'Yosi' }, profile: {}, checkCooldown: async () => {}, _memoryRequest: async (q) => { question = q; return '1'; }, _saveLog: async () => {} });
+    await pp.promptMemFactsToDrop(['a.', 'b.'], 1200, 300, 1500, ['', '']);
+    ok(question.includes('history that is over and changes nothing now (an order that was cancelled or carried out, a complaint or question you already answered, a one-off event)')
+        && question.includes('dangers to stay away from (lava, water pockets, flooded pits, drops)'), 'the trim is told to drop closed history first and keep dangers');
 }
 
 console.log(bad ? `\n${bad} problem(s)` : '\nAll memory and recall checks passed');

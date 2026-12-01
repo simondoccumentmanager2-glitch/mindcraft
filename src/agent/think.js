@@ -49,9 +49,9 @@ Think it through like an expert player and a careful engineer:
 2. What is known that matters: from the state, the recent results, the game data and the saved research below. Do the arithmetic: how many of each item are needed, how many are held, how many crafts or trips that makes, and how many free inventory slots the job needs for what it will pick up (each kind of item, and each full stack, takes a slot).
 3. What is not known yet, and the command that finds out each one. When something keeps failing, list the likely causes and the cheapest check that tells them apart.
 4. Two or three ways to do it, and how each could fail. Choose one and say why.
-5. The plan: numbered steps. Each step is a command from the list below (or a short job for !newAction), with a CHECK: the result that shows the step worked. When the job will pick things up and the free slots are too few, the first step makes room: store what isn't needed in a chest, or discard junk away from where the work is.
+5. The plan: numbered steps. Each step is a command from the list below (or a short job for !newAction), with a CHECK: the result that shows the step worked. Where a step follows one of its LESSONS, end the step with (lesson N). When the job will pick things up and the free slots are too few, the first step makes room: store what isn't needed in a chest, or discard junk away from where the work is.
 6. What to do when a check fails: what it would mean and what to try next.
-For something made for a friend (a build, a farm, a pen, a path), say in KNOW how the finished thing should look and why they would like it, from their words; after each piece the CHECK also looks at it and names what looks plain, unfinished or out of place, and the next step fixes the worst of that before moving on; the last step shows it to the friend and asks what they would change.
+For something made for a friend (a build, a farm, a pen, a path), say in KNOW how the finished thing should look and why they would like it, from their words; after each piece the CHECK also looks at it (!viewArea) and names what looks plain, unfinished or out of place, and the next step fixes the worst of that before moving on; when it is done, a step takes real pictures with !lookAtArea and a question about how it looks and fixes what they show; the last step shows it to the friend and asks what they would change.
 
 Use only the commands listed. Respect everything the friends asked for or forbade: their standing orders, their words quoted in the memory and what they said; where they changed their mind, their newest words win, over the goal too, and a plan step that goes against them must not be in the plan. The question (WHY YOU ARE THINKING), the memory's other notes and an older plan are the bot's own words and can be wrong: a limit that only they state (a "can't" or "not allowed") may be the bot's own guess, so where the goal or a friend's words ask for what it rules out, the goal and the friend win. Places and counts in the memory or the goal can be out of date: where the recent results show a place used up or a fact wrong, trust the results and plan around it. A step that takes from or changes something (water, blocks, a gate, a pen) must not undo what is already finished: a protected area, a finished build, a done part of the goal or animals kept behind a gate; plan to get it elsewhere, or to ask the friend. Prefer few, robust steps over clever ones. If the job can't be done with what the bot has and can get, say so plainly and plan how to tell the friend.
 You may search the trusted sites for a fact you need and don't know for ${version}; most of the time the data below is enough.
@@ -69,14 +69,16 @@ IF A CHECK FAILS: ...`;
 const cut = (t, n) => { t = String(t ?? ''); return t.length > n ? t.slice(0, n) + '…' : t; };
 const hhmm = (iso) => String(iso || '').slice(11, 16);
 
-// How much room his inventory has, for a plan's arithmetic: the inventory lists what he holds, not
-// the room left. Live on 1 Dec his inventory had 0 free slots from about 13:56, and for 40 minutes a
-// door, a crafting table and iron were lost or not picked up; at 14:31 he set off for the nether with
-// 78 wheat, 26 saplings, 128 seeds and 54 leaf litter, and a chest at the cottage.
-export function roomText(bot) {
-    const free = typeof bot?.inventory?.emptySlotCount === 'function' ? bot.inventory.emptySlotCount() : null;
-    if (free === null) return '';
-    return `FREE INVENTORY SLOTS: ${free} of 36${free === 0 ? ' (full: anything picked up now is lost or left on the ground)' : ''}`;
+// The lessons a plan says its steps follow: "(lesson 3)", "(lessons 2 and 5)", "(lesson 1, 4)".
+const CITATION = /\s*\((?:following |per |from )?lessons?\s+(\d+(?:\s*(?:,|and|&|\+)\s*\d+)*)\)/gi;
+export function lessonsCited(text) {
+    const out = new Set();
+    for (const m of String(text || '').matchAll(CITATION))
+        for (const n of m[1].match(/\d+/g)) out.add(Number(n));
+    return [...out];
+}
+export function stripCitations(text) {
+    return String(text || '').replace(CITATION, '');
 }
 
 // The numbered steps of a plan's PLAN part, each with the commands it names.
@@ -253,8 +255,8 @@ export class Thinker {
             const { getCommand } = await import('./commands/index.js');
             for (const name of ['!stats', '!inventory', '!nearbyBlocks', '!entities']) {
                 const c = getCommand(name);
+                // !inventory ends its item list with the free slots (queries.js), for a plan's arithmetic.
                 if (c) parts.push(cut(await c.perform(this.agent), 2500));
-                if (name === '!inventory') { const room = roomText(this.agent?.bot); if (room) parts.push(room); }
             }
         } catch (err) {
             parts.push(`(the state could not be read: ${err.message})`);
@@ -275,7 +277,9 @@ export class Thinker {
         const recent = read.filter(e => e.t >= recent_since).map(describe).filter(Boolean).join('\n');
         const earlier = read.filter(e => e.t < recent_since && e.kind === 'player').map(describe).filter(Boolean).join('\n');
         const L = A?.learning;
-        const lessons = L ? L.relevantLessons(about, 10).map(x => `- ${x.l.text}`).join('\n') : '';
+        // Numbered, so a plan step can say which it follows (lessonsCited).
+        this.shown_lessons = L ? L.relevantLessons(about, 10).map(x => x.l) : [];
+        const lessons = this.shown_lessons.map((l, i) => `${i + 1}. ${l.text}`).join('\n');
         const skills = L ? L.visibleSkills().map(s => `- ${s.name}: ${cut(s.description, 160)}`).join('\n') : '';
         // How to get each thing (with what goes into it, one level down), then the full facts.
         const facts = version !== 'unknown' ? [briefFactsText(version, about, { max: 6, maxChars: 1200 }),
@@ -336,7 +340,14 @@ export class Thinker {
                 console.warn(`[think] no plan: ${r.error || 'empty answer'}`);
                 return auto ? '' : `Thinking failed (${r.error || 'no answer'}). Go on with what you know.`;
             }
-            const text = r.text.length > PLAN_MAX_CHARS ? r.text.slice(0, PLAN_MAX_CHARS) + '…' : r.text;
+            // The lessons its steps follow count toward keeping them (learning.js lessonWorth); the
+            // numbers are only for this, so they come out of the plan he sees.
+            const cited = lessonsCited(r.text);
+            const followed = cited.map(n => this.shown_lessons?.[n - 1]).filter(Boolean);
+            if (followed.length && this.agent?.learning?.noteLessonsUsed?.(followed, now))
+                console.log(`[think] the plan follows ${followed.length} lesson(s): ${followed.map(l => `"${cut(l.text, 80)}"`).join(', ')}`);
+            const plain = stripCitations(r.text);
+            const text = plain.length > PLAN_MAX_CHARS ? plain.slice(0, PLAN_MAX_CHARS) + '…' : plain;
             this.plan = { text, at: new Date(now).toISOString(), goal: this.goal(), why, problem: cut(problem, 400), model: r.model, cost_usd: cost };
             this.ran = [];
             this._save();

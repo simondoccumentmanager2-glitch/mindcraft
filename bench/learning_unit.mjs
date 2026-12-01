@@ -655,6 +655,42 @@ try {
         await sleep(30);
         check(AL.lessons.length === n, 'an answer that only compares the tries is not kept');
     }
+    {
+        // A plan that followed a lesson counts toward keeping it: live on 1 Dec at 14:47:04 "Discard drops
+        // items at your feet..." went as "came up 0x", though his 14:39:33 plan had followed it.
+        check(lessonWorth({ confirmed: 1, used: 1 }) === 1 && lessonWorth({ confirmed: 2, reminded: 1, used: 2 }) === 5,
+            'each plan that followed a lesson counts 1, like coming up before acting');
+        ({ agent } = makeAgent());
+        const UL = new Learning(agent);
+        const DISCARD = 'Discard drops items at your feet. Discard junk away from your work site, or walk off before the next collect.';
+        UL.lessons = [{ text: DISCARD, confirmed: 1, created: new Date(Date.now() - 5 * 3600000).toISOString() }, { text: distinct(1), confirmed: 1 }];
+        check(UL.noteLessonsUsed([UL.lessons[0], UL.lessons[0], { text: 'not his' }]) === 1 && UL.lessons[0].used === 1 && !!UL.lessons[0].used_at && !UL.lessons[1].used,
+            'a plan that follows a lesson counts once for it, and nothing for a lesson he does not have');
+        UL.lessons = [UL.lessons[0], ...Array.from({ length: 29 }, (_, i) => ({ text: distinct(i + 1), confirmed: 1, created: new Date(Date.now() - 5 * 3600000 + i).toISOString() }))];
+        const log1 = console.log; const seen = []; console.log = (...a) => seen.push(a.join(' '));
+        try { UL.addLesson('Sleep in a bed at night so phantoms never spawn and the night passes.'); } finally { console.log = log1; }
+        check(UL.lessons.some(l => l.text === DISCARD) && UL.last_dropped?.text !== DISCARD, `with the list full, the lesson a plan followed stays (${UL.last_dropped?.text?.slice(0, 40)} went)`);
+        UL.lessons[0].used = 2; UL.lessons[0].created = new Date(Date.now() - 50 * 3600000).toISOString();
+        UL.lessons.slice(1).forEach(l => { l.reminded = 3; });
+        try { console.log = (...a) => seen.push(a.join(' ')); UL.addLesson('Put a torch on every sixth block of a long tunnel so mobs cannot spawn in it.'); } finally { console.log = log1; }
+        check(seen.some(m => m.includes('followed by 2 plans')), 'the log names the plans that followed one that went');
+        // An auto lesson sees the lessons it could go against: live at 14:47:04 one from code said water
+        // beside an ore is no reason to skip it, 11 minutes after his air ran out in a shaft dug beside water.
+        const SHAFT = "Before digging down to ore beside water, scan the column and confirm the ore's real y. Don't open a shaft next to a water pocket: it floods and traps you.";
+        const BL = new Learning(makeAgent().agent);
+        BL.lessons = [{ text: SHAFT }, { text: 'Sleep in a bed at night so phantoms never spawn.' }, { text: 'Craft beside a placed crafting table.' }];
+        const tries = "// skip the ore when water is next to it\nif (nextToWater(ore)) continue;\nawait skills.breakBlockAt(bot, ore.x, ore.y, ore.z); // dig down to the iron ore\nlog(bot, 'scan the column first');";
+        const near = BL.bearingLessons(`writing code for: mine the iron ore\n${tries}`, 5);
+        check(near.length === 1 && near[0].text === SHAFT, 'the lessons most of whose words are in the tries bear on them: ' + near.map(l => l.text.slice(0, 30)).join(' | '));
+        let ab; ({ agent: ab, calls } = makeAgent());
+        const AL2 = new Learning(ab);
+        AL2.lessons = [{ text: SHAFT }];
+        AL2.autoLesson('writing code for: mine the iron ore', tries + '\nCode threw: no path', tries.replace('if (nextToWater(ore)) continue;\n', '') + '\nGOAL CHECK PASS: 1 raw_iron');
+        await sleep(30);
+        check(calls.length === 1 && calls[0].user.includes('HIS LESSONS THAT BEAR ON IT:\n- ' + SHAFT)
+            && calls[0].system.includes('one try that worked doesn\'t make them wrong. If your lesson would go against one of them, end with\nLESSON: NONE'),
+            'the auto lesson is asked with the lessons it could go against, and says NONE rather than contradict one the tries do not show wrong');
+    }
     // An answer that isn't one short lesson with a cause is not kept (live 1 Dec 11:50:05).
     check(notALesson('The cause isn\'t shown in the output, but the second try used a different block.') && notALesson('It is unclear why the first try failed.')
         && notALesson('x'.repeat(250)) && !notALesson('Wheat must be ripe (age 7) before breaking it, or it drops only seeds.') && !notALesson(''),
