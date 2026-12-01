@@ -4382,7 +4382,8 @@ async function outOfWaterPlanned(bot, start, left, top) {
     }
     if (headUnderWater(bot)) await surfaceForAir(bot);
     const head = headUnderWater(bot) ? `, head under water, air ${bot.oxygenLevel ?? '?'} of 20` : ', head above the water';
-    const seen = spots.length ? `the nearest dry ground seen is ${Math.round(Math.hypot(spots[0].x - fp.x, spots[0].z - fp.z))} blocks away at (${spots[0].x}, ${spots[0].y}, ${spots[0].z})` : 'no dry ground within 64 blocks';
+    const dd = spots.length ? Math.round(Math.hypot(spots[0].x - fp.x, spots[0].z - fp.z)) : 0;
+    const seen = spots.length ? `the nearest dry ground seen is ${dd === 0 ? 'straight above you' : `${dd} block${dd === 1 ? '' : 's'} away`} at (${spots[0].x}, ${spots[0].y}, ${spots[0].z})` : 'no dry ground within 64 blocks';
     log(bot, `Could not get out of the water (${why}). You are at ${where(p)}${head}; ${seen}.${protectedHoldWords(bot)}`);
     if (top) ledger.record(bot, 'failed', 'get out of the water', p.floored(), why);
     return false;
