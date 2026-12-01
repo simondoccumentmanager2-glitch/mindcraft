@@ -95,5 +95,14 @@
       "A block name can say its state the way the game writes it: \"oak_stairs[facing=east,half=top]\", \"spruce_log[axis=x]\", \"oak_slab[type=top]\". placeBlock and buildPlan place it that way and pass only when the world shows that state. If a block type comes out turned wrong, he takes it down, places it again, and remembers how that block turns.",
       "New world.comparePlan(bot, plan) for code: checks a design against the world without changing anything, and lists the spots right, missing, wrong (another block, or the right block in the wrong state), and solid blocks inside the design's box that the design doesn't have."
     ]
+  },
+  {
+    "id": "309711c",
+    "at": "2026-12-01T15:20:00Z",
+    "changes": [
+      "Walks swim down and under things (under a wall, to a pond floor) only when he has the air for it, and a spot below a pond's surface is swum to instead of the shore; the result then says how many seconds of air he has. Swimming counts as 3 times a walked block, so walks go around ponds more.",
+      "!getOut in water comes up for air first (straight up, or swimming to the nearest air, or digging up through a roof over the water), then reaches any dry spot: swimming, then by putting a block into the water to climb onto or digging a step into a high bank. It watches his air on the way, and the unstuck mode no longer stops it.",
+      "The radar's IN WATER line gives the water's depth, bottom and top, whether something roofs it over, which way a current flows, the seconds of air left, and how high the nearest bank is. On land it names water right beside him: a block dug next to it lets it in."
+    ]
   }
 ]
