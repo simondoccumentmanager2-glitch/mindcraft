@@ -62,5 +62,14 @@
     "changes": [
       "A walk or !getOut that finds no way out while he is in or beside a protected area says so: walks never dig or place blocks inside one. The result gives the way out that way: !unprotectArea the area, and !protectArea it again with the same corners once he is out."
     ]
+  },
+  {
+    "id": "309711c",
+    "at": "2026-12-01T15:20:00Z",
+    "changes": [
+      "Walks swim down and under things (under a wall, to a pond floor) only when he has the air for it, and a spot below a pond's surface is swum to instead of the shore; the result then says how many seconds of air he has. Swimming counts as 3 times a walked block, so walks go around ponds more.",
+      "!getOut in water comes up for air first (straight up, or swimming to the nearest air, or digging up through a roof over the water), then reaches any dry spot: swimming, then by putting a block into the water to climb onto or digging a step into a high bank. It watches his air on the way, and the unstuck mode no longer stops it.",
+      "The radar's IN WATER line gives the water's depth, bottom and top, whether something roofs it over, which way a current flows, the seconds of air left, and how high the nearest bank is. On land it names water right beside him: a block dug next to it lets it in."
+    ]
   }
 ]
