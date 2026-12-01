@@ -4,6 +4,8 @@ import * as enchanting from './enchanting.js';
 import * as mc from "../../utils/mcdata.js";
 import * as world from "./world.js";
 import * as ledger from "./ledger.js";
+import { parseSpec, specText, blockProps, propMismatches, badProps } from "./block_spec.js";
+import fs from "fs";
 import * as sightings from "./sightings.js";
 import * as creatures from "./creatures.js";
 import pf from 'mineflayer-pathfinder';
@@ -1053,6 +1055,165 @@ async function breakBlockAtRaw(bot, x, y, z) {
 }
 
 
+// ---- Placing a block in a given state (which way it faces, upper or lower half, lying along an axis).
+// The game decides a placed block's state from how the player clicks: which way the player looks,
+// which face of which neighbour is clicked, and where on that face. This code knows no block's rule.
+// It tries a way that should work, reads the state the server gave the block, and keeps what it saw
+// per block type (bots/<name>/learned/placement.json), so a wrong guess is made once and fixed.
+const DIRS = {
+    north: new Vec3(0, 0, -1), south: new Vec3(0, 0, 1), east: new Vec3(1, 0, 0),
+    west: new Vec3(-1, 0, 0), up: new Vec3(0, 1, 0), down: new Vec3(0, -1, 0),
+};
+const dirName = (v) => Object.keys(DIRS).find(k => DIRS[k].equals(v));
+const OPPOSITE = { north: 'south', south: 'north', east: 'west', west: 'east', up: 'down', down: 'up' };
+// The ways a "facing" can follow from the click: the way the player looks, the other way, the face
+// clicked (pointing out of the neighbour clicked), or the other way from that.
+const FACING_RULES = {
+    look: (o) => o.look,
+    look_back: (o) => OPPOSITE[o.look],
+    face: (o) => o.face,
+    face_back: (o) => OPPOSITE[o.face],
+};
+const PLACEMENT_FILE = (bot) => `./bots/${bot.username}/learned/placement.json`;
+
+function placementMemory(bot) {
+    if (!bot._placement_memory) {
+        bot._placement_memory = {};
+        try {
+            const f = PLACEMENT_FILE(bot);
+            if (fs.existsSync(f)) bot._placement_memory = JSON.parse(fs.readFileSync(f, 'utf8')) || {};
+        } catch { bot._placement_memory = {}; }
+    }
+    return bot._placement_memory;
+}
+
+function rememberPlacement(bot, name, obs) {
+    const mem = placementMemory(bot);
+    const list = (mem[name] ||= []);
+    list.push(obs);
+    if (list.length > 12) list.splice(0, list.length - 12);
+    try {
+        const f = PLACEMENT_FILE(bot);
+        fs.mkdirSync(f.replace(/\/[^/]+$/, ''), { recursive: true });
+        fs.writeFileSync(f, JSON.stringify(mem, null, 1));
+    } catch { /* memory only */ }
+}
+
+// The facing rules still possible for a block type, given what was seen when placing it before.
+function facingRulesFor(bot, name) {
+    const seen = (placementMemory(bot)[name] || []).filter(o => o.facing);
+    const ok = Object.keys(FACING_RULES).filter(r => seen.every(o => FACING_RULES[r](o) === o.facing));
+    return ok.length ? ok : Object.keys(FACING_RULES); // nothing fits (the game's rule is odd): start over
+}
+
+// Ways to click for a wanted state, best first: [{ ref, face (Vec3 out of ref), look (dir name), half }].
+function placementOptions(bot, name, props, dest) {
+    const rules = facingRulesFor(bot, name);
+    const out = [];
+    for (const [fname, d] of Object.entries(DIRS)) {
+        const ref = bot.blockAt(dest.minus(d));
+        if (!ref || ledger.isEmptyBlock(ref.name)) continue;
+        const face = fname; // the face clicked points from ref toward dest
+        let score = 0;
+        // Facing: the look direction is free, the face is not. Count the rules this click satisfies.
+        let look = null;
+        if (props.facing && DIRS[props.facing]) {
+            const want = props.facing;
+            const looks = Object.keys(DIRS);
+            let best = -1;
+            // Rules still possible, the commoner ones weighing a little more when nothing is known yet.
+            const prior = { look: 1, look_back: 0.9, face: 0.8, face_back: 0.7 };
+            const total = rules.reduce((a, r) => a + prior[r], 0);
+            for (const l of looks) {
+                if ((l === 'up' || l === 'down') && want !== 'up' && want !== 'down') continue;
+                const n = rules.filter(r => FACING_RULES[r]({ look: l, face }) === want).reduce((a, r) => a + prior[r], 0);
+                if (n > best) { best = n; look = l; }
+            }
+            score += best * 10 / total;
+        }
+        // Axis: a log lies along the axis of the face clicked.
+        if (props.axis) score += (props.axis === 'y' ? fname === 'up' || fname === 'down' : props.axis === 'x' ? fname === 'east' || fname === 'west' : fname === 'north' || fname === 'south') ? 10 : 0;
+        // Upper or lower half: from the face clicked, or where on a side face.
+        const halfWant = props.half === 'top' || props.type === 'top' ? 'top' : props.half === 'bottom' || props.type === 'bottom' ? 'bottom' : null;
+        let half;
+        if (halfWant) {
+            if (fname === 'up') score += halfWant === 'bottom' ? 6 : -10;      // clicked the top of the block below
+            else if (fname === 'down') score += halfWant === 'top' ? 6 : -10;  // clicked the underside of the block above
+            else { half = halfWant; score += 5; }
+        }
+        if (!look) look = fname === 'up' || fname === 'down' ? null : fname; // default: look the way of placing
+        out.push({ ref, face: d, faceName: fname, look, half, score });
+    }
+    return out.sort((a, b) => b.score - a.score);
+}
+
+async function clickToPlace(bot, block_item, opt, dest) {
+    await bot.equip(block_item, 'hand');
+    if (opt.look) {
+        const eye = bot.entity.position.offset(0, bot.entity.height, 0);
+        await bot.lookAt(eye.plus(DIRS[opt.look].scaled(5)), true);
+    } else {
+        await bot.lookAt(opt.ref.position.offset(0.5, 0.5, 0.5), true);
+    }
+    await new Promise(r => setTimeout(r, 120)); // let the look reach the server before the click
+    const interactable = /crafting_table|chest|barrel|furnace|smoker|anvil|table|door|gate|trapdoor|bed|lever|button|shulker|hopper|dispenser|dropper|loom|grindstone|stonecutter|cartography|smithing|enchanting|brewing|beacon|note_block|repeater|comparator|bell|cake|composter|lectern/.test(opt.ref.name);
+    if (interactable) bot.setControlState('sneak', true);
+    try {
+        await bot._placeBlockWithOptions(opt.ref, opt.face, { half: opt.half, forceLook: 'ignore', swingArm: 'right' });
+    } finally {
+        if (interactable) bot.setControlState('sneak', false);
+    }
+    await new Promise(r => setTimeout(r, 200));
+    return bot.blockAt(dest);
+}
+
+// Places name at dest so that it gets props. Returns true when the block there has them.
+async function placeInState(bot, name, props, dest, block_item) {
+    const want = specText(name, props);
+    for (let attempt = 0; attempt < 2; attempt++) {
+        const opts = placementOptions(bot, name, props, dest);
+        if (!opts.length) {
+            log(bot, `Cannot place ${want} at ${dest}: nothing to place on.`);
+            return false;
+        }
+        const opt = opts[0];
+        let now;
+        try {
+            now = await clickToPlace(bot, block_item, opt, dest);
+        } catch (err) {
+            now = bot.blockAt(dest);
+            if (!now || now.name !== name) {
+                log(bot, `Failed to place ${want} at ${dest}${now && !ledger.isEmptyBlock(now.name) ? `: ${now.name} is there now` : ''}.`);
+                return false;
+            }
+        }
+        if (!now || now.name !== name) {
+            log(bot, `Failed to place ${want} at ${dest}: ${now?.name ?? 'nothing'} is there.`);
+            return false;
+        }
+        const got = blockProps(now);
+        if (props.facing && got.facing && opt.look) rememberPlacement(bot, name, { look: opt.look, face: opt.faceName, facing: got.facing });
+        const wrong = propMismatches(now, props);
+        if (!wrong.length) {
+            log(bot, `Placed ${want} at ${dest}.`);
+            return true;
+        }
+        const says = wrong.map(w => `${w.key} ${w.now} (wanted ${w.want})`).join(', ');
+        // Only what the click decides is worth a second try; the rest (stairs' shape, a door's hinge,
+        // fences' links) follows from the neighbours.
+        const fixable = wrong.some(w => ['facing', 'half', 'type', 'axis'].includes(w.key));
+        const haveMore = (world.getInventoryCounts(bot)[block_item.name] || 0) > 0;
+        if (attempt === 0 && fixable && haveMore && await breakBlockAt(bot, dest.x, dest.y, dest.z)) {
+            log(bot, `Placed ${name} at ${dest} but it came out ${says}; took it down to place it again.`);
+            await new Promise(r => setTimeout(r, 250));
+            continue;
+        }
+        log(bot, `Placed ${name} at ${dest}, but it is ${says}.` + (fixable ? '' : ' That part follows from the blocks next to it, not from how it is placed.'));
+        return false;
+    }
+    return false;
+}
+
 async function placeBlockRaw(bot, blockType, x, y, z, placeOn='bottom', dontCheat=false) {
     /**
      * Place the given block type at the given position. It will build off from any adjacent blocks. Will fail if there is a block in the way or nothing to build off of.
@@ -1075,6 +1236,23 @@ async function placeBlockRaw(bot, blockType, x, y, z, placeOn='bottom', dontChea
     if (blockType === 'air') {
         log(bot, `Placing air (removing block) at ${target_dest}.`);
         return await breakBlockAt(bot, x, y, z);
+    }
+    // A block in a given state: "oak_stairs[facing=east,half=top]".
+    const spec = parseSpec(blockType);
+    const wantProps = spec.props;
+    const hasState = Object.keys(wantProps).length > 0;
+    if (hasState) {
+        const bad = badProps(bot.registry, spec.name, wantProps);
+        if (bad.length) {
+            log(bot, `Cannot place ${blockType}: ${bad.join('; ')}.`);
+            return false;
+        }
+        if (bot.modes.isOn('cheat') && !dontCheat) {
+            bot.chat(`/setblock ${target_dest.x} ${target_dest.y} ${target_dest.z} ${specText(spec.name, wantProps)}`);
+            log(bot, `Used /setblock to place ${blockType} at ${target_dest}.`);
+            return true;
+        }
+        blockType = spec.name;
     }
 
     if (bot.modes.isOn('cheat') && !dontCheat) {
@@ -1145,7 +1323,7 @@ async function placeBlockRaw(bot, blockType, x, y, z, placeOn='bottom', dontChea
     }
 
     const targetBlock = bot.blockAt(target_dest);
-    if (targetBlock.name === blockType || (targetBlock.name === 'grass_block' && blockType === 'dirt')) {
+    if ((targetBlock.name === blockType && (!hasState || propMismatches(targetBlock, wantProps).length === 0)) || (targetBlock.name === 'grass_block' && blockType === 'dirt')) {
         log(bot, `${blockType} already at ${targetBlock.position}.`);
         return false;
     }
@@ -1232,6 +1410,8 @@ async function placeBlockRaw(bot, blockType, x, y, z, placeOn='bottom', dontChea
         bot.pathfinder.setMovements(movements);
         if (!await walkWithin(bot, new pf.goals.GoalNear(pos.x, pos.y, pos.z, 4), `within reach of (${pos.x}, ${pos.y}, ${pos.z}) to place ${blockType}`)) return false;
     }
+
+    if (hasState) return await placeInState(bot, blockType, wantProps, target_dest, block_item);
 
     // will throw error if an entity is in the way, and sometimes even if the block was placed
     try {
@@ -3226,7 +3406,9 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dont
         /**
      * Place the given block type at the given position. It will build off from any adjacent blocks. Will fail if there is a block in the way or nothing to build off of.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
-     * @param {string} blockType, the type of block to place, which can be a block or item name.
+     * @param {string} blockType, the type of block to place, which can be a block or item name. It can
+     *   name the state the block must end up in, the way the game writes it: "oak_stairs[facing=east,half=top]",
+     *   "oak_log[axis=x]", "oak_slab[type=top]". Then it is only placed (true) when it has that state.
      * @param {number} x, the x coordinate of the block to place.
      * @param {number} y, the y coordinate of the block to place.
      * @param {number} z, the z coordinate of the block to place.
@@ -3237,6 +3419,7 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dont
      * let p = world.getPosition(bot);
      * await skills.placeBlock(bot, "oak_log", p.x + 2, p.y, p.x);
      * await skills.placeBlock(bot, "torch", p.x + 1, p.y, p.x, 'side');
+     * await skills.placeBlock(bot, "oak_stairs[facing=north,half=bottom]", p.x, p.y, p.z + 3);
      **/
     // Planting: a crop is placed as its seed item, and on top of farmland, never in its place.
     // The old code broke the farmland "in the way" when asked to put seeds at the soil's spot.
@@ -3270,6 +3453,13 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dont
         // the granite he asked for), so then only the block's own name counts.
         const own = (b) => blockType === 'air' ? ledger.isEmptyBlock(b.name) : ledger.placedNameMatches(blockType, b.name);
         if (seen.ok && (ret || ret === undefined || cheat || (before !== seen.block.name && own(seen.block)))) {
+            // A block asked for in a given state passes only in that state.
+            const wrongState = blockType === 'air' ? [] : propMismatches(seen.block, parseSpec(blockType).props);
+            if (wrongState.length) {
+                const why = `it is there but ${wrongState.map(w => `${w.key} is ${w.now}, not ${w.want}`).join(', ')}`;
+                if (top) ledger.record(bot, 'failed', what, pos, why);
+                return false;
+            }
             if (top) ledger.record(bot, 'ok', what, pos);
             return true;
         }
@@ -3806,7 +3996,9 @@ export async function buildPlan(bot, plan, timeLimitSeconds=600, onlyEmpty=false
      * goal check. Block 'air' clears a spot, 'farmland' tills it, 'water' pours water. Calling it
      * again with the same plan continues where it stopped. Up to 2000 spots per call.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
-     * @param {Object[]} plan, the spots: [{x, y, z, block}, ...]. skills.planBox makes boxes.
+     * @param {Object[]} plan, the spots: [{x, y, z, block}, ...]. skills.planBox makes boxes. A block
+     *   can name its state the way the game writes it, and the spot is right only in that state:
+     *   'oak_stairs[facing=east,half=top]', 'spruce_log[axis=x]', 'stone_brick_slab[type=top]'.
      * @param {number} timeLimitSeconds, stop after this long and report what is left. Defaults to 600.
      * @param {boolean} onlyEmpty, true to fill only empty spots (air, water, grass) and leave any
      *   other block that is already there alone. Defaults to false (wrong blocks are replaced).
@@ -3829,6 +4021,12 @@ export async function buildPlan(bot, plan, timeLimitSeconds=600, onlyEmpty=false
         spots.set(`${s.x},${s.y},${s.z}`, s);
     }
     const all = [...spots.values()];
+    // States the game doesn't have ("oak_stairs[facing=up]") would fail on every spot: say so once.
+    const badSpecs = [...new Set(all.map(s => s.block))].flatMap(b => { const sp = parseSpec(b); return badProps(bot.registry, sp.name, sp.props); });
+    if (badSpecs.length) {
+        log(bot, `buildPlan: the plan asks for states that don't exist: ${badSpecs.slice(0, 5).join('; ')}. Nothing was built.`);
+        return { done: false, total: all.length, left: all, missing: {} };
+    }
     if (all.length > 2000) {
         log(bot, `Plan has ${all.length} spots; split it into parts of at most 2000.`);
         return { done: false, total: all.length, left: all, missing: {} };
@@ -3845,14 +4043,20 @@ export async function buildPlan(bot, plan, timeLimitSeconds=600, onlyEmpty=false
             all.splice(0, all.length, ...all.filter(s => !keptKeys.has(`${s.x},${s.y},${s.z}`)));
         }
     }
-    const isRight = (s) => planMatches(s.block, nameAt(s));
+    // A spot asked for in a given state ("oak_stairs[facing=east]") is right only in that state.
+    const isRight = (s) => {
+        if (!planMatches(s.block, nameAt(s))) return false;
+        const props = parseSpec(s.block).props;
+        return !Object.keys(props).length || propMismatches(bot.blockAt(new Vec3(s.x, s.y, s.z)), props).length === 0;
+    };
 
     // Materials: say upfront what's short, then build what we can.
     const need = {};
     for (const s of all) {
         if (isRight(s) || s.block === 'air') continue;
-        const item = s.block === 'farmland' ? null : s.block === 'water' ? 'water_bucket'
-            : s.block === 'redstone_wire' ? 'redstone' : CROP_SEED[s.block] || s.block;
+        const base = parseSpec(s.block).name;
+        const item = base === 'farmland' ? null : base === 'water' ? 'water_bucket'
+            : base === 'redstone_wire' ? 'redstone' : CROP_SEED[base] || base;
         if (item && item !== 'water_bucket') need[item] = (need[item] || 0) + 1;
     }
     const have = world.getInventoryCounts(bot);
@@ -3896,7 +4100,7 @@ export async function buildPlan(bot, plan, timeLimitSeconds=600, onlyEmpty=false
             if (bot.interrupt_code) { log(bot, 'buildPlan interrupted.'); break; }
             if (Date.now() > deadline) { timedOut = true; break; }
             if (isRight(s)) continue;
-            const item = CROP_SEED[s.block] || s.block;
+            const item = CROP_SEED[parseSpec(s.block).name] || parseSpec(s.block).name;
             if (missing[item] && !(world.getInventoryCounts(bot)[item] > 0)) {
                 lastReason.set(s, `no ${item} left`);
                 continue;

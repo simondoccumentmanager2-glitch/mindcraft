@@ -2,6 +2,8 @@ import pf from 'mineflayer-pathfinder';
 import { safeMovements } from './movement_rules.js';
 import * as mc from '../../utils/mcdata.js';
 import { Vec3 } from 'vec3';
+import { parseSpec, propMismatches } from './block_spec.js';
+import { placedNameMatches } from './ledger.js';
 
 
 export function getNearestFreeSpace(bot, size=1, distance=8) {
@@ -570,6 +572,144 @@ export function renderBox(bot, x1, y1, z1, x2, y2, z2, maxBlocks = 600) {
     }
     return lines.join('\n') + '\nLegend: .=air ?=not loaded ' + Object.keys(legend).map(k => `${k}=${legend[k]}`).join(' ')
         + describeShape(bot, xa, ya, za, xb, yb, zb);
+}
+
+export function comparePlan(bot, plan, extras = true) {
+    /**
+     * Check a design against the world without changing anything: which spots of the plan are right,
+     * which are missing (empty) or wrong (another block, or the right block in the wrong state), and,
+     * with extras, the solid blocks inside the plan's box that the plan doesn't list. Use it after
+     * building in several steps, or to see how far a build is from the design you wrote.
+     * @param {Bot} bot - The bot.
+     * @param {Object[]} plan - The design: [{x, y, z, block}], block as for skills.buildPlan (states allowed).
+     * @param {boolean} extras - Also list unplanned solid blocks inside the plan's box. Defaults to true.
+     * @returns {{right:number, total:number, missing:Object[], wrong:Object[], extra:Object[], text:string}}
+     * @example
+     * const c = world.comparePlan(bot, design);
+     * log(bot, c.text);
+     **/
+    const spots = new Map();
+    for (const p of plan || []) {
+        if (p == null || p.x == null || p.y == null || p.z == null || !p.block) continue;
+        spots.set(`${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`, { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z), block: String(p.block) });
+    }
+    const empty = (n) => !n || SEE_THROUGH.has(n) || n === 'water';
+    const missing = [], wrong = [], extra = [];
+    let right = 0;
+    for (const s of spots.values()) {
+        const b = bot.blockAt(new Vec3(s.x, s.y, s.z));
+        const { name, props } = parseSpec(s.block);
+        const now = b ? b.name : 'unloaded';
+        if (name === 'air') { if (b && SEE_THROUGH.has(b.name)) right++; else wrong.push({ ...s, now }); continue; }
+        if (b && (b.name === name || placedNameMatches(name, b.name))) {
+            const off = propMismatches(b, props);
+            if (!off.length) right++;
+            else wrong.push({ ...s, now: `${b.name} with ${off.map(o => `${o.key}=${o.now}`).join(',')}` });
+        } else if (b && empty(b.name)) missing.push({ ...s, now });
+        else wrong.push({ ...s, now });
+    }
+    if (extras && spots.size) {
+        const v = [...spots.values()];
+        const lo = (k) => Math.min(...v.map(p => p[k])), hi = (k) => Math.max(...v.map(p => p[k]));
+        const volume = (hi('x') - lo('x') + 1) * (hi('y') - lo('y') + 1) * (hi('z') - lo('z') + 1);
+        if (volume <= 40000) for (let y = lo('y'); y <= hi('y'); y++) for (let x = lo('x'); x <= hi('x'); x++) for (let z = lo('z'); z <= hi('z'); z++) {
+            if (spots.has(`${x},${y},${z}`)) continue;
+            const b = bot.blockAt(new Vec3(x, y, z));
+            if (b && !SEE_THROUGH.has(b.name) && b.name !== 'water' && b.name !== 'lava') extra.push({ x, y, z, now: b.name });
+        }
+    }
+    const show = (l, f) => l.slice(0, 15).map(f).join(' ') + (l.length > 15 ? ` ...and ${l.length - 15} more` : '');
+    let text = `DESIGN CHECK: ${right} of ${spots.size} spots right.`;
+    if (missing.length) text += `\nMissing (${missing.length}): ` + show(missing, s => `${s.block}@(${s.x},${s.y},${s.z})`);
+    if (wrong.length) text += `\nWrong (${wrong.length}): ` + show(wrong, s => `(${s.x},${s.y},${s.z}) is ${s.now}, want ${s.block}`);
+    if (extra.length) text += `\nNot in the design but inside its box (${extra.length}): ` + show(extra, s => `${s.now}@(${s.x},${s.y},${s.z})`);
+    return { right, total: spots.size, missing, wrong, extra, text };
+}
+
+export function viewArea(bot, x1, y1, z1, x2, y2, z2) {
+    /**
+     * See a build the way a player walking around it does: a view from above and a view from each
+     * side (north, south, east, west), each cell the nearest block seen from that side, with a legend.
+     * Reads the world only. Free. Up to 40 blocks across and 32 high.
+     * @param {Bot} bot - The bot.
+     * @param {number} x1, y1, z1, x2, y2, z2 - Opposite corners of the area.
+     * @returns {string} The views.
+     * @example
+     * log(bot, world.viewArea(bot, -580, 63, -750, -568, 72, -740));
+     **/
+    const [xa, xb] = [Math.min(x1, x2), Math.max(x1, x2)].map(Math.floor);
+    const [ya, yb] = [Math.min(y1, y2), Math.max(y1, y2)].map(Math.floor);
+    const [za, zb] = [Math.min(z1, z2), Math.max(z1, z2)].map(Math.floor);
+    const dx = xb - xa + 1, dy = yb - ya + 1, dz = zb - za + 1;
+    if (dx > 40 || dz > 40 || dy > 32) return `That area is ${dx} x ${dy} x ${dz} (x, y, z); view at most 40 across and 32 high at a time.`;
+    const legend = {};
+    const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+    const cache = new Map();
+    const at = (x, y, z) => {
+        const k = `${x},${y},${z}`;
+        if (!cache.has(k)) cache.set(k, bot.blockAt(new Vec3(x, y, z)));
+        return cache.get(k);
+    };
+    const isOpen = (b) => b && (SEE_THROUGH.has(b.name));
+    const code = (b) => {
+        if (!b) return '?';
+        if (isOpen(b)) return '.';
+        let key = b.name;
+        try { // the parts of a shape that change how it looks: stairs' and slabs' halves, which way it faces
+            const p = b.getProperties?.() || {};
+            const w = [];
+            if (p.half === 'top' || p.type === 'top') w.push('upper');
+            if (p.type === 'double') w.push('double');
+            if (typeof p.facing === 'string' && /stairs|door|trapdoor|gate/.test(b.name)) w.push(`facing ${p.facing}`);
+            if (typeof p.axis === 'string' && p.axis !== 'y' && /log|wood|stem|pillar|basalt|hay/.test(b.name)) w.push(`lying along ${p.axis}`);
+            if ('open' in p && /door|gate/.test(b.name)) w.push(p.open === true || p.open === 'true' ? 'open' : 'closed');
+            if (w.length) key += ` (${w.join(', ')})`;
+        } catch { /* no state */ }
+        for (const k of Object.keys(legend)) if (legend[k] === key) return k;
+        const k = letters[Object.keys(legend).length] || '#';
+        legend[k] = key;
+        return k;
+    };
+    // The first block along a line of sight, from `from` toward `to` (inclusive), or '.' if none.
+    const firstAlong = (cells) => {
+        for (const [x, y, z] of cells) {
+            const b = at(x, y, z);
+            if (!b) return '?';
+            if (!isOpen(b)) return code(b);
+        }
+        return '.';
+    };
+    const range = (a, b) => { const r = []; if (a <= b) for (let i = a; i <= b; i++) r.push(i); else for (let i = a; i >= b; i--) r.push(i); return r; };
+    const out = [`VIEWS of x${xa}..${xb} y${ya}..${yb} z${za}..${zb} (north is -z, east is +x). Each cell is the nearest block seen from that side; . is open.`];
+
+    // From above: rows north to south, columns west to east, and the height of the top block.
+    const heights = [];
+    out.push(`\nFrom above (rows z${za}..${zb} north to south, columns x${xa}..${xb} west to east):`);
+    for (const z of range(za, zb)) {
+        let row = '', hrow = '';
+        for (const x of range(xa, xb)) {
+            let found = null;
+            for (const y of range(yb, ya)) { const b = at(x, y, z); if (!b) { found = { c: '?', y: null }; break; } if (!isOpen(b)) { found = { c: code(b), y }; break; } }
+            row += found ? found.c : '.';
+            hrow += found && found.y != null ? (found.y - ya).toString(36) : '.';
+        }
+        out.push(`z${z}: ${row}`);
+        heights.push(`z${z}: ${hrow}`);
+    }
+    out.push(`Height of the top block above y${ya} (0-9 then a=10, b=11...):`, ...heights);
+
+    const side = (title, cols, colLabel, line) => {
+        out.push(`\n${title}:`);
+        for (const y of range(yb, ya)) out.push(`y${y}: ${cols.map(c => firstAlong(line(c, y))).join('')}`);
+        out.push(`     ${colLabel}`);
+    };
+    // A viewer standing south of it looks north: west is on the left.
+    side('From the south (looking north)', range(xa, xb), `columns x${xa}..${xb}, west on the left`, (x, y) => range(zb, za).map(z => [x, y, z]));
+    side('From the north (looking south)', range(xb, xa), `columns x${xb}..${xa}, east on the left`, (x, y) => range(za, zb).map(z => [x, y, z]));
+    side('From the east (looking west)', range(zb, za), `columns z${zb}..${za}, south on the left`, (z, y) => range(xb, xa).map(x => [x, y, z]));
+    side('From the west (looking east)', range(za, zb), `columns z${za}..${zb}, north on the left`, (z, y) => range(xa, xb).map(x => [x, y, z]));
+    out.push('\nLegend: .=open ?=not loaded ' + Object.keys(legend).map(k => `${k}=${legend[k]}`).join(' '));
+    return out.join('\n');
 }
 
 // A plain-words reading of a box, so the model doesn't have to decode the grid: per y level, where

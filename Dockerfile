@@ -42,4 +42,8 @@ RUN mkdir -p /app/.bot-templates && cp bots/execTemplate.js bots/lintTemplate.js
 # node main.js runs as the container's main process (exec, not npm start), so it gets the SIGTERM
 # that stops the container and can let the agents save first: npm passed it to the "sh -c" it runs,
 # which ended without passing it on.
-CMD ["sh", "-c", "mkdir -p bots && cp -f /app/.bot-templates/*.js bots/ && exec node main.js"]
+#
+# Sight (allow_vision): the camera renders with WebGL, which needs a display. A virtual one (Xvfb)
+# runs in the background; node still gets the SIGTERM. If Xvfb can't start, the bot runs without
+# sight and says so when asked to look.
+CMD ["sh", "-c", "mkdir -p bots && cp -f /app/.bot-templates/*.js bots/ && (Xvfb :99 -screen 0 1280x1024x24 -nolisten tcp >/dev/null 2>&1 &) && export DISPLAY=:99 && exec node main.js"]
