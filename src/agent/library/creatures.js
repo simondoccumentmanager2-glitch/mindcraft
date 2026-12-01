@@ -5,6 +5,7 @@
 // walked 330 blocks with a cow on a lead that broke on the way, lost it twice more by walking faster
 // than it could follow, said "the cow isn't following" while it was 2 blocks away, and learned each
 // time only from Simon.
+import { readFileSync, writeFileSync, mkdirSync } from 'fs';
 
 export const RANGE = 32;          // the radar and !entities reach as far as !searchForEntity's smallest search did
 const MAX_LINES = 8;              // nearest first, his own creatures before them; the rest as counts
@@ -14,6 +15,32 @@ export const FALL_BEHIND = 7;     // a walk stops for a follower farther than th
 const CAUGHT_UP = 4.5;
 export const WAIT_MS = 10000;     // how long a walk waits for a follower to catch up
 const LIVING = new Set(['mob', 'animal', 'hostile', 'passive', 'water_creature', 'ambient', 'living']);
+const KEEP_MS = 24 * 3600000;     // the creatures he worked with are kept for a day, across restarts
+const TEMPT_RANGE = 10;           // farm animals walk after the food they like in a player's hand within 10 blocks
+
+// What each kind walks after in a player's hand, fed before or not (Minecraft's tempt items). Live on
+// 1 Dec at 13:00 he led a cow he had never fed by holding wheat, and his walks didn't pace for it.
+const HORSE_TREATS = ['golden_carrot', 'golden_apple', 'enchanted_golden_apple'];
+const TEMPTED_BY = {
+    cow: ['wheat'], mooshroom: ['wheat'], sheep: ['wheat'], goat: ['wheat'],
+    pig: ['carrot', 'potato', 'beetroot', 'carrot_on_a_stick'],
+    chicken: ['wheat_seeds', 'melon_seeds', 'pumpkin_seeds', 'beetroot_seeds', 'torchflower_seeds', 'pitcher_pod'],
+    rabbit: ['carrot', 'golden_carrot', 'dandelion'],
+    horse: HORSE_TREATS, donkey: HORSE_TREATS, mule: HORSE_TREATS,
+    cat: ['cod', 'salmon'], ocelot: ['cod', 'salmon'],
+    turtle: ['seagrass'], panda: ['bamboo'], frog: ['slime_ball'], camel: ['cactus'],
+    sniffer: ['torchflower_seeds'], armadillo: ['spider_eye'], axolotl: ['tropical_fish_bucket'],
+    strider: ['warped_fungus', 'warped_fungus_on_a_stick'],
+};
+export function tempts(name, item) {
+    return !!item && !!TEMPTED_BY[name]?.includes(item);
+}
+
+// Following him now: on his lead, or near enough while he holds food it walks after (one he fed it,
+// or one its kind likes).
+function lured(bot, e, info, d, held = bot.heldItem?.name || null) {
+    return isLeashedTo(bot, e) || (!!held && d <= TEMPT_RANGE && (info?.item === held || tempts(e.name, held)));
+}
 
 export function compass(dx, dz) {
     const deg = (Math.atan2(dz, dx) * 180 / Math.PI + 360) % 360; // 0 = east (+x), 90 = south (+z)
@@ -60,7 +87,7 @@ export function watch(bot) {
             bot._lead_log.push({ id: e.id, name: e.name, on: false, at: e.position?.clone?.() || null, dist: d, t: Date.now() });
             if (bot._lead_log.length > 100) bot._lead_log.splice(0, 50);
             const p = bot._in_play.get(e.id);
-            if (p) p.lead = false;
+            if (p) { p.lead = false; saveSoon(bot); }
         } catch { /* ignore */ }
     });
     bot.on('entityGone', (e) => {
@@ -71,6 +98,7 @@ export function watch(bot) {
             p.last = e.position?.clone?.() || p.last;
             const v = e.velocity;
             p.heading = v && Math.hypot(v.x, v.z) > 0.005 ? compass(v.x, v.z) : null;
+            saveSoon(bot);
         } catch { /* ignore */ }
     });
 }
@@ -81,12 +109,70 @@ export function noteInPlay(bot, entity, item = null) {
     bot._in_play ??= new Map();
     const prev = bot._in_play.get(entity.id);
     const food = item && item !== 'lead' ? item : (prev?.item ?? null);
-    bot._in_play.set(entity.id, { id: entity.id, name: entity.name, item: food, lead: prev?.lead || false,
-        t: Date.now(), gone: null, last: entity.position?.clone?.() || null, heading: null });
+    bot._in_play.set(entity.id, { id: entity.id, uuid: entity.uuid || prev?.uuid || null, name: entity.name, item: food,
+        lead: prev?.lead || false, t: Date.now(), gone: null, last: entity.position?.clone?.() || null, heading: null });
     if (bot._in_play.size > 50) {
         const oldest = [...bot._in_play.values()].sort((a, b) => a.t - b.t)[0];
         bot._in_play.delete(oldest.id);
     }
+    saveSoon(bot);
+}
+
+// The creatures he worked with are kept in bots/<name>/creatures.json by each creature's lasting id
+// (its uuid), and known again when they come into view: after a restart, or when one comes back
+// with a new entity number (its chunk unloaded and loaded again). Live on 1 Dec at 12:59, right
+// after a restart, "!searchForEntity cow" walked him back to the two cows stuck in a pit that he had
+// worked with before it.
+export function init(bot, name) {
+    if (!bot || bot._creatures_file) return;
+    bot._creatures_file = `./bots/${name}/creatures.json`;
+    bot._in_play ??= new Map();
+    bot._in_play_saved = new Map();
+    try {
+        const data = JSON.parse(readFileSync(bot._creatures_file, 'utf8'));
+        for (const p of data.worked || []) {
+            if (!p?.uuid || !(Date.now() - p.t < KEEP_MS)) continue;
+            bot._in_play_saved.set(p.uuid, { ...p, id: null, gone: null, heading: null });
+        }
+        if (bot._in_play_saved.size) console.log(`Creatures: remembered ${bot._in_play_saved.size} you worked with.`);
+    } catch { /* none yet */ }
+    if (typeof bot.on === 'function') bot.on('entitySpawn', (e) => { try { adopt(bot, e); } catch { /* ignore */ } });
+    for (const e of Object.values(bot.entities || {})) adopt(bot, e);
+}
+
+function adopt(bot, e) {
+    if (!e?.uuid || e.type === 'player' || !bot._in_play) return;
+    if (bot._in_play.get(e.id)?.uuid === e.uuid) return;
+    let p = bot._in_play_saved?.get(e.uuid);
+    if (p) bot._in_play_saved.delete(e.uuid);
+    else {
+        for (const q of bot._in_play.values()) {
+            if (q.uuid === e.uuid && q.id !== e.id) { p = q; bot._in_play.delete(q.id); break; }
+        }
+    }
+    if (!p) return;
+    Object.assign(p, { id: e.id, name: e.name || p.name, gone: null, heading: null });
+    bot._in_play.set(e.id, p);
+}
+
+function saveSoon(bot) {
+    if (!bot._creatures_file || bot._creatures_save) return;
+    bot._creatures_save = setTimeout(() => { bot._creatures_save = null; save(bot); }, 2000);
+    bot._creatures_save.unref?.();
+}
+
+export function save(bot) {
+    if (!bot?._creatures_file) return;
+    const now = Date.now();
+    const all = [...(bot._in_play?.values() || []), ...(bot._in_play_saved?.values() || [])]
+        .filter(p => p.uuid && now - p.t < KEEP_MS)
+        .sort((a, b) => b.t - a.t).slice(0, 50)
+        .map(p => ({ uuid: p.uuid, name: p.name, item: p.item || null, lead: !!p.lead, t: p.t,
+            last: p.last ? { x: Math.floor(p.last.x), y: Math.floor(p.last.y), z: Math.floor(p.last.z) } : null }));
+    try {
+        mkdirSync(bot._creatures_file.replace(/\/[^/]+$/, ''), { recursive: true });
+        writeFileSync(bot._creatures_file, JSON.stringify({ v: 1, worked: all }));
+    } catch (err) { console.log('Creatures: could not save:', err.message); }
 }
 
 // A creature he has worked with this session (on his lead, used something on, or went to with a
@@ -102,27 +188,28 @@ function howWorked(p) {
     return p.lead ? 'had on your lead' : p.item ? `used ${p.item} on` : 'went to with a search';
 }
 
-// The creatures he works with that are in view: on his lead, or used something on in the last 10 minutes.
+// The creatures he works with that are in view: on his lead, used something on (or gone to) in the
+// last 10 minutes, or following the food in his hand however long ago he started with it.
 export function inPlay(bot, now = Date.now()) {
     const out = [];
+    const me = bot.entity?.position;
     for (const p of bot._in_play?.values() || []) {
         const e = bot.entities?.[p.id];
         if (!e?.position || p.gone) continue;
         const leashed = isLeashedTo(bot, e);
-        if (!leashed && now - p.t > IN_PLAY_MS) continue;
+        if (!leashed && now - p.t > IN_PLAY_MS && !(me && lured(bot, e, p, e.position.distanceTo(me)))) continue;
         out.push({ e, info: p, leashed });
     }
     return out;
 }
 
-// Creatures following him now: on his lead, or within `near` blocks while he holds the food he gave
-// them (farm animals follow that food in a player's hand, within 10 blocks). A walk counts only ones
-// close by (6), so a cow he fed and left grazing doesn't hold up his next walk.
+// Creatures of his following him now: on his lead, or within `near` blocks while he holds food they
+// walk after (farm animals follow it in a player's hand within 10 blocks, fed before or not). A walk
+// counts only ones close by (6), so a cow he fed and left grazing doesn't hold up his next walk.
 export function followers(bot, { near = 10 } = {}) {
     const me = bot.entity?.position;
     if (!me) return [];
-    const held = bot.heldItem?.name || null;
-    return inPlay(bot).filter(({ e, info, leashed }) => leashed || (held && info.item === held && e.position.distanceTo(me) <= near));
+    return inPlay(bot).filter(({ e, info, leashed }) => leashed || (e.position.distanceTo(me) <= near && lured(bot, e, info, e.position.distanceTo(me))));
 }
 
 function isBaby(e) {
@@ -146,11 +233,11 @@ function describe(bot, e, d, extra) {
     if (isLeashedTo(bot, e)) state.push('on your lead');
     else {
         const p = bot._in_play?.get(e.id);
-        if (p && Date.now() - p.t <= IN_PLAY_MS && p.item) {
-            const held = bot.heldItem?.name;
-            state.push(held === p.item && d <= 10 ? `following you (it follows the ${p.item} in your hand within 10 blocks)`
-                : `you used ${p.item} on it ${ago(p.t)}${held === p.item ? '' : `; it follows only while you hold ${p.item}`}`);
-        } else if (p) state.push(`one you ${howWorked(p)} ${ago(p.t)}`); // still his, after the 10 minutes
+        const held = bot.heldItem?.name || null;
+        const fresh = p && Date.now() - p.t <= IN_PLAY_MS && p.item;
+        if (lured(bot, e, p, d, held)) state.push(`following you (it follows the ${held} in your hand within ${TEMPT_RANGE} blocks)`);
+        else if (fresh) state.push(`you used ${p.item} on it ${ago(p.t)}${held === p.item ? '' : `; it follows only while you hold ${p.item}`}`);
+        if (p && !fresh) state.push(`one you ${howWorked(p)} ${ago(p.t)}`); // still his, after the 10 minutes
     }
     if (extra) state.push(extra);
     return `${isBaby(e) ? 'baby ' : ''}${e.name} ${where} at ${fmt(e.position)}${state.length ? ', ' + state.join(', ') : ''}`;
@@ -193,8 +280,41 @@ export function radarLines(bot, { range = RANGE, max = MAX_LINES, players = true
 // At the start of an action (ledger.reset): where he and the creatures he works with are.
 export function startAction(bot) {
     const me = bot.entity?.position;
-    bot._creatures_start = { t: Date.now(), pos: me?.clone?.() || null,
-        list: me ? inPlay(bot).map(({ e, leashed }) => ({ id: e.id, name: e.name, d: e.position.distanceTo(me), leashed })) : [] };
+    const held = bot.heldItem?.name || null;
+    bot._creatures_start = { t: Date.now(), pos: me?.clone?.() || null, held,
+        list: me ? inPlay(bot).map(({ e, info, leashed }) => {
+            const d = e.position.distanceTo(me);
+            const following = lured(bot, e, info, d, held);
+            if (following) markFollowed(info);
+            return { id: e.id, name: e.name, d, leashed, following, fed: info.item || null };
+        }) : [] };
+}
+
+function markFollowed(info) {
+    info.followed = Date.now();
+    info.searchHeld = false; // a new loss of it may hold a search again
+}
+
+// A creature that was following him (on his lead, or after the food in his hand) in the last 10
+// minutes and is out of view now: the one he was leading, lost. The most recent one of that kind.
+const LOST_MS = 10 * 60000;
+export function lostLead(bot, name, now = Date.now()) {
+    let best = null;
+    for (const p of bot._in_play?.values() || []) {
+        if (p.name !== name || !p.followed || now - p.followed > LOST_MS) continue;
+        const e = bot.entities?.[p.id];
+        if (e?.position && !p.gone) continue; // in view
+        if (!best || p.followed > best.followed) best = p;
+    }
+    return best;
+}
+
+export function lostWords(bot, p, now = Date.now()) {
+    const me = bot.entity?.position;
+    const where = p.last && me
+        ? `last seen at ${fmt(p.last)}${p.gone ? ` ${ago(p.gone, now)}` : ''}, ${Math.round(Math.hypot(p.last.x - me.x, p.last.z - me.z))} blocks ${compass(p.last.x - me.x, p.last.z - me.z)} of you${p.heading ? `, heading ${p.heading}` : ''}`
+        : 'where it went is not known';
+    return `the ${p.name} you were leading (it was following you ${ago(p.followed, now)}) is out of view now: ${where}`;
 }
 
 // The "CREATURES" line under an action: what happened to each creature he works with, when he moved
@@ -217,7 +337,13 @@ export function actionText(bot) {
         const name = start?.name || p?.name || e?.name || 'creature';
         const endD = e?.position && !p?.gone ? e.position.distanceTo(me) : null;
         const myLeads = leads.filter(l => l.id === id);
-        const notable = myLeads.length > 0 || endD === null || (start && (moved >= 6 || endD - start.d >= 4));
+        // Only creatures that were following him when he set off get "kept up" or "fell behind". One
+        // that stood by him but wasn't following (not the food it follows in his hand) is said once,
+        // with what he held. Live on 1 Dec the line said "it did not keep up" five times (13:00-13:01)
+        // for a cow he had left in a pit on purpose, 32 to 81 blocks back, and at 13:15 for a cow he
+        // walked off from holding an axe, and he decided "I outran the cow again".
+        const stayed = start && !start.following && start.d <= TEMPT_RANGE && endD !== null && moved >= 6 && endD - start.d >= 4;
+        const notable = myLeads.length > 0 || stayed || (start?.following && (endD === null || moved >= 6 || endD - start.d >= 4));
         if (!notable) continue;
         const bits = [];
         if (start) bits.push(`${Math.round(start.d)} blocks from you at the start${start.leashed ? ' (on your lead)' : ''}`);
@@ -226,23 +352,27 @@ export function actionText(bot) {
         for (const l of myLeads)
             bits.push(l.on ? `you put it on your lead${l.at ? ` at ${fmt(l.at)}` : ''}`
                 : `its lead came off${l.at ? ` at ${fmt(l.at)}` : ''}${l.dist != null ? ` when it was ${Math.round(l.dist)} blocks from you${l.dist > 9 ? ' (a lead breaks past 10 blocks)' : ''}` : ''}`);
-        const verdict = start && endD !== null && moved >= 6 ? (endD <= FALL_BEHIND ? ': it kept up' : ': it did not keep up') : '';
+        const lure = start?.fed || TEMPTED_BY[name]?.slice(0, 3).join(' or ');
+        const verdict = stayed ? `: it was not following you when you set off (you held ${s.held || 'nothing'}${lure ? `; it follows ${lure} in your hand` : ''})`
+            : start?.following && endD !== null && moved >= 6 ? (endD <= FALL_BEHIND ? ': it kept up' : ': it was following you and fell behind') : '';
         parts.push(`${name}: ${bits.join(', ')}${verdict}`);
     }
     return parts.length ? `\nCREATURES you are working with (you moved ${Math.round(moved)} blocks): ${parts.join('; ')}.` : '';
 }
 
 // Walks with a follower: watch it, and stop the walk (onBehind) when it falls more than FALL_BEHIND
-// behind. Returns { stop }.
+// behind. Never in water: live on 1 Dec at 13:00 a hop that stopped for the cow left him on a lake
+// floor until his air was nearly gone. Returns { stop }.
 export function watchFollowers(bot, tow, onBehind) {
     const timer = setInterval(() => {
         try {
             const me = bot.entity?.position;
-            if (!me) return;
+            if (!me || bot.entity.isInWater) return;
             for (const f of tow) {
                 const e = bot.entities?.[f.e.id];
                 if (!e?.position) continue; // out of view: the action's CREATURES line says so
                 const d = e.position.distanceTo(me);
+                if (d <= FALL_BEHIND && f.info) markFollowed(f.info);
                 if (d > FALL_BEHIND) {
                     clearInterval(timer);
                     onBehind({ e, d: Math.round(d), name: e.name, leashed: f.leashed, item: f.info.item });
@@ -255,11 +385,12 @@ export function watchFollowers(bot, tow, onBehind) {
     return { stop: () => clearInterval(timer) };
 }
 
-// Stands still until the follower is back within CAUGHT_UP blocks (true), or WAIT_MS pass (false).
+// Stands still until the follower is back within CAUGHT_UP blocks (true), or WAIT_MS pass, he is
+// told to stop, or he is in water (false).
 export async function waitForFollower(bot, e, ms = WAIT_MS) {
     const t0 = Date.now();
     while (Date.now() - t0 < ms) {
-        if (bot.interrupt_code) return false;
+        if (bot.interrupt_code || bot.entity?.isInWater) return false;
         const cur = bot.entities?.[e.id];
         if (cur?.position && bot.entity?.position && cur.position.distanceTo(bot.entity.position) <= CAUGHT_UP) return true;
         await new Promise(r => setTimeout(r, 250));

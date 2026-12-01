@@ -378,6 +378,13 @@ export function describeFind(bot, what, max = 6) {
     if (!s) return 'Nothing is remembered yet.';
     const list = find(bot, what);
     const mine = mineNote(bot, what);
+    // Blocks in nearly every chunk are not kept: say so, not "none seen". Live on 1 Dec at 13:21 it
+    // said "You have not seen any grass_block" with him standing on grass, looking for where the land
+    // went on past a lake.
+    const name = String(what).toLowerCase().trim().replace(/ +/g, '_');
+    const untracked = SKIP.has(name) ? name : SKIP.has(name.replace(/s$/, '')) ? name.replace(/s$/, '') : null;
+    if (!list.length && untracked)
+        return `${untracked} is not kept in the memory of places: it is in nearly every chunk, so where it was seen would say nothing. This does not mean you have not seen any. !scan shows the blocks in a box around you.` + mine;
     if (!list.length)
         return `You have not seen any ${what} in the ${s.chunks.size} chunks you remember (everything that loaded around you since you started remembering).` + mine;
     // Several chunks of one lake or forest are one place: keep the nearest per 3x3-chunk area.

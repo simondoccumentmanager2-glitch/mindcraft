@@ -12,6 +12,7 @@ import { containsCommand, commandExists, executeCommand, truncCommandMessage, is
 import { ActionManager } from './action_manager.js';
 import * as ledger from './library/ledger.js';
 import * as sightings from './library/sightings.js';
+import * as creatures from './library/creatures.js';
 import { NPCContoller } from './npc/controller.js';
 import { MemoryBank } from './memory_bank.js';
 import { SelfPrompter } from './self_prompter.js';
@@ -143,6 +144,7 @@ export class Agent {
 
         initModes(this);
         sightings.init(this.bot, this.name); // the memory of places: what loaded around him
+        creatures.init(this.bot, this.name); // the creatures he worked with, known again after a restart
 
         this.bot.on('login', () => {
             console.log(this.name, 'logged in!');
