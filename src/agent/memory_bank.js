@@ -3,8 +3,10 @@ export class MemoryBank {
 		this.memory = {};
 	}
 
-	rememberPlace(name, x, y, z) {
-		this.memory[name] = [x, y, z];
+	// dim: the dimension it is in (bot.game.dimension), kept as a fourth entry: the same numbers are
+	// another spot in the nether (way_back.js).
+	rememberPlace(name, x, y, z, dim = null) {
+		this.memory[name] = dim ? [x, y, z, dim] : [x, y, z];
 	}
 
 	recallPlace(name) {

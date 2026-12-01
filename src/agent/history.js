@@ -32,9 +32,23 @@ export const FRIEND_WORDS_KEEP_MS = 30 * 60 * 1000;
 const DANGER = /\b(?:avoid|stay away|keep away|danger\w*|hazard\w*|lava|flood\w*|drown\w*|water pocket|trap(?:ped|s)?|cave-?in|drop-?off|cliff|ravine|suffocat\w*)\b/i;
 const SPOT = /-?\d+(?:\.\.-?\d+)?\s*,\s*[xyz]?\s*-?\d+/i;
 const SAFE_NOW = /\b(?:now (?:obsidian|filled|covered|safe|sealed|blocked|gone)|filled in|sealed off|made safe|no longer)\b/i;
+const unquoted = (fact) => String(fact || '').replace(/"[^"]*"|\u201c[^\u201d]*\u201d/g, ' ');
 export function isDangerFact(fact) {
-    const f = String(fact || '').replace(/"[^"]*"|\u201c[^\u201d]*\u201d/g, ' ');
+    const f = unquoted(fact);
     return DANGER.test(f) && SPOT.test(f) && !SAFE_NOW.test(f);
+}
+
+// His way back to where he lives stays too: live on 1 Dec at 15:15:31, in the nether at the start of
+// a long goal, the trim dropped "Overworld portal frame x-509,y64..68,z-802..-799 (skill
+// buildNetherPortal...)" and kept the long quote on building; by 15:19:16 his memory had no portal on
+// either side. A portal, his base or home, his bed or spawn, with a spot (in the nether a height may be
+// all he noted: "portal on small obsidian platform y86"). Not one that says it is gone.
+const WAY_BACK = /\b(?:portals?|home|base|beds?|spawn(?:\s*point)?|respawn)\b/i;
+const HEIGHT = /(?:^|[^a-z])y\s*=?\s*-?\d+/i;
+const GONE = /\b(?:broken|destroyed|removed|gone|no longer)\b/i;
+export function isWayBackFact(fact) {
+    const f = unquoted(fact);
+    return WAY_BACK.test(f) && (SPOT.test(f) || HEIGHT.test(f)) && !GONE.test(f);
 }
 
 // The facts of a memory, in order: its sentences, or its lines. Each keeps the space or line break
@@ -317,11 +331,13 @@ export class History {
                 && !old_facts.some(o => terms.filter(x => o.has(x)).length / terms.length >= 0.5);
             const age = said ? now - Date.parse(said.t) : Infinity;
             const danger = isDangerFact(f);
-            const keep = fresh || age < FRIEND_WORDS_KEEP_MS || danger;
+            const way_back = !danger && isWayBackFact(f);
+            const keep = fresh || age < FRIEND_WORDS_KEEP_MS || danger || way_back;
             const parts = [];
             if (said) parts.push(`${said.from} said this ${agoText(age)}`);
             if (fresh) parts.push('new in this save');
             if (danger) parts.push('a danger to stay away from');
+            if (way_back) parts.push('your way back to where you live');
             return { text: parts.length ? parts.join(', ') + (keep ? ', so it stays' : '') : '', keep };
         });
     }

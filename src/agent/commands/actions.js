@@ -7,6 +7,7 @@ import convoManager from '../conversation.js';
 import { looksFailed, repeatNote, repeatBlock, situation, failureKey } from '../learning.js';
 import { clip, clipKeepingChecks } from '../experience.js';
 import { rememberModeChoice } from '../modes.js';
+import { otherDimensionText } from '../way_back.js';
 
 
 function runAsAction (actionFn, resume = false, timeout = -1) {
@@ -286,7 +287,7 @@ export const actionsList = [
         params: {'name': { type: 'string', description: 'The name to remember the location as.' }},
         perform: async function (agent, name) {
             const pos = agent.bot.entity.position;
-            agent.memory_bank.rememberPlace(name, pos.x, pos.y, pos.z);
+            agent.memory_bank.rememberPlace(name, pos.x, pos.y, pos.z, agent.bot.game?.dimension);
             return `Location saved as "${name}".`;
         }
     },
@@ -299,6 +300,11 @@ export const actionsList = [
             if (!pos) {
             skills.log(agent.bot, `No location named "${name}" saved.`);
             return;
+            }
+            const elsewhere = otherDimensionText(name, pos, agent.memory_bank, agent.bot.game?.dimension);
+            if (elsewhere) {
+                skills.log(agent.bot, elsewhere);
+                return;
             }
             await skills.goToPosition(agent.bot, pos[0], pos[1], pos[2], 1);
         })

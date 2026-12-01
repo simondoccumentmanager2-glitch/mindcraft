@@ -9,6 +9,7 @@ import { checkLevelBlueprint, checkBlueprint } from '../tasks/construction_tasks
 import { load } from 'cheerio';
 import { whenText } from '../learning.js';
 import { gameFactsText } from '../game_facts.js';
+import { wayBackLine } from '../way_back.js';
 
 const pad = (str) => {
     return '\n' + str + '\n';
@@ -26,10 +27,15 @@ export const queryList = [
             // display position to 2 decimal places
             res += `\n- Position: x: ${pos.x.toFixed(2)}, y: ${pos.y.toFixed(2)}, z: ${pos.z.toFixed(2)}`;
             try {
+                // Only the places in this dimension: the same numbers are another spot in the nether.
+                const here = bot.game?.dimension;
                 const places = Object.entries(agent.memory_bank?.getJson?.() || {})
+                    .filter(([, p]) => !p?.[3] || !here || p[3] === here)
                     .map(([name, p]) => ({ name, x: p?.[0], y: p?.[1], z: p?.[2] }))
                     .concat(getProtectedAreas().map(a => ({ name: a.name, x: (a.x1 + a.x2) / 2, y: a.y1, z: (a.z1 + a.z2) / 2 })));
                 res += '\n' + world.describeRadar(bot, places);
+                const back = wayBackLine(bot, agent.memory_bank, world.directionName16);
+                if (back) res += '\n' + back;
                 const spots = world.describeGoalSpots(bot, [agent.self_prompter?.prompt, agent.thinker?.plan?.text].filter(Boolean).join('\n'),
                     { memory: agent.history?.memory || '' });
                 if (spots) res += '\n' + spots;
