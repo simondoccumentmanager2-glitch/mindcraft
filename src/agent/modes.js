@@ -50,10 +50,11 @@ const modes_list = [
             if (!block) block = {name: 'air'}; // hacky fix when blocks are not loaded
             if (!blockAbove) blockAbove = {name: 'air'};
             const underwater = blockAbove.name !== 'lava' && world.isWet(blockAbove.position ? blockAbove : null);
-            // Walks plan his air under water (down to about 7 of 20), and getOut watches its own: this
-            // steps in at 5 (about 4 s left), or at 2 while getOut is already at it.
-            const lowAir = bot.oxygenLevel != null && bot.oxygenLevel < (bot.escaping ? 3 : 6);
-            if (underwater && lowAir) {
+            // Walks plan his air under water (down to about 7 of 20): this steps in at 5 (about 4 s left).
+            // Not while getOut runs: it comes up for air first and watches his air on the way, and
+            // stopping it to start it again cost the seconds he had (a roofed pocket in the test world).
+            const lowAir = bot.oxygenLevel != null && bot.oxygenLevel < 6;
+            if (underwater && lowAir && !bot.escaping) {
                 // Running out of air: come up and get out of the water, whatever the job.
                 say(agent, 'I need air!');
                 execute(this, agent, async () => {
