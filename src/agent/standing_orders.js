@@ -20,9 +20,11 @@ const SAID_CHARS = 300;
 const TEXT_CHARS = 220;
 const CONVO_TURNS = 8;
 // The first start with this list goes over the friends' lines in his saved log (see backfillOnce).
-export const BACKFILL_MS = 2 * 24 * 60 * 60 * 1000;
-export const BACKFILL_MAX = 60; // the newest lines with order words, at most
-export const BACKFILL_TOPIC_MAX = 30; // lines with no order word that name what a kept order is about, at most
+// A week: he may be away for days before the restart that brings this list. The caps keep the pass
+// to a few minutes of small utility prompts (on 30 Nov, 38 of 353 friend lines had order words).
+export const BACKFILL_MS = 7 * 24 * 60 * 60 * 1000;
+export const BACKFILL_MAX = 150; // the newest lines with order words, at most
+export const BACKFILL_TOPIC_MAX = 50; // lines with no order word that name what a kept order is about, at most
 const CONTEXT_LINES = 6, CONTEXT_MS = 15 * 60 * 1000;
 
 const STOP = new Set(('the a an and or but nor to of in on at for with by from into onto off up down out over under '
@@ -251,7 +253,7 @@ export class StandingOrders {
 
     // The first start with no standing_orders.json: orders a friend gave before this list existed
     // are only in his saved log (live on 1 Dec the memory had lost Simon's "remember. dont kill
-    // them. you're making a cow pen" of 30 Nov 19:56). So the friends' lines from the last 2 days
+    // them. you're making a cow pen" of 30 Nov 19:56). So the friends' lines from the last 7 days
     // go through the same check as live, oldest first: the newest BACKFILL_MAX with order words, and
     // after the first of those, the lines that name what a kept order is about ("go ahead, kill
     // them" lifts one with no order word). Each is shown with the lines just before it (who "them"
@@ -297,7 +299,7 @@ export class StandingOrders {
         this._save();
         console.log(`[orders] first start done: checked ${checked} lines (${topic} about a kept order${failed ? `, ${failed} failed` : ''}); ${this.orders.length} standing order${this.orders.length === 1 ? '' : 's'} kept`);
         if (this.orders.length)
-            Promise.resolve(this.agent?.history?.add?.('system', `From what your friends said before (your saved log of the last 2 days), you now keep these standing orders: they stay across restarts until the friend who gave one changes it:\n${this.orders.map(o => `- ${o.text}`).join('\n')}`)).catch(() => {});
+            Promise.resolve(this.agent?.history?.add?.('system', `From what your friends said before (your saved log of the last ${Math.round((now - since) / 86400000)} days), you now keep these standing orders: they stay across restarts until the friend who gave one changes it:\n${this.orders.map(o => `- ${o.text}`).join('\n')}`)).catch(() => {});
         return this.orders.slice();
     }
 

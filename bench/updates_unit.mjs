@@ -9,7 +9,7 @@ import path from 'path';
 const repo = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 process.chdir(repo);
 const { CodeUpdates, toolClaims, toolsIn, fingerprint, subjectText, FLAG_PLAY_MS } = await import(path.join(repo, 'src/agent/code_updates.js'));
-const { StandingOrders, readFriendLines } = await import(path.join(repo, 'src/agent/standing_orders.js'));
+const { StandingOrders, readFriendLines, BACKFILL_MS } = await import(path.join(repo, 'src/agent/standing_orders.js'));
 const { Learning } = await import(path.join(repo, 'src/agent/learning.js'));
 const { describe } = await import(path.join(repo, 'src/agent/reflection.js'));
 const { Prompter } = await import(path.join(repo, 'src/models/prompter.js'));
@@ -174,7 +174,7 @@ ok(describe({ t: '2026-12-01T08:11:40Z', kind: 'tools_updated', build: 'aaaa' })
         { t: '2026-11-30T19:56:36.000Z', kind: 'player', from: 'Backcraft_', text: 'remember. dont kill them. you\'re making a cow pen' },
         { t: '2026-11-30T20:32:59.000Z', kind: 'player', from: 'Backcraft_', text: 'DONT LET IT FINNISH' },
         { t: '2026-11-30T20:33:00.000Z', kind: 'player', from: 'Yosi', text: 'my own line' },
-        { t: '2026-11-27T10:00:00.000Z', kind: 'player', from: 'Backcraft_', text: 'never go in the nether (too old)' },
+        { t: '2026-11-22T10:00:00.000Z', kind: 'player', from: 'Backcraft_', text: 'never go in the nether (too old)' },
     ];
     writeFileSync(path.join(folder, 'experience-2026-11-30-1764500000000.jsonl'), lines.slice(0, 3).map(l => JSON.stringify(l)).join('\n') + '\n{"half');
     writeFileSync(path.join(folder, 'experience.jsonl'), lines.slice(3).map(l => JSON.stringify(l)).join('\n') + '\n');
@@ -185,8 +185,8 @@ ok(describe({ t: '2026-12-01T08:11:40Z', kind: 'tools_updated', build: 'aaaa' })
         ok(readFriendLines(spaced, '2026-11-29T08:30:00.000Z', 'Yosi').length === 1, 'a log line written with spaces after the colons is read too');
     }
     const now = Date.parse('2026-12-01T08:30:00Z');
-    const read = readFriendLines(folder, new Date(now - 2 * 86400000).toISOString(), 'Yosi');
-    ok(read.map(e => e.text.slice(0, 12)).join('|') === 'if we\'re bui|Got it, no m|remember. do|DONT LET IT ', 'his saved log: friends\' lines and his own, oldest first, from the current and rotated files, nothing older than 2 days, no commands, not his own name: ' + read.map(e => e.text.slice(0, 12)).join('|'));
+    const read = readFriendLines(folder, new Date(now - BACKFILL_MS).toISOString(), 'Yosi');
+    ok(read.map(e => e.text.slice(0, 12)).join('|') === 'if we\'re bui|Got it, no m|remember. do|DONT LET IT ', 'his saved log: friends\' lines and his own, oldest first, from the current and rotated files, nothing older than 7 days, no commands, not his own name: ' + read.map(e => e.text.slice(0, 12)).join('|'));
 
     const asked = [];
     let savedMidway = null;
@@ -211,7 +211,7 @@ ok(describe({ t: '2026-12-01T08:11:40Z', kind: 'tools_updated', build: 'aaaa' })
     ok(kept?.length === 2 && o.orders[1].said === "remember. dont kill them. you're making a cow pen" && o.orders[1].at === '2026-11-30T19:56:36.000Z', 'the orders keep the friend\'s words and when they were said');
     ok(existsSync(path.join(ordersDir, 'standing_orders.json')), 'the list is saved at the end, so the pass runs only once');
     ok(recorded.length === 2 && recorded[1].said_at === '2026-11-30T19:56:36.000Z' && describe({ t: '2026-12-01T08:31:00Z', ...recorded[1] }).includes('(found in his saved log: said 30 Nov 19:56 UTC)'), 'his log says an order came from his saved log and when the friend said it: ' + describe({ t: '2026-12-01T08:31:00Z', ...recorded[1] }));
-    ok(history.added.length === 1 && history.added[0].c.includes("you now keep these standing orders") && history.added[0].c.includes("Don't kill the cows"), 'he gets one note listing them, not one per order');
+    ok(history.added.length === 1 && history.added[0].c.includes("(your saved log of the last 7 days), you now keep these standing orders") && history.added[0].c.includes("Don't kill the cows"), 'he gets one note listing them, not one per order: ' + history.added[0]?.c);
     const again = await quiet(() => new StandingOrders(agent, { dir: ordersDir, retry_ms: 0 }));
     ok(!again.first_start && (await again.backfillOnce({ dir: folder, now })) === null && asked.length === 3, 'the next start does not go over the log again');
 
