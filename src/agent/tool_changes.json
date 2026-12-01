@@ -104,5 +104,18 @@
       "!getOut in water comes up for air first (straight up, or swimming to the nearest air, or digging up through a roof over the water), then reaches any dry spot: swimming, then by putting a block into the water to climb onto or digging a step into a high bank. It watches his air on the way, and the unstuck mode no longer stops it.",
       "The radar's IN WATER line gives the water's depth, bottom and top, whether something roofs it over, which way a current flows, the seconds of air left, and how high the nearest bank is. On land it names water right beside him: a block dug next to it lets it in."
     ]
+  },
+  {
+    "id": "93d0e9b",
+    "at": "2026-12-01T16:00:00Z",
+    "changes": [
+      "A walk that has to dig never opens a block beside lava, nor one you would drop through to a floor beside lava; when that leaves no way, it says where the lava is. breakBlockAt won't break a block with lava right above or beside it (obsidian excepted), or the floor under you over a drop to lava, and says why.",
+      "!useOn and bucket use work from where you stand when the block is in reach and in view, with no walk. Still out of reach after a walk, it says so instead of using the tool on whatever is in front of you.",
+      "!collectBlocks counts only the dug block's own drops that reached your inventory: it waits a moment for them, and when none came in it fails and says where the drop lies. A block in reach with an open face in view is dug from where you stand, also after a walk that opened the way and then failed. A collect that has to walk names the block it goes for and how far.",
+      "!goToCoordinates to a spot inside a wall goes to the open spot beside it when that is nearer than the ground above. A walk that ends farther from the spot than you started is FAILED, with where it went. Paths go around portal blocks, and !discard never walks you back into a portal.",
+      "Going through a portal is said: in the action's result (DIMENSION CHANGE), and between actions as a message; !stats has a Dimension line. Piles you dropped are known by where they lie for 20 minutes, in that dimension, so they aren't picked back up or counted as collected after their items get new ids.",
+      "!smeltItem takes anything a furnace takes (ancient_debris, logs, sand, ores): no list of names decides. If the furnace doesn't start on an item within about 6 s, it says so and the item and fuel come back.",
+      "Placing a block where you stand steps you aside without ever digging down, and says where you moved. A \"done\" message is held only for what it says is done, not for what you say you'll do next or words like built-in, and a held message names the command in it that did not run."
+    ]
   }
 ]
