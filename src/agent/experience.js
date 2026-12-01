@@ -60,3 +60,31 @@ export function clip(text, max) {
     text = String(text ?? '');
     return text.length > max ? text.slice(0, max) + `… (${text.length - max} more chars)` : text;
 }
+
+// The lines an action's result ends with that read the world (library/ledger.js): the RESULT CHECK
+// and its GOAL CHECKs, and what changed in the world and the inventory.
+const WORLD_BLOCK = /\n(?=(?:RESULT CHECK|GOAL CHECK|WORLD CHANGES|INVENTORY CHANGES)\b)/;
+// Like clip, but a long result keeps those lines: they come last, so clip cut them first. Live on 1
+// Dec the !newAction that hung the barn door kept only the start of its code in his log, and at
+// 14:03:43 his look-back dropped "barn (door placed)" from his memory as "only confirmed by code
+// output": its "GOAL CHECK PASS: oak_door fills barn doorway" line had been cut. The world's lines
+// get up to half of max, the goal checks and the result check's summary first.
+export function clipKeepingChecks(text, max, each = 220) {
+    text = String(text ?? '');
+    if (text.length <= max) return text;
+    const at = text.search(WORLD_BLOCK);
+    if (at < 0) return clip(text, max);
+    const rank = l => /^(GOAL CHECK|RESULT CHECK)|NOT fully done/.test(l) ? 0 : /^(WORLD|INVENTORY) CHANGES/.test(l) ? 1 : 2;
+    const lines = text.slice(at + 1).split('\n').map((l, i) => ({ l: l.length > each ? l.slice(0, each) + '…' : l, i })).filter(x => x.l.trim());
+    const kept = [];
+    let used = 0;
+    for (const x of [...lines].sort((a, b) => rank(a.l) - rank(b.l) || a.i - b.i)) {
+        if (used + x.l.length + 1 > max / 2) continue;
+        kept.push(x);
+        used += x.l.length + 1;
+    }
+    const tail = kept.sort((a, b) => a.i - b.i).map(x => x.l).join('\n');
+    const head = text.slice(0, at);
+    const room = Math.max(0, max - tail.length - 1);
+    return (head.length > room ? clip(head, room) : head) + '\n' + tail;
+}

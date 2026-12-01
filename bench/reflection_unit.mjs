@@ -61,6 +61,57 @@ ok(r3.buildPrompt([{ t: '2026-11-30T12:00:00Z', kind: 'player', from: 'simon', t
     ok(describe({ t: '2026-12-01T13:50:00Z', kind: 'tools_updated', build: 'b' }).includes('may be out of date (see what the log shows since)'), 'an update without notes reads as before');
 }
 
+// Live on 1 Dec at 14:03:43 the look-back dropped "Done+protected: garden, well, lamp posts, plank
+// walkway, barn (door placed)" from his memory because "the final door was only confirmed by code
+// output". The !newAction that hung the door ended with "GOAL CHECK PASS: oak_door fills barn doorway"
+// (14:02:10), but its result was kept and shown from the start only, which was the code.
+{
+    const { describe, onlyMissingProof } = await import('../src/agent/reflection.js');
+    const { clipKeepingChecks, clip } = await import('../src/agent/experience.js');
+    const code = "Agent wrote this code: ```// Plan: walk onto the plank step (-566,64,-750) so I stand at y65, then place the door\n"
+        + "// on top of the barn floor block (-566,64,-751) so it lands in the gap at (-566,65,-751).\nawait skills.equip(bot, 'oak_door');\n"
+        + "await skills.goToCoordinates(bot, -566, 65, -750, 0);\n\nconst pos = bot.entity.position;\n".repeat(8)
+        + "skills.check(bot, 'oak_door fills barn doorway at x-566 z-751 y65..66',\n    !!lower && !!upper && lower.name === 'oak_door' && upper.name === 'oak_door');```\n";
+    const live = code + 'Code Output:\nAction output:\nEquipped oak_door.\nFound a way on foot (no digging or building).\nYou have reached -566, 65, -750.\nlower=oak_door upper=oak_door\nCode finished.\n'
+        + '\nRESULT CHECK (read from the world, not from the messages above): 1 action: 1 confirmed.'
+        + '\nWORLD CHANGES within 6 blocks of you during this action (from the server): new 2 oak_door at (-566,65,-751) (-566,66,-751).'
+        + '\nINVENTORY CHANGES during this action: -1 oak_door.'
+        + '\nGOAL CHECK PASS: oak_door fills barn doorway at x-566 z-751 y65..66 (lower=oak_door, upper=oak_door)'
+        + '\nIf a goal check passed and you could need this again, save it with !saveSkill.';
+    ok(live.length > 1500 && !clip(live, 1500).includes('GOAL CHECK PASS'), `the live result (${live.length} chars) lost its goal check when it was clipped`);
+    const kept = clipKeepingChecks(live, 1500);
+    ok(kept.length <= 1500 + 40 && kept.includes('GOAL CHECK PASS: oak_door fills barn doorway') && kept.includes('RESULT CHECK (read from the world') && kept.includes('new 2 oak_door at') && kept.startsWith('Agent wrote this code'),
+        'a long result keeps its start and the lines that read the world');
+    ok(clipKeepingChecks('short', 1500) === 'short' && clipKeepingChecks('x'.repeat(2000), 1500) === clip('x'.repeat(2000), 1500), 'a short result, or one without checks, is as before');
+    const line = describe({ t: '2026-12-01T14:02:10Z', kind: 'command', command: '!newAction("place the barn door")', ok: true, ms: 1500, output: kept });
+    ok(line.includes('GOAL CHECK PASS: oak_door fills barn doorway') && line.length < 900, 'the look-back sees the goal check of a long result: ' + line.length + ' chars');
+    ok(describe({ t: '2026-12-01T14:02:10Z', kind: 'command', command: '!stats', ok: true, ms: 10, output: 'x'.repeat(390) }).endsWith('x'.repeat(390)), 'a result of up to 400 characters is shown whole, as before');
+    ok(describe({ t: '2026-12-01T14:02:10Z', kind: 'code', attempt: 1, task: 'place the door', result: 'goal_passed', code: 'x', output: 'lower=oak_door' }).includes('goal_passed (its GOAL CHECK read the blocks in the world and passed)'),
+        "a code attempt whose goal check passed reads as a check of the world, not as the code's own word");
+    ok(onlyMissingProof('the final door was only confirmed by code output') && onlyMissingProof('not verified by any scan') && onlyMissingProof('no evidence it was finished'),
+        'evidence that only says a note was not proven is no evidence');
+    ok(!onlyMissingProof('the scan at 14:02 shows the door spot empty') && !onlyMissingProof('player said the roof is flat') && !onlyMissingProof('not confirmed, and the goal check FAIL says the door is missing')
+        && !onlyMissingProof('he scooped the pond into the well at 13:57:47') && !onlyMissingProof(''),
+        'evidence that shows the note wrong still counts');
+    let saves2 = 0;
+    const r5 = Object.create(Reflection.prototype);
+    const mem5 = 'Garden fenced, protected, done. Done+protected: garden, well, lamp posts, plank walkway, barn (door placed). Wheat only.';
+    r5.agent = { learning: { lessons: [], skills: {}, _saveSkills() {} }, history: { memory: mem5, save() { saves2++; } } };
+    const logs = []; const log0 = console.log; console.log = (m) => logs.push(String(m));
+    let c5;
+    try {
+        c5 = r5.apply(parseReflection(JSON.stringify({ summary: 's', wrong_memory: [
+            { text: 'Done+protected: garden, well, lamp posts, plank walkway, barn (door placed).', evidence: 'the final door was only confirmed by code output' },
+            { text: 'Wheat only.', evidence: 'player said at 14:00 to plant carrots too' }] })));
+    } finally { console.log = log0; }
+    ok(r5.agent.history.memory.includes('barn (door placed)') && !r5.agent.history.memory.includes('Wheat only') && c5.unremembered.length === 1 && saves2 === 1,
+        'a note whose evidence only says it was not proven stays; one a line shows wrong goes: ' + r5.agent.history.memory);
+    ok(logs.some(m => m.includes("kept in his memory, since the evidence only says it wasn't proven")), 'the log says why it stayed');
+    const { readFileSync } = await import('fs');
+    const src = readFileSync(new URL('../src/agent/reflection.js', import.meta.url), 'utf8');
+    ok(src.includes('Missing proof is not evidence') && src.includes('a CODE attempt whose goal check passed, read the blocks in the world'), 'the look-back is told missing proof is not evidence');
+}
+
 // A long play day keeps its look-backs: 8 a day covered only 4 hours of play (live on 30 Nov the
 // 8th ran at 17:04, and the 3.5 hours after it had none). 16 cover 8 hours at the 30-minute gap.
 const r4 = Object.create(Reflection.prototype);

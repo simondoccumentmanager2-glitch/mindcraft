@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, writeFileSync, renameSync, mkdirSync } from 'fs';
 import { whenText } from './learning.js';
+import { clipKeepingChecks } from './experience.js';
 
 // Reflection: every so often, the code model (Sonnet) reads back what Yosi did since last time
 // (the experience log) and learns from it the way a player thinks back on a session:
@@ -43,7 +44,7 @@ Work out what the bot should learn. Only use what the log shows; never invent ev
 - skills: saved skills that failed in the log, with what went wrong. action is "keep" (worked overall), "fix" (useful but has a bug, describe it), or "hide" (keeps failing, should not be offered).
 - practice: up to 3 small exercises the bot should practise on its own, based on what it failed at or was slow at. Each must work at an empty spot away from its base, with cheap blocks (dirt, cobblestone, planks) or things it can gather there, and say how to check it worked, e.g. "Build a 5x5 ring of cobblestone one block high, then !scan it and count 16 blocks".
 - corrections: things players told the bot it got wrong, quoted word for word.
-- wrong_memory: parts of the memory notes that are wrong or out of date: a player said so, the log shows otherwise (a job the notes call done that the log shows unfinished, or a command the notes say fails that worked after a TOOLS UPDATED line, or a note learned from what a command did or said that a change listed under WHAT CHANGED IN HIS TOOLS replaced), or a current lesson learned from a failure contradicts it. Copy each part exactly as it is written in the notes, the shortest part that holds the wrong fact, and give the evidence. List the most misleading first (wrong rules and wrong places before old job progress). Leave out anything the log doesn't show is wrong.
+- wrong_memory: parts of the memory notes that are wrong or out of date: a player said so, the log shows otherwise (a job the notes call done that the log shows unfinished, or a command the notes say fails that worked after a TOOLS UPDATED line, or a note learned from what a command did or said that a change listed under WHAT CHANGED IN HIS TOOLS replaced), or a current lesson learned from a failure contradicts it. Copy each part exactly as it is written in the notes, the shortest part that holds the wrong fact, and give the evidence: the line that shows it wrong. List the most misleading first (wrong rules and wrong places before old job progress). Leave out anything the log doesn't show is wrong. Missing proof is not evidence: the log covers only the last stretch of play, so a note that something is done, built, placed or protected stays unless a line shows it was undone or never finished. A RESULT CHECK or GOAL CHECK line, and a CODE attempt whose goal check passed, read the blocks in the world.
 - summary: 2-3 plain sentences on how the session went.
 
 Reply with ONLY a JSON object:
@@ -69,14 +70,41 @@ function dayTime(iso) {
     return `${d.getUTCDate()} ${mon} ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
 }
 
+// A command's result for the log: its start, and in a long one the lines that read the world, which
+// come last (experience.js clipKeepingChecks): at 14:03:43 on 1 Dec the look-back dropped a true
+// note on finished work as "only confirmed by code output", its GOAL CHECK line unseen.
+function outputText(output) {
+    const o = String(output ?? '');
+    return o.length <= 400 ? o : clipKeepingChecks(o, 600);
+}
+
+// What a code attempt's result means: "goal_passed" read as the code's own word for it.
+const CODE_RESULTS = {
+    goal_passed: 'goal_passed (its GOAL CHECK read the blocks in the world and passed)',
+    problems: 'problems (its RESULT CHECK, read from the world, found parts that did not work)',
+    ran: 'ran (no goal check)',
+};
+
+// Evidence for a wrong memory note that only says it wasn't proven ("only confirmed by code
+// output"), with nothing that shows it wrong: the log covers the last stretch of play, so a note
+// is never dropped for that. Live on 1 Dec at 14:03:43 "Done+protected: garden, well, lamp posts,
+// plank walkway, barn (door placed)" went for "the final door was only confirmed by code output",
+// though a GOAL CHECK had read the door from the world at 14:02:10.
+const NO_PROOF = /\b(?:only|merely|just)\s+(?:confirmed|verified|checked|reported|claimed|stated|said|based)\b|\bnot\s+(?:been\s+)?(?:confirmed|verified|proven|checked|shown)\b|\bun(?:confirmed|verified|proven)\b|\bno\s+(?:proof|evidence|confirmation|check)\b|\black\s+of\s+(?:proof|evidence|confirmation)\b|\bnever\s+(?:confirmed|verified|checked)\b/i;
+const SHOWS_WRONG = /\b(?:shows?|showed|shown that|said|says|told|asked|corrected|failed|fails|FAIL|missing|gone|removed|broke|broken|destroyed|is not there|isn'?t there|wasn'?t there|not there|empty|still (?:open|unfinished|missing)|contradicts?|wrong|moved|replaced|instead)\b/i;
+export function onlyMissingProof(evidence) {
+    const e = String(evidence || '');
+    return NO_PROOF.test(e) && !SHOWS_WRONG.test(e.replace(NO_PROOF, ' '));
+}
+
 // One experience line as short text for the model.
 export function describe(e) {
     const time = String(e.t || '').slice(11, 19);
     switch (e.kind) {
         case 'player': return `${time} PLAYER ${e.from}: ${cut(e.text, 400)}`;
         case 'said': return `${time} BOT SAID: ${cut(e.text, 300)}`;
-        case 'command': return `${time} COMMAND ${e.command ? cut(e.command, 200) : e.label} -> ${e.interrupted ? 'interrupted' : e.ok ? 'ok' : 'FAILED'} (${Math.round((e.ms || 0) / 1000)}s)\n  ${cut(e.output, 400).replace(/\n/g, '\n  ')}`;
-        case 'code': return `${time} CODE attempt ${e.attempt} for "${cut(e.task, 150)}" -> ${e.result}${e.error ? ': ' + cut(e.error, 200) : ''}\n  code: ${cut(e.code, e.result === 'goal_passed' ? 300 : 600).replace(/\n/g, '\n  ')}\n  output: ${cut(e.output, 300).replace(/\n/g, '\n  ')}`;
+        case 'command': return `${time} COMMAND ${e.command ? cut(e.command, 200) : e.label} -> ${e.interrupted ? 'interrupted' : e.ok ? 'ok' : 'FAILED'} (${Math.round((e.ms || 0) / 1000)}s)\n  ${outputText(e.output).replace(/\n/g, '\n  ')}`;
+        case 'code': return `${time} CODE attempt ${e.attempt} for "${cut(e.task, 150)}" -> ${CODE_RESULTS[e.result] || e.result}${e.error ? ': ' + cut(e.error, 200) : ''}\n  code: ${cut(e.code, e.result === 'goal_passed' ? 300 : 600).replace(/\n/g, '\n  ')}\n  output: ${cut(e.output, 300).replace(/\n/g, '\n  ')}`;
         case 'practice': return e.phase === 'start'
             ? `${time} PRACTICE START (on his own, nobody asked): ${cut(e.goal, 200)}`
             : `${time} PRACTICE END after ${e.minutes} min: ${cut(e.why, 100)}`;
@@ -414,6 +442,10 @@ export class Reflection {
         if (H && typeof H.memory === 'string') {
             for (const w of r.wrong_memory) {
                 if (unremembered.length >= MAX_MEMORY_FIXES) break; // a phrase that isn't in the notes uses no place
+                if (onlyMissingProof(w.evidence)) {
+                    console.log(`[reflection] kept in his memory, since the evidence only says it wasn't proven: "${cut(w.text, 200)}" (evidence: ${cut(w.evidence, 300)})`);
+                    continue;
+                }
                 const next = dropFromMemory(H.memory, w.text);
                 if (next === null) continue;
                 H.memory = next;

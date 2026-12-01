@@ -28,6 +28,24 @@ export const GOAL_REPLACED_MS = 5 * 60 * 1000;
 export const FRIEND_SAID_MS = 10 * 60 * 1000;
 // A player's question about what he did ("did you kill the cows?") gets his own log of this long (see turnNotes).
 export const OWN_LOG_MS = 30 * 60 * 1000;
+// The cached middle of the chat prompt (claude.js _layout: memory, standing orders, plan, saved skills
+// and areas, steady lessons and examples) is written to the cache again, with the whole conversation
+// after it, whenever any of it changes. A memory save changes it anyway. Live on 1 Dec from 13:48 to
+// 14:06 there were 33 such writes ($0.02-0.03 each, against $0.008 for a turn) and only 18 were
+// memory saves: the rest came from a new lesson (13:58:14, 6 s before a save), a protected area
+// (five) or a plan. So a new protected area, skill or lesson waits for the next memory save, or at
+// most SLOW_HOLD_MS, and the lines it changed are shown with the turn's own notes meanwhile (a new
+// lesson is in his conversation already). The memory, his standing orders and a new plan go in at once.
+export const SLOW_HOLD_MS = 5 * 60 * 1000;
+// After this long without a chat request the 5-minute cache has run out: nothing is saved by holding.
+export const CACHE_GONE_MS = 4.5 * 60 * 1000;
+
+// The lines of a changed part that the held one doesn't have, for the turn's notes.
+export function newerLines(held, live) {
+    const had = new Set(String(held || '').split('\n').map(l => l.trim()).filter(Boolean));
+    const lines = String(live || '').split('\n').map(l => l.trim()).filter(l => l && !had.has(l));
+    return lines.length ? 'Changed since the saved part above was written (these lines count over it): ' + lines.join('\n') : '';
+}
 const PAST_QUESTION = /\b(did|didn'?t|have|haven'?t|had|were|was|wasn'?t)\s+(you|u|ya)\b/i;
 const clock = (t) => new Date(t).toISOString().slice(11, 16);
 const quote = (t, n) => { t = String(t || '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n) + '...' : t; };
@@ -181,6 +199,44 @@ export class Prompter {
         }
     }
 
+    // The parts of the chat prompt's cached middle, as they are now ($MEMORY, $STANDING_ORDERS, $PLAN,
+    // $SKILLS_AND_AREAS, $STEADY_LESSONS, $STEADY_EXAMPLES).
+    async slowParts(messages, examples) {
+        const steady = await this.steadyPicks(messages, examples);
+        return {
+            memory: this.agent.history?.memory || '',
+            orders: this.agent.orders ? this.agent.orders.promptText() : '',
+            plan: this.agent.thinker ? this.agent.thinker.promptText() : '',
+            known: this.agent.learning ? this.agent.learning.knownPromptText() : '',
+            lessons: steady.lessons,
+            examples: steady.examples,
+        };
+    }
+
+    // The cached middle to send (SLOW_HOLD_MS), and a note with what changed in it since, for the
+    // turn's notes. It is sent as it is now when the memory, the standing orders or the plan changed,
+    // when the cache has run out, or when a change has waited SLOW_HOLD_MS.
+    async heldSlowParts(messages, examples, now = Date.now()) {
+        const live = await this.slowParts(messages, examples);
+        const h = this.slow_held;
+        const fresh = !h || live.memory !== h.parts.memory || live.orders !== h.parts.orders || live.plan !== h.parts.plan
+            || now - h.last_used > CACHE_GONE_MS || (h.pending_since && now - h.pending_since >= SLOW_HOLD_MS);
+        if (fresh) {
+            if (h?.pending_since)
+                console.log(`[prompt] the cached part of his prompt took in the changes it held for ${Math.round((now - h.pending_since) / 1000)} s`
+                    + (live.memory !== h.parts.memory ? ', with the memory save' : ''));
+            this.slow_held = { parts: live, last_used: now, pending_since: 0 };
+            return { parts: live, note: '' };
+        }
+        h.last_used = now;
+        const changed = ['known', 'lessons', 'examples'].filter(k => live[k] !== h.parts[k]);
+        if (changed.length && !h.pending_since) {
+            h.pending_since = now;
+            console.log(`[prompt] holding a change to the cached part of his prompt (${changed.join(', ')}) until the next memory save, at most ${SLOW_HOLD_MS / 60000} min`);
+        }
+        return { parts: h.parts, note: live.known !== h.parts.known ? newerLines(h.parts.known, live.known) : '' };
+    }
+
     // Examples and lessons picked for the recent talk, kept until the memory, the goal or the lessons
     // change. They sit in the cached part of the chat prompt, which changes when the memory is saved
     // anyway (old turns leave the conversation then), so everything after them stays cached. Picked
@@ -329,13 +385,27 @@ export class Prompter {
             + Object.entries(sizes).map(([k, v]) => `${k} ${v}`).join(', ') + ` (logged every ${TURN_SIZES_EVERY} requests)`);
     }
 
-    async replaceStrings(prompt, messages, examples=null, to_summarize=[], last_goals=null) {
+    // opts.hold: the chat prompt, whose cached middle is held between memory saves (heldSlowParts).
+    async replaceStrings(prompt, messages, examples=null, to_summarize=[], last_goals=null, opts={}) {
         prompt = prompt.replaceAll('$NAME', this.agent.name);
         const sizes = {}; // the per-turn parts of a chat prompt, for _logTurnSizes
+        let held = null;
+        if (opts.hold && prompt.includes('$STEADY_LESSONS')) {
+            try { held = await this.heldSlowParts(messages, examples); }
+            catch (e) { console.warn('[prompt] could not hold the cached part:', e.message); }
+        }
         if (prompt.includes('$TURN_NOTES')) {
-            const notes = this.turnNotes(messages);
+            const notes = this.turnNotes(messages) + (held?.note ? '\n' + held.note : '');
             sizes['turn notes'] = notes.length;
             prompt = prompt.replaceAll('$TURN_NOTES', () => notes);
+        }
+        if (held) {
+            // In one pass, through a function: a "$&" in any of them stays as it is, a placeholder in
+            // one is not filled in, and $MEMORY is not taken where it starts $MEMORY_LIMIT or $MEMORY_ROOM.
+            const p = held.parts;
+            const parts = { STEADY_EXAMPLES: p.examples, STEADY_LESSONS: p.lessons, STANDING_ORDERS: p.orders,
+                PLAN: p.plan, SKILLS_AND_AREAS: p.known, MEMORY: p.memory };
+            prompt = prompt.replace(/\$(STEADY_EXAMPLES|STEADY_LESSONS|STANDING_ORDERS|PLAN|SKILLS_AND_AREAS|MEMORY)(?![A-Z_])/g, (_, name) => parts[name]);
         }
         if (prompt.includes('$STEADY_EXAMPLES') || prompt.includes('$STEADY_LESSONS')) {
             const steady = await this.steadyPicks(messages, examples);
@@ -482,7 +552,7 @@ export class Prompter {
             }
 
             let prompt = this.profile.conversing;
-            prompt = await this.replaceStrings(prompt, messages, this.convo_examples);
+            prompt = await this.replaceStrings(prompt, messages, this.convo_examples, [], null, { hold: true });
             let generation;
 
             try {

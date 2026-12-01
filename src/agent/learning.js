@@ -32,6 +32,18 @@ export function lessonWorth(l) {
     return 2 * Math.max(0, (l?.confirmed || 1) - 1) + (l?.reminded || 0);
 }
 
+// A lesson learned in the last LESSON_GRACE_MS hasn't had its chance to come up yet, so when the
+// list is full it counts as if it had come up once: it goes before a lesson that came up again and
+// again, but after one that has had hours and never came up. Live on 1 Dec at 14:03:43 the look-back
+// added 5 lessons to the full list and 4 of them went in the same second, with the auto lesson from
+// 14:03:27: each new one was "the oldest of the least used" (came up 0x), so he kept one at a time.
+export const LESSON_GRACE_MS = 2 * 60 * 60 * 1000;
+export function keepWorth(l, now = Date.now()) {
+    const w = lessonWorth(l);
+    const age = now - Date.parse(l?.created || '');
+    return age >= 0 && age < LESSON_GRACE_MS ? Math.max(w, 1) : w;
+}
+
 // An answer that isn't one short lesson with a cause: the writer was told to keep it under 180
 // characters and to name only a cause the two tries show, else say NONE. Live on 1 Dec at 11:50:05
 // a 400-character answer that said "The cause isn't shown" was kept as a lesson.
@@ -1114,7 +1126,8 @@ or nothing general can be learned, end with LESSON: NONE.`;
     // The list is full: one lesson goes, so the new one fits. A lesson that bears on his current goal
     // stays while another can go (goalLessons). Of the others, one that much the same advice keeps
     // goes first, into its twin (the twin, or the new lesson, takes its counts and moments); else the
-    // oldest of those worth least (lessonWorth: confirmed, and how often it came up before acting).
+    // oldest of those worth least (keepWorth: confirmed, and how often it came up before acting; one
+    // from the last 2 hours counts as having come up once).
     // The others keep their order (and numbers): sorting the list renumbered every lesson he had seen
     // in !lessons. Live on 1 Dec at 13:28:44 and 13:32:14, with the goal "...walk in through the gate,
     // confirm with !entities, close the gate", the lessons on placing and fixing a pen gate went, as
@@ -1156,14 +1169,17 @@ or nothing general can be learned, end with LESSON: NONE.`;
             if (gone.when?.length) into.when = normalizeWhen([...(into.when || []), ...gone.when]);
             why = `a lesson much like it stays${into === lesson ? ' (the new one)' : ''}: "${into.text}"`;
         } else {
+            // The new lesson is always kept: a list that only kept lessons worth more would stop him
+            // learning anything new once every lesson had come up twice.
+            const now = Date.now();
             let worst = pool[0];
             for (const i of pool.slice(1)) {
                 const a = this.lessons[i], b = this.lessons[worst];
-                const wa = lessonWorth(a), wb = lessonWorth(b);
+                const wa = keepWorth(a, now), wb = keepWorth(b, now);
                 if (wa < wb || (wa === wb && older(a, b))) worst = i;
             }
             [gone] = this.lessons.splice(worst, 1);
-            why = 'the oldest of the least used';
+            why = `the oldest of the least used (one from the last ${LESSON_GRACE_MS / 3600000} hours counts as having come up once)`;
         }
         this.last_dropped = gone;
         console.log(`[learning] the lesson list is full (${MAX_LESSONS}), so one went: "${gone.text}" (confirmed ${gone.confirmed || 1}x, came up ${gone.reminded || 0}x, learned ${String(gone.created || '').slice(0, 16)}); ${why}`

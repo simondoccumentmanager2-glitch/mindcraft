@@ -5,7 +5,7 @@ import Vec3 from 'vec3';
 import settings from '../settings.js';
 import convoManager from '../conversation.js';
 import { looksFailed, repeatNote, repeatBlock, situation, failureKey } from '../learning.js';
-import { clip } from '../experience.js';
+import { clip, clipKeepingChecks } from '../experience.js';
 import { rememberModeChoice } from '../modes.js';
 
 
@@ -64,7 +64,7 @@ function runAsAction (actionFn, resume = false, timeout = -1) {
                 timedout: !!code_return.timedout,
                 ms: Date.now() - started,
                 cost_usd: spend0 != null && spend1 != null ? Math.round((spend1 - spend0) * 1e5) / 1e5 : null,
-                output: clip(code_return.message, 1500),
+                output: clipKeepingChecks(code_return.message, 1500),
             });
         }
         // Whether each tool worked on this code, for his notes from before an update (code_updates.js).
@@ -146,7 +146,7 @@ export const actionsList = [
                     timedout: !!ret.timedout,
                     ms: Date.now() - started,
                     cost_usd: spend0 != null && spend1 != null ? Math.round((spend1 - spend0) * 1e5) / 1e5 : null,
-                    output: clip(result, 1500),
+                    output: clipKeepingChecks(result, 1500),
                 });
             }
             return result;

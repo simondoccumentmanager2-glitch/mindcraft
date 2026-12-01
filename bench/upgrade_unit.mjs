@@ -365,6 +365,64 @@ try {
     await Prompter.prototype.steadyPicks.call(me, [{ role: 'user', content: 'simon: now there' }], ex);
     results.push([picks === 3, 'steady picks: picked again when a lesson is added or forgotten']);
 
+    // 13b. The cached middle is held between memory saves. Live on 1 Dec from 13:48 to 14:06 it was
+    // written again 33 times and only 18 were memory saves: a new lesson at 13:58:14, 6 s before a
+    // save, five new protected areas and a plan each made one more.
+    {
+        const { SLOW_HOLD_MS, CACHE_GONE_MS, newerLines } = await import('../src/models/prompter.js');
+        let areas = "Protected areas (your builds; !collectBlocks won't mine there): garden x-582..-576 z-752..-748.";
+        let plan = '';
+        let orders = 'Standing orders from your friends:\n1. Always replant trees after chopping.\n';
+        const L = { lessons: [{ text: 'L1' }], lessonsPromptText: () => `Lessons you learned:\n1. lesson number ${L.lessons.length}\n`, knownPromptText: () => areas + '\n' };
+        const hp = Object.create(Prompter.prototype);
+        Object.assign(hp, { chat_model: { supportsCacheSplit: true }, agent: { name: 'Yosi', history: { memory: 'mem 1' }, self_prompter: { isStopped: () => true, prompt: '' },
+            learning: L, orders: { promptText: () => orders }, thinker: { promptText: () => plan }, actions: { executing: false }, recent_said: [] } });
+        const hex = { createExampleMessage: async () => 'EXAMPLES' };
+        const tmpl = "Start$CACHE_SPLITMemory:'$MEMORY'\n$STANDING_ORDERS$PLAN$SKILLS_AND_AREAS$STEADY_LESSONS$STEADY_EXAMPLES\nConversation Begin:$CACHE_SPLIT$TURN_NOTES";
+        const logs = [];
+        const fill = async () => {
+            const log0 = console.log; console.log = (m) => logs.push(String(m));
+            try { return (await hp.replaceStrings(tmpl, [{ role: 'user', content: 'simon: build' }], hex, [], null, { hold: true })).split(CACHE_SPLIT); }
+            finally { console.log = log0; }
+        };
+        const [, mid0] = await fill();
+        results.push([mid0.includes('garden x-582') && mid0.includes('lesson number 1') && mid0.includes('replant') && mid0.includes("Memory:'mem 1'") && mid0.includes('EXAMPLES'),
+            'held middle: the first request has everything as it is']);
+        areas += ' well x-574..-572 z-754..-752.';
+        let [, mid1, end1] = await fill();
+        results.push([mid1 === mid0 && end1.includes('Changed since the saved part above was written (these lines count over it): ') && end1.includes('well x-574..-572'),
+            `held middle: a new protected area waits for the memory save, and its line is shown with the turn's notes (${JSON.stringify(end1.slice(0, 120))})`]);
+        L.lessons.push({ text: 'L2' });
+        [, mid1, end1] = await fill();
+        results.push([mid1 === mid0 && logs.filter(m => m.includes('holding a change to the cached part')).length === 1, 'held middle: so does a new lesson (it is in his conversation already); the hold is logged once']);
+        hp.agent.history.memory = 'mem 2';
+        let [, mid2, end2] = await fill();
+        results.push([mid2.includes("Memory:'mem 2'") && mid2.includes('well x-574') && mid2.includes('lesson number 2') && !end2.includes('Changed since')
+            && logs.some(m => m.includes('took in the changes it held') && m.includes('with the memory save')),
+            'held middle: the memory save takes in everything that waited']);
+        plan = 'YOUR PLAN (you made it with !think at 14:00): 1. scan the well';
+        const [, mid3] = await fill();
+        results.push([mid3.includes('YOUR PLAN') , 'held middle: a new plan goes in at once']);
+        orders += '2. Never take water from the garden pond.\n';
+        const [, mid4] = await fill();
+        results.push([mid4.includes('garden pond'), 'held middle: so does a change to the standing orders']);
+        areas += ' barn x-568..-563.';
+        let [, mid5] = await fill();
+        results.push([!mid5.includes('barn'), 'held middle: another new area waits']);
+        hp.slow_held.pending_since -= SLOW_HOLD_MS;
+        [, mid5] = await fill();
+        results.push([mid5.includes('barn'), `held middle: after ${SLOW_HOLD_MS / 60000} min a change goes in without a memory save`]);
+        areas += ' pavilion x-581..-569.';
+        [, mid5] = await fill();
+        hp.slow_held.last_used -= CACHE_GONE_MS + 1000;
+        const [, mid6] = await fill();
+        results.push([!mid5.includes('pavilion') && mid6.includes('pavilion'), 'held middle: when the cache has run out anyway, a change goes in at once']);
+        results.push([newerLines('a\nb', 'a\nc\n') === 'Changed since the saved part above was written (these lines count over it): c' && newerLines('a', 'a') === '',
+            'held middle: only the lines that changed are shown']);
+        const plain = await hp.replaceStrings("M:'$MEMORY' $MEMORY_LIMIT", [], null);
+        results.push([plain.startsWith("M:'mem 2' 1"), 'held middle: other prompts fill $MEMORY as before']);
+    }
+
     // 14. Notes about this moment go at the end of the prompt, after the cached conversation.
     const t = Date.parse('2026-11-30T14:45:58Z');
     const tp = { agent: { actions: { executing: true, currentActionLabel: 'action:discard', currentCommand: { label: 'action:discard', text: '!discard("granite", 10)' } },

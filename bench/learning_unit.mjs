@@ -6,7 +6,7 @@ import path from 'path';
 // Runs from the repo (skill checks lint with its eslint config); test bots live in bots/_unit_*.
 const repo = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 process.chdir(repo);
-const { Learning, lessonNames, isDoneClaim, normalizeWhen, whenText, lessonApplies, isTwinLesson, repeatedFailures, repeatNote, looksFailed, lessonWorth, notALesson, failLine, SKILL_FAIL_SHOW_MS, nearTwinScore, goalLessons } = await import(path.join(repo, 'src/agent/learning.js'));
+const { Learning, lessonNames, isDoneClaim, normalizeWhen, whenText, lessonApplies, isTwinLesson, repeatedFailures, repeatNote, looksFailed, lessonWorth, notALesson, failLine, SKILL_FAIL_SHOW_MS, nearTwinScore, goalLessons, keepWorth, LESSON_GRACE_MS } = await import(path.join(repo, 'src/agent/learning.js'));
 const { Reflection, parseReflection } = await import(path.join(repo, 'src/agent/reflection.js'));
 const made = [];
 process.on('exit', () => { for (const n of made) rmSync(`./bots/${n}`, { recursive: true, force: true }); });
@@ -449,7 +449,7 @@ try {
         try { GL.addLesson(FOOD); } finally { console.log = log0; }
         check(GL.last_dropped?.text === AREA && GL.lessons.some(l => l.text === GATE_FIX) && GL.lessons.some(l => l.text === GATE_PLACE),
             `the gate lessons stay while his goal is to close the gate; the oldest unrelated one goes (${GL.last_dropped?.text?.slice(0, 40)})`);
-        check(logs.some(m => m.includes('the oldest of the least used. 2 that bear on the goal stayed')), 'the log says why: ' + logs.join(' | ').slice(0, 300));
+        check(logs.some(m => m.includes('the oldest of the least used') && m.endsWith('. 2 that bear on the goal stayed')), 'the log says why: ' + logs.join(' | ').slice(0, 300));
         GL.agent.self_prompter = { isStopped: () => true, prompt: '' };
         GL.addLesson(LEGS);
         check(GL.last_dropped?.text === GATE_PLACE, 'with no goal the oldest least used goes, as before');
@@ -470,6 +470,38 @@ try {
         try { PL.addLesson('When you ask for closeness 1, the walk can stop short; use closeness 2 or more for hops.'); } finally { console.log = log0; }
         check(PL.lessons.some(l => l.text === TREE) && PL.last_dropped?.text === BASE,
             `a running drill counts as the goal, by its own words: the lesson it rehearses stays, and one that only shares the practice rules' words goes (${PL.last_dropped?.text?.slice(0, 50)})`);
+    }
+    {
+        // Live on 1 Dec at 14:03:43 the look-back added 5 lessons to the full list and 4 of them went in
+        // the same second, with the auto lesson from 14:03:27: each new one came up 0x, so it was "the
+        // oldest of the least used" and the next new one pushed it out. One from the last 2 hours
+        // counts as having come up once.
+        const now = Date.now();
+        const ago = (h) => new Date(now - h * 3600000).toISOString();
+        check(keepWorth({ confirmed: 1, created: ago(0.1) }, now) === 1 && keepWorth({ confirmed: 1, created: ago(3) }, now) === 0
+            && keepWorth({ confirmed: 2, reminded: 1, created: ago(0.1) }, now) === 3 && keepWorth({ confirmed: 1 }, now) === 0,
+            `a lesson from the last ${LESSON_GRACE_MS / 3600000} hours counts as having come up once; an older one (or one with no date) by what it did`);
+        const NEW = ['fillBox only fills empty spots: a spot that has a block in it stays as it is, so clear it first.',
+            'Before roofing, make sure you stand outside the walls, or you build yourself in.',
+            '!placeHere puts the block at your own feet, so step to the spot first, or use fillBox for exact spots.',
+            'Placing a door with !placeHere needs two free blocks of height in front of you.',
+            'Crafting that needs a table fails in the inventory grid; place a crafting table and stand next to it.',
+            'When a fillBox of water fails, check for a water bucket first: the bucket comes back empty after each fill.'];
+        ({ agent } = makeAgent());
+        const RL = new Learning(agent);
+        // 10 that came up again and again, then 20 that came up once, all from the day before.
+        RL.lessons = Array.from({ length: 30 }, (_, i) => ({ text: distinct(i), confirmed: 1, created: ago(30 - i * 0.5), reminded: i < 10 ? 3 : 1 }));
+        const log0 = console.log; console.log = () => {};
+        try { for (const t of NEW) RL.addLesson(t); } finally { console.log = log0; }
+        const gone = Array.from({ length: 30 }, (_, i) => distinct(i)).filter(t => !RL.lessons.some(l => l.text === t));
+        check(NEW.every(t => RL.lessons.some(l => l.text === t)) && RL.lessons.length === 30,
+            `six new lessons in a row are all kept (${NEW.filter(t => !RL.lessons.some(l => l.text === t)).length} went)`);
+        check(gone.join() === [10, 11, 12, 13, 14, 15].map(distinct).join() && RL.lessons.filter(l => l.reminded === 3).length === 10,
+            `the oldest that came up only once went, and the ones that came up again and again stayed (${gone.length} went)`);
+        RL.lessons.find(l => l.text === distinct(29)).created = ago(30); RL.lessons.find(l => l.text === distinct(29)).reminded = 0;
+        try { console.log = () => {}; RL.addLesson('Sleep in a bed at night so phantoms never spawn and the night passes.'); } finally { console.log = log0; }
+        check(RL.last_dropped?.text === distinct(29) && NEW.every(t => RL.lessons.some(l => l.text === t)),
+            `one that has had its hours and never came up goes before a new one (${RL.last_dropped?.text})`);
     }
     {
         // Near twins: one goes into the other before a lesson nothing else says, with its counts.
