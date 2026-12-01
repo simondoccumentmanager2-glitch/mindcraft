@@ -719,6 +719,13 @@ try {
             'Before mining a needed item like obsidian, free several slots by discarding whole junk stacks first.',
             'Keep code attempts short and single-purpose; do risky lava work in small commands, scanning between steps.',
             'Safe obsidian method: stop above the lava pocket, pour water from solid footing, then mine one block at a time.'];
+        // His look-back is told which lessons its new ones would push out (live 1 Dec at 15:21:27 one
+        // that had come up 4 times went).
+        check(FL3.nextToGo(5).join() === '29,25,24,23,22' && FL3.nextToGo(0).length === 0,
+            `the look-back is told which lessons five new ones would push out, the first to go first: the one that never came up, then the oldest that came up only yesterday (${FL3.nextToGo(5).join()})`);
+        const roomy = new Learning(agent);
+        roomy.lessons = FL3.lessons.slice(0, 27);
+        check(roomy.nextToGo(5).join() === '25,24' && roomy.nextToGo(3).length === 0, `with room for some, only the rest push lessons out (${roomy.nextToGo(5).join()})`);
         const log3 = console.log; console.log = () => {};
         try { for (const t of PASS) FL3.addLesson(t); } finally { console.log = log3; }
         const has = (t) => FL3.lessons.some(l => l.text.startsWith(t));
