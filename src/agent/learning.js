@@ -400,9 +400,13 @@ export class Learning {
 
     // ---------- skills ----------
 
-    // A skill is hidden from prompts once it has clearly failed more than it worked.
+    // A skill is hidden from prompts once it has clearly failed more than it worked. If its last
+    // failure was on older code behind his tools, it gets one more chance on this code: the update
+    // may have fixed what made it fail (code_updates.js). One more failure hides it again.
     isReliable(s) {
-        return !(s.fails >= 3 && s.fails > 2 * (s.uses + 2 * (s.praised || 0)));
+        if (!(s.fails >= 3 && s.fails > 2 * (s.uses + 2 * (s.praised || 0)))) return true;
+        const build = this.agent?.updates?.build;
+        return !!build && s.fail_build !== build;
     }
 
     skillSignature(s) {
@@ -486,6 +490,7 @@ export class Learning {
         const s = this.skills[name];
         if (!s) return;
         if (ok) s.uses = (s.uses || 0) + 1; else s.fails = (s.fails || 0) + 1;
+        if (!ok && this.agent?.updates?.build) s.fail_build = this.agent.updates.build; // see isReliable
         if (ok && s.hidden && s.uses > s.fails) delete s.hidden; // hidden by reflection, but working again
         s.last_used = new Date().toISOString();
         this._saveSkills();
@@ -808,6 +813,12 @@ If the difference was just luck or nothing general can be learned, reply exactly
     // about the check in chat ("The lesson was about handing over items, so it doesn't change my
     // message.", 15:37:23 on 30 Nov).
 
+    // A lesson as he is shown it: with a note when it is from before the code behind his tools
+    // changed and says a command fails (code_updates.js).
+    _lessonText(l) {
+        return l.text + (this.agent?.updates?.lessonTag?.(l) || '');
+    }
+
     _dueLessons(names, now, text) {
         return this.lessons.filter(l => lessonApplies(l, names, text)
             && now - (l.reminded_at ? Date.parse(l.reminded_at) : 0) > REMIND_GAP_MS);
@@ -857,7 +868,7 @@ If the difference was just luck or nothing general can be learned, reply exactly
         const shown = this._remind(c.due, message, 'command', now);
         const one = shown.length === 1;
         return `Lesson check (your command has not run yet, and the player has not seen your message): you learned ${one ? 'this lesson' : 'these lessons'} about !${c.label}:\n`
-            + shown.map(l => `- ${l.text}`).join('\n')
+            + shown.map(l => `- ${this._lessonText(l)}`).join('\n')
             + `\nIf your message already fits ${one ? 'it' : 'them'}, reply with just SAME and it goes out as it was. If not, send a better one. Don't mention this check: the player doesn't see it.`;
     }
 
@@ -884,8 +895,8 @@ If the difference was just luck or nothing general can be learned, reply exactly
         const one = shown.length === 1;
         const quote = said.replace(/\s+/g, ' ');
         return `Lesson check (your message was not sent yet: "${quote.length > 160 ? quote.slice(0, 160) + '…' : quote}"): you learned ${one ? 'this lesson' : 'these lessons'} about telling a player how a job went:\n`
-            + shown.map(l => `- ${l.text}`).join('\n')
-            + (also.length ? `\nand ${also.length === 1 ? 'this one' : 'these'} about !${c.label}:\n` + also.map(l => `- ${l.text}`).join('\n') : '')
+            + shown.map(l => `- ${this._lessonText(l)}`).join('\n')
+            + (also.length ? `\nand ${also.length === 1 ? 'this one' : 'these'} about !${c.label}:\n` + also.map(l => `- ${this._lessonText(l)}`).join('\n') : '')
             + `\nIf what you were about to say already fits ${one && !also.length ? 'it' : 'them'}, reply with just SAME and it goes out as it was. If not, do what ${one && !also.length ? 'it says' : 'they say'} first. Don't mention this check: the player doesn't see it.`;
     }
 
@@ -989,7 +1000,7 @@ If the difference was just luck or nothing general can be learned, reply exactly
         const forCode = this.lessons.filter(l => l.when?.some(w => w.toLowerCase() === 'newaction')).slice(-3);
         const ls = [...forCode, ...this.relevantLessons(task, 6).map(x => x.l).filter(l => !forCode.includes(l))].slice(0, 6);
         if (ls.length) {
-            out += '\n#### LESSONS YOU LEARNED ###\n' + ls.map(l => `- ${l.text}`).join('\n') + '\n';
+            out += '\n#### LESSONS YOU LEARNED ###\n' + ls.map(l => `- ${this._lessonText(l)}`).join('\n') + '\n';
         }
         return out;
     }
@@ -1012,12 +1023,14 @@ If the difference was just luck or nothing general can be learned, reply exactly
         const recent = recentCommands(this.command_record, now).filter(n => !blocked.includes('!' + n));
         if (recent.length)
             out += `Commands added in the last 2 days (docs in your command list): ${recent.map(n => '!' + n).join(', ')}.\n`;
+        // His notes that a tool fails, from before the code behind his tools changed (code_updates.js).
+        out += this.agent?.updates?.promptText?.() || '';
         return out;
     }
 
     // The lessons most related to the last few messages: changes every turn.
     lessonsPromptText(recent) {
         const ls = this.relevantLessons(recent, 4);
-        return ls.length ? 'Lessons you learned:\n' + ls.map(x => `${x.i + 1}. ${x.l.text}`).join('\n') + '\n' : '';
+        return ls.length ? 'Lessons you learned:\n' + ls.map(x => `${x.i + 1}. ${this._lessonText(x.l)}`).join('\n') + '\n' : '';
     }
 }

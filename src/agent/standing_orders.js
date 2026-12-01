@@ -10,7 +10,7 @@
 // ("don't", "never", "always", "from now on", "remember"...), or one about the same things as an
 // order already kept, goes to a short check by the chat model, which answers ADD, REPLACE, DROP or
 // NONE. The friend's own words are kept with each order, so a paraphrase can't drift from them.
-import { existsSync, readFileSync, writeFileSync, renameSync, mkdirSync } from 'fs';
+import { existsSync, readFileSync, writeFileSync, renameSync, mkdirSync, readdirSync } from 'fs';
 
 // Words that often start a lasting order, or lift one. The check decides; these only pick the lines to ask about.
 export const ORDER_WORDS = /\b(don'?t|dont|do not|never|always|from now on|remember|rule|unless|no more|any ?more|no longer|whenever|every ?time|each time|make sure|stop \w+ing|no \w+ing|you can|you may|allowed|forget|(?:it'?s|its) (?:ok|okay|fine|alright) to)\b/i;
@@ -19,6 +19,11 @@ export const FULL_AT = 25; // past this many, the check is asked to merge rather
 const SAID_CHARS = 300;
 const TEXT_CHARS = 220;
 const CONVO_TURNS = 8;
+// The first start with this list goes over the friends' lines in his saved log (see backfillOnce).
+export const BACKFILL_MS = 2 * 24 * 60 * 60 * 1000;
+export const BACKFILL_MAX = 60; // the newest lines with order words, at most
+export const BACKFILL_TOPIC_MAX = 30; // lines with no order word that name what a kept order is about, at most
+const CONTEXT_LINES = 6, CONTEXT_MS = 15 * 60 * 1000;
 
 const STOP = new Set(('the a an and or but nor to of in on at for with by from into onto off up down out over under '
     + 'it its them they their theirs this that these those there here you your yours me my mine i we our us he she him her '
@@ -60,6 +65,40 @@ function clip(text, n) {
     return t.length > n ? t.slice(0, n - 1) + '…' : t;
 }
 
+function hhmm(iso) {
+    const d = new Date(iso);
+    return isNaN(d) ? '' : `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
+}
+
+// The friends' lines and his own (kinds "player" and "said") in his saved log since a time, oldest
+// first: the current file and any rotated ones (experience-<date>-<n>.jsonl). Only lines of those
+// kinds are parsed: the files can be many megabytes.
+const KIND_RE = /"kind"\s*:\s*"(?:player|said)"/;
+export function readFriendLines(dir, sinceIso, botName = null) {
+    let files = [];
+    try {
+        files = readdirSync(dir).filter(f => /^experience(-\d{4}-\d{2}-\d{2}-\d+)?\.jsonl$/.test(f));
+    } catch {
+        return [];
+    }
+    const since_day = String(sinceIso).slice(0, 10);
+    files = files.filter(f => f === 'experience.jsonl' || f.slice(11, 21) >= since_day)
+        .sort((a, b) => (a === 'experience.jsonl') - (b === 'experience.jsonl') || a.localeCompare(b, 'en', { numeric: true }));
+    const out = [];
+    for (const f of files) {
+        let text = '';
+        try { text = readFileSync(`${dir}/${f}`, 'utf8'); } catch { continue; }
+        for (const line of text.split('\n')) {
+            if (!KIND_RE.test(line)) continue;
+            try {
+                const e = JSON.parse(line);
+                if (e.t >= sinceIso && typeof e.text === 'string' && (e.kind === 'said' || (e.from && e.from !== botName))) out.push(e);
+            } catch { /* half a line */ }
+        }
+    }
+    return out.sort((a, b) => String(a.t).localeCompare(String(b.t)));
+}
+
 function when(iso) {
     const d = new Date(iso);
     if (isNaN(d)) return '';
@@ -94,7 +133,7 @@ $ORDERS
 Recent conversation, oldest first:
 $CONVO
 
-What $FROM just said: "$MESSAGE"
+What $FROM $WHEN: "$MESSAGE"
 
 Answer with one line per change, and nothing else:
 ADD: <the order as one short sentence in the friend's terms, spelling out what words like "them" or "there" mean>
@@ -104,10 +143,13 @@ NONE, when the message gives no standing order and changes none.$FULL`;
 
 export class StandingOrders {
     // agent: needs name, prompter.chat_model.sendRequest (utility prompts) and history.getHistory; all optional in tests.
-    constructor(agent, { dir = null } = {}) {
+    // opts.retry_ms: the wait before asking again when the model failed (tests use 0).
+    constructor(agent, { dir = null, retry_ms = 3000 } = {}) {
         this.agent = agent;
+        this.retry_ms = retry_ms;
         this.dir = dir || `./bots/${agent?.name || 'bot'}/learned`;
         this.fp = `${this.dir}/standing_orders.json`;
+        this.first_start = !existsSync(this.fp); // see backfillOnce
         this.orders = this._load();
         this.shown = {}; // `${order id}|${command}` -> when it was last shown before that command
         this.queue = Promise.resolve();
@@ -170,28 +212,98 @@ export class StandingOrders {
         return this.orders.length ? this.orders.map((o, i) => `${i + 1}. ${o.text} (${o.from}: "${clip(o.said, 140)}")`).join('\n') : '(none yet)';
     }
 
-    async _check(from, message, now) {
+    // opts.convo: the conversation to show instead of his current one, and opts.when: "said at ..."
+    // instead of "just said" (both for the first-start pass); opts.quiet: no note in his history.
+    async _check(from, message, now, opts = {}) {
         const model = this.agent?.prompter?.chat_model;
         if (typeof model?.sendRequest !== 'function') return null;
         const prompt = CHECK_PROMPT
             .replaceAll('$NAME', this.agent?.name || 'the bot')
             .replaceAll('$FULL', () => this.orders.length >= FULL_AT ? `\nThe list is long (${this.orders.length}): if the new order overlaps one already kept, REPLACE that one with a wording that covers both rather than ADD.` : '')
             .replaceAll('$ORDERS', () => this._listText())
-            .replaceAll('$CONVO', () => this._convo())
+            .replaceAll('$CONVO', () => opts.convo ?? this._convo())
             .replaceAll('$FROM', () => from)
+            .replaceAll('$WHEN', () => opts.when || 'just said')
             .replaceAll('$MESSAGE', () => clip(message, SAID_CHARS));
-        const answer = String(await model.sendRequest([], prompt) ?? '');
+        // A failed request comes back empty, like an answer with nothing in it; the model's record of
+        // the reply tells them apart. A busy API gets one more try in a moment, so it can't lose a
+        // friend's order, and a check that failed twice is an error, not "no order".
+        const ask = async () => {
+            const turns = [];
+            const answer = String(await model.sendRequest(turns, prompt) ?? '');
+            return { answer, failed: !answer.trim() && ['error', 'budget'].includes(model.replyKind?.(turns)) ? model.replyKind(turns) : null };
+        };
+        let { answer, failed } = await ask();
+        if (failed === 'error') {
+            await new Promise(r => setTimeout(r, this.retry_ms));
+            ({ answer, failed } = await ask());
+        }
+        if (failed) throw new Error(failed === 'budget' ? "the month's AI budget is used up" : 'the model failed twice');
         const changes = parseOrderAnswer(answer);
         if (!changes.length) {
             console.log(`[orders] not a standing order: ${from}: "${clip(message, 120)}"`);
             return null;
         }
-        return this.apply(changes, from, message, now);
+        return this.apply(changes, from, message, now, opts);
+    }
+
+    // ---------- the first start ----------
+
+    // The first start with no standing_orders.json: orders a friend gave before this list existed
+    // are only in his saved log (live on 1 Dec the memory had lost Simon's "remember. dont kill
+    // them. you're making a cow pen" of 30 Nov 19:56). So the friends' lines from the last 2 days
+    // go through the same check as live, oldest first: the newest BACKFILL_MAX with order words, and
+    // after the first of those, the lines that name what a kept order is about ("go ahead, kill
+    // them" lifts one with no order word). Each is shown with the lines just before it (who "them"
+    // is), and changes apply in order, so an order lifted later stays lifted. Runs in the
+    // background, once. The list is saved only at the end, even when no order is found: a pass cut
+    // short by a restart, or one where every check failed, runs again at the next start.
+    // opts.skip(name): lines from that name are not a friend's (another bot's).
+    backfillOnce({ dir = null, now = Date.now(), since = now - BACKFILL_MS, skip = null } = {}) {
+        if (!this.first_start) return Promise.resolve(null);
+        this.first_start = false;
+        const run = () => this._backfill(dir || this.agent?.experience?.dir || `./bots/${this.agent?.name || 'bot'}`, since, now, skip)
+            .catch(err => { console.warn(`[orders] the first-start pass failed: ${err?.message || err}`); return null; });
+        this.queue = this.queue.then(run, run);
+        return this.queue;
+    }
+
+    async _backfill(dir, since, now, skip = null) {
+        const lines = readFriendLines(dir, new Date(since).toISOString(), this.agent?.name);
+        const friends = lines.filter(e => e.kind === 'player');
+        const worded = friends.filter(e => ORDER_WORDS.test(e.text));
+        const first = worded.length > BACKFILL_MAX ? worded[worded.length - BACKFILL_MAX] : worded[0];
+        console.log(`[orders] first start: going over ${friends.length} friend lines from the last ${Math.round((now - since) / 3600000)} hours in his saved log (${worded.length} with order words)`);
+        let checked = 0, topic = 0, failed = 0;
+        for (const e of first ? friends.slice(friends.indexOf(first)) : []) {
+            const isOrderWord = ORDER_WORDS.test(e.text);
+            if (!isOrderWord && (topic >= BACKFILL_TOPIC_MAX || !this.worthChecking(e.text))) continue;
+            if (skip?.(e.from)) continue;
+            if (!isOrderWord) topic++;
+            checked++;
+            const at = Date.parse(e.t);
+            const i = lines.indexOf(e);
+            const before = lines.slice(Math.max(0, i - CONTEXT_LINES), i).filter(x => at - Date.parse(x.t) <= CONTEXT_MS);
+            const convo = before.map(x => `${hhmm(x.t)} ${x.kind === 'said' ? this.agent?.name || 'bot' : x.from}: ${clip(x.text, 220)}`).join('\n') || '(nothing just before)';
+            const opts = { convo, when: `said at ${when(e.t)} UTC`, quiet: true, defer_save: true };
+            try {
+                await this._check(e.from, e.text, at, opts);
+            } catch (err) {
+                failed++;
+                console.warn(`[orders] the order check failed on a saved line: ${err?.message || err}`);
+            }
+        }
+        if (failed && failed === checked) return null; // nothing got through: try again next start
+        this._save();
+        console.log(`[orders] first start done: checked ${checked} lines (${topic} about a kept order${failed ? `, ${failed} failed` : ''}); ${this.orders.length} standing order${this.orders.length === 1 ? '' : 's'} kept`);
+        if (this.orders.length)
+            Promise.resolve(this.agent?.history?.add?.('system', `From what your friends said before (your saved log of the last 2 days), you now keep these standing orders: they stay across restarts until the friend who gave one changes it:\n${this.orders.map(o => `- ${o.text}`).join('\n')}`)).catch(() => {});
+        return this.orders.slice();
     }
 
     // Applies the check's changes; positions are the list's numbers (1-based) as the check saw it.
     // Returns what changed, for the log and the bot's note.
-    apply(changes, from, said, now = Date.now()) {
+    apply(changes, from, said, now = Date.now(), opts = {}) {
         const at = new Date(now).toISOString();
         const before = this.orders.slice();
         const byPos = n => (Number.isInteger(n) && n >= 1 && n <= before.length ? before[n - 1] : null);
@@ -216,14 +328,15 @@ export class StandingOrders {
             }
         }
         if (!done.length) return null;
-        this._save();
+        if (!opts.defer_save) this._save(); // the first-start pass saves once, at its end
         for (const d of done) {
             const mark = d.op === 'add' ? '+' : d.op === 'replace' ? '~' : '-';
             console.log(`[orders] ${mark} ${d.order.text}${d.op === 'replace' ? ` (was: ${d.old})` : ''} (${from}: "${clip(said, 120)}")`);
-            this.agent?.experience?.record?.('order', { op: d.op, text: d.order.text, old: d.old, from, said: clip(said, SAID_CHARS) });
+            // From the first-start pass, the friend said it earlier (said_at), not when the line is logged.
+            this.agent?.experience?.record?.('order', { op: d.op, text: d.order.text, old: d.old, from, said: clip(said, SAID_CHARS), ...(opts.defer_save ? { said_at: at } : {}) });
         }
         // Not awaited (the check runs beside his replies), so a failure must not go unhandled.
-        Promise.resolve(this.agent?.history?.add?.('system', this.noteFor(done, from))).catch(() => {});
+        if (!opts.quiet) Promise.resolve(this.agent?.history?.add?.('system', this.noteFor(done, from))).catch(() => {});
         return done;
     }
 

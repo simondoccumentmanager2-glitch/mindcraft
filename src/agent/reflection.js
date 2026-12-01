@@ -36,11 +36,11 @@ You get the bot's experience log since its last reflection (player messages, wha
 Work out what the bot should learn. Only use what the log shows; never invent events. Lines between PRACTICE START and PRACTICE END are practice the bot did on its own: learn from them the same way, and use them to judge whether its practice goals are getting easier. A PLAN line is a plan the bot made by stepping back (!think); the lines after it show whether it worked. When a plan was followed and a step or check of it was wrong, learn from that like any other mistake. A LESSON CHECK line means the bot was reminded of lessons right before a command, and the lines after it show what it then did. If it made the mistake anyway, the lesson may need clearer wording: add the clearer one as a new lesson and list the old one in wrong_lessons. If a lesson came up where it did not apply (the bot sent the same command again), narrow its moments with retag.
 - new_lessons: general, reusable lessons from failures that later worked, mistakes that repeated, or things a player had to correct. Each is {"text": "...", "when": [...]}: text under 180 characters; when lists the moments the lesson is about, because the bot is shown the lesson right before each of them. A moment is the name of a command or saved skill (without "!", like "fillBox"), "newAction" for writing code, or "claim" for telling a player how a job went (that it is finished, where it is, what is left). Words after the name narrow it to commands that contain them: "fillBox air" comes up only before a fillBox that places air, "claim farm" only before reporting on a farm. Name the moment where the mistake was made, as narrowly as the lesson allows, not every command the lesson mentions; leave when empty for a lesson about no single moment. No coordinates, no player names, no story. Describe a message by what it means, not word for word: messages are reworded when the bot is updated. Skip anything already covered by a current lesson. Prefer few, strong lessons over many weak ones.
 - retag: current lessons whose moments are missing, wrong or too wide (each current lesson shows its moments and how often it came up), with the right ones: {"num": 3, "when": ["fillBox air"]}; an empty list clears them.
-- wrong_lessons: numbers of current lessons the log shows are wrong or harmful (the bot followed it and it caused a failure, or a player said so). Give the evidence.
+- wrong_lessons: numbers of current lessons the log shows are wrong or harmful (the bot followed it and it caused a failure, or a player said so, or it says a command fails and the command worked after a TOOLS UPDATED line where the lesson said it fails). Give the evidence.
 - skills: saved skills that failed in the log, with what went wrong. action is "keep" (worked overall), "fix" (useful but has a bug, describe it), or "hide" (keeps failing, should not be offered).
 - practice: up to 3 small exercises the bot should practise on its own, based on what it failed at or was slow at. Each must work at an empty spot away from its base, with cheap blocks (dirt, cobblestone, planks) or things it can gather there, and say how to check it worked, e.g. "Build a 5x5 ring of cobblestone one block high, then !scan it and count 16 blocks".
 - corrections: things players told the bot it got wrong, quoted word for word.
-- wrong_memory: parts of the memory notes that are wrong or out of date: a player said so, the log shows otherwise (a job the notes call done that the log shows unfinished), or a current lesson learned from a failure contradicts it. Copy each part exactly as it is written in the notes, the shortest part that holds the wrong fact, and give the evidence. List the most misleading first (wrong rules and wrong places before old job progress). Leave out anything the log doesn't show is wrong.
+- wrong_memory: parts of the memory notes that are wrong or out of date: a player said so, the log shows otherwise (a job the notes call done that the log shows unfinished, or a command the notes say fails that worked after a TOOLS UPDATED line), or a current lesson learned from a failure contradicts it. Copy each part exactly as it is written in the notes, the shortest part that holds the wrong fact, and give the evidence. List the most misleading first (wrong rules and wrong places before old job progress). Leave out anything the log doesn't show is wrong.
 - summary: 2-3 plain sentences on how the session went.
 
 Reply with ONLY a JSON object:
@@ -58,6 +58,14 @@ function readLines(file) {
 
 const cut = (t, n) => { t = String(t ?? ''); return t.length > n ? t.slice(0, n) + '…' : t; };
 
+// "30 Nov 19:56" for an ISO time.
+function dayTime(iso) {
+    const d = new Date(iso);
+    if (isNaN(d)) return String(iso);
+    const mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getUTCMonth()];
+    return `${d.getUTCDate()} ${mon} ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
+}
+
 // One experience line as short text for the model.
 export function describe(e) {
     const time = String(e.t || '').slice(11, 19);
@@ -71,8 +79,9 @@ export function describe(e) {
             : `${time} PRACTICE END after ${e.minutes} min: ${cut(e.why, 100)}`;
         case 'plan': return `${time} PLAN (stepped back: ${e.why}${e.model ? `, ${e.model}` : ''}) on "${cut(e.problem, 200)}":\n  ${cut(e.text, 900).replace(/\n/g, '\n  ')}`;
         case 'lesson_check': return `${time} LESSON CHECK before ${cut(e.command, 200)}: reminded of ${(e.lessons || []).map(l => `"${cut(l, 200)}"`).join(' and ')}`;
-        case 'order': return `${time} STANDING ORDER ${e.op === 'add' ? 'KEPT' : e.op === 'replace' ? 'CHANGED' : 'LIFTED'} from ${e.from}: "${cut(e.text, 220)}"${e.old ? ` (was: "${cut(e.old, 160)}")` : ''}, after "${cut(e.said, 200)}"`;
+        case 'order': return `${time} STANDING ORDER ${e.op === 'add' ? 'KEPT' : e.op === 'replace' ? 'CHANGED' : 'LIFTED'} from ${e.from}: "${cut(e.text, 220)}"${e.old ? ` (was: "${cut(e.old, 160)}")` : ''}, after "${cut(e.said, 200)}"${e.said_at ? ` (found in his saved log: said ${dayTime(e.said_at)} UTC)` : ''}`;
         case 'order_check': return `${time} STANDING ORDER CHECK before ${cut(e.command, 200)}: reminded of ${(e.orders || []).map(o => `"${cut(o, 200)}"`).join(' and ')}`;
+        case 'tools_updated': return `${time} TOOLS UPDATED: the code behind his commands changed here, so a note from before this that a command fails may be out of date (see what the log shows since)`;
         case 'reflection': return null;
         default: return `${time} ${e.kind}: ${cut(JSON.stringify(e), 200)}`;
     }

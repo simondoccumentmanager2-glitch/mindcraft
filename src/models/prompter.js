@@ -385,6 +385,8 @@ export class Prompter {
             prompt = prompt.replaceAll('$MEMORY_LIMIT', String(MEMORY_CHARS));
         if (prompt.includes('$MEMORY_ROOM'))
             prompt = prompt.replaceAll('$MEMORY_ROOM', () => memoryRoomText(this.agent.history.memory));
+        if (prompt.includes('$OUTDATED_NOTES')) // notes that a tool fails which the new code has shown out of date (code_updates.js)
+            prompt = prompt.replaceAll('$OUTDATED_NOTES', () => this.agent.updates?.memoryNote?.() || '');
         if (prompt.includes('$MEMORY'))
             prompt = prompt.replaceAll('$MEMORY', () => this.agent.history.memory);
         if (prompt.includes('$STANDING_ORDERS')) // a friend's lasting orders (standing_orders.js): change only when a friend gives one

@@ -29,6 +29,7 @@ import { noteNewCommands } from './new_commands.js';
 import { Research } from './research.js';
 import { Thinker } from './think.js';
 import { StandingOrders } from './standing_orders.js';
+import { CodeUpdates } from './code_updates.js';
 import { emptyReplyRetry, stuckLine, stfuNote } from './empty_reply.js';
 
 // Commands whose output only confirms they ran. After one, the AI tends to answer the player's
@@ -68,6 +69,9 @@ export class Agent {
         this.research = new Research(this);
         this.thinker = new Thinker(this);
         this.orders = new StandingOrders(this); // what friends told him to always or never do, kept across restarts
+        this.updates = new CodeUpdates(this); // when the code behind his tools changed, so old "X fails" notes get re-checked
+        if (this.updates.changed)
+            this.experience.record('tools_updated', { build: this.updates.build, previous: this.updates.data.previous?.at(-1)?.hash || null });
         this.practice = new Practice(this);
         this.coder = new Coder(this);
         this.npc = new NPCContoller(this);
@@ -92,6 +96,11 @@ export class Agent {
         blacklistCommands(this.blocked_actions);
         // Commands added in an update are named to him once, and for 2 days in his prompt.
         await noteNewCommands(this).catch(err => console.warn('[commands]', err.message));
+        // The first start with standing orders: orders friends gave before are only in his saved
+        // log, so they go through the order check once, in the background (standing_orders.js).
+        this.orders?.backfillOnce({ skip: name => convoManager.isOtherAgent(name) });
+        // The tool names his notes are read for (code_updates.js).
+        await this.updates?.loadToolNames().catch(err => console.warn('[updates]', err.message));
 
         console.log(this.name, 'logging into minecraft...');
         this.bot = initBot(this.name);
@@ -728,6 +737,7 @@ export class Agent {
     async update(delta) {
         await this.bot.modes.update();
         this.self_prompter.update(delta);
+        this.updates?.tick(delta); // play time on this code (code_updates.js)
         await this.checkTaskDone();
     }
 

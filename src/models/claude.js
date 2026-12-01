@@ -389,7 +389,8 @@ export class Claude {
     }
 
     // What the last reply to these turns (the array sent) was: 'text', 'blank' (only whitespace: the
-    // model chose to say nothing), 'none' (no text at all), 'budget' or 'error'. Prompter.emptyReason.
+    // model chose to say nothing), 'none' (no text at all), 'budget' or 'error'. Prompter.emptyReason,
+    // and a utility prompt's caller (its own empty array), which gets '' for an error too.
     replyKind(turns) {
         return (turns && this.reply_kinds?.get(turns)) || null;
     }
@@ -399,7 +400,7 @@ export class Claude {
     // (live on 30 Nov: "NO digging unless told" stayed after the player narrowed it at 16:31:42).
     async sendRequest(turns, systemMessage, opts = null) {
         let res = null;
-        const kind = k => { if (turns?.length) (this.reply_kinds ||= new WeakMap()).set(turns, k); };
+        const kind = k => { if (turns) (this.reply_kinds ||= new WeakMap()).set(turns, k); };
 
         if (this._overMonthlyBudget()) {
             console.warn('[spend] Monthly budget reached; not calling the API.');

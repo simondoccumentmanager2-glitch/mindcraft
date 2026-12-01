@@ -228,6 +228,7 @@ export class Thinker {
             `WHY YOU ARE THINKING: ${problem}`,
             `GOAL: ${goal || '(no goal set)'}`,
             A?.orders?.thinkText?.() || '',
+            A?.updates?.thinkText?.() || '',
             `STATE NOW:\n${await this._state()}`,
             earlier ? `WHAT THE FRIENDS SAID EARLIER (${Math.round(RECENT_MS / 60000)} to ${Math.round(FRIENDS_MS / 60000)} minutes ago, oldest first; newer words win over older ones, over the memory and over the goal):\n${earlier.length > FRIENDS_CHARS ? '…' + earlier.slice(earlier.length - FRIENDS_CHARS) : earlier}` : '',
             `RECENT (the last ${Math.round(RECENT_MS / 60000)} minutes, oldest first):\n${recent.length > RECENT_CHARS ? '…' + recent.slice(recent.length - RECENT_CHARS) : recent || '(nothing yet)'}`,

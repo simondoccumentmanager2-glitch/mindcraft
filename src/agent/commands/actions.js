@@ -67,6 +67,9 @@ function runAsAction (actionFn, resume = false, timeout = -1) {
                 output: clip(code_return.message, 1500),
             });
         }
+        // Whether each tool worked on this code, for his notes from before an update (code_updates.js).
+        if (!code_return.interrupted)
+            agent.updates?.noteRun(actionLabel, command, !looksFailed(code_return.message));
         if (code_return.interrupted && !code_return.timedout) {
             // Stopped (by !stop, another command or a mode): record what got done before the stop,
             // so Yosi knows without re-scanning. History only; no extra AI turn.
