@@ -12,6 +12,7 @@ import pf from 'mineflayer-pathfinder';
 import { safeMovements, nearlyBroken } from './movement_rules.js';
 import Vec3 from 'vec3';
 import settings from "../../../settings.js";
+import { discardHold } from "../discard_check.js";
 
 const blockPlaceDelay = settings.block_place_delay == null ? 0 : settings.block_place_delay;
 const useDelay = blockPlaceDelay > 0;
@@ -1499,6 +1500,12 @@ export async function discard(bot, itemName, num=-1) {
      * @example
      * await skills.discard(bot, "oak_log");
      **/
+    // Food and fuel are kept the first time, with why; a second call throws them away (discard_check.js).
+    const keep = discardHold(bot, itemName, num);
+    if (keep) {
+        log(bot, keep);
+        return false;
+    }
     let discarded = 0;
     while (true) {
         let item = bot.inventory.findInventoryItem(itemName);
