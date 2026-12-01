@@ -1756,7 +1756,7 @@ export async function goToGoal(bot, goal) {
                 const closer = /came no closer \(about (\d+) blocks/.exec(err?.message || '');
                 if (closer) throw new Error(`no way closer than about ${closer[1]} blocks from the goal was found from here${why}`);
                 if (err?.name === 'Timeout') throw new Error(`no way closer to the goal was found from here${why}`);
-                if (err?.name === 'NoPath') throw new Error(movements === onFoot ? `no way on foot leads there from here${why}` : 'no way there, even digging and placing blocks');
+                if (err?.name === 'NoPath') throw new Error(movements === onFoot ? `no way on foot leads there from here${why}` : `no way there, even digging and placing blocks.${protectedHoldWords(bot).replace(/\.$/, '')}`);
                 throw err;
             } finally {
                 watch?.stop();
@@ -1769,6 +1769,25 @@ export async function goToGoal(bot, goal) {
         clearInterval(doorCheckInterval);
         air.stop();
     }
+}
+
+// The protected area he is in or right beside, when a walk or a climb out finds no way: walks never
+// dig or place blocks inside one, so it can be what keeps him in. Live on 1 Dec at 14:25 he started
+// in his protected well, a block below its rim; getOut said only "No path to the goal" and a walk
+// "no way there, even digging and placing blocks", and he had nothing to go on.
+export function protectedHoldWords(bot) {
+    const p = bot.entity?.position?.floored?.();
+    if (!p) return '';
+    let a = null;
+    for (const [dx, dy, dz] of [[0, 0, 0], [0, 1, 0], [0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1],
+        [1, 1, 0], [-1, 1, 0], [0, 1, 1], [0, 1, -1]]) {
+        a = protectedAreaAt(p.offset(dx, dy, dz));
+        if (a) break;
+    }
+    if (!a) return '';
+    const box = [a.x1, a.y1, a.z1, a.x2, a.y2, a.z2];
+    return ` You are in the protected area ${a.name} (x${a.x1}..${a.x2} y${a.y1}..${a.y2} z${a.z1}..${a.z2}), and walks never dig or place blocks inside one, so that may be what keeps you in.`
+        + ` To get out that way: !unprotectArea("${a.name}"), and once you are out, !protectArea("${a.name}", ${box.join(', ')}) to protect it again.`;
 }
 
 function digOutMovements(bot) {
@@ -4044,7 +4063,8 @@ export async function getOut(bot, timeLimitMs = 60000) {
                 return true;
             }
             log(bot, `Could not get out of the water (${why || 'still in water'}). You are at ${where(p)}` +
-                (world.isWet(bot.blockAt(p.offset(0, 1.62, 0))) ? `, head under water, air ${bot.oxygenLevel ?? '?'} of 20.` : ', head above the water.'));
+                (world.isWet(bot.blockAt(p.offset(0, 1.62, 0))) ? `, head under water, air ${bot.oxygenLevel ?? '?'} of 20.` : ', head above the water.')
+                + protectedHoldWords(bot));
             if (top) ledger.record(bot, 'failed', 'get out of the water', p.floored(), why || 'still in water');
             return false;
         }
@@ -4091,7 +4111,7 @@ export async function getOut(bot, timeLimitMs = 60000) {
             if (top) ledger.record(bot, 'ok', 'get out', p.floored());
             return true;
         }
-        log(bot, `Could not climb out (${why || 'stopped short'}). You are at ${where(p)}, ${Math.round(targetY - p.y)} blocks below the ground.`);
+        log(bot, `Could not climb out (${why || 'stopped short'}). You are at ${where(p)}, ${Math.round(targetY - p.y)} blocks below the ground.${protectedHoldWords(bot)}`);
         if (top) ledger.record(bot, 'failed', 'get out', p.floored(), why || 'stopped short');
         return false;
     });

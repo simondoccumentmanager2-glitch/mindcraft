@@ -42,6 +42,11 @@ const ACK_COMMANDS = new Set(['!stop', '!setMode', '!rememberHere', '!saveLesson
 const HELD_REPLY_MS = 3 * 60 * 1000;
 const NO_REPEAT_NOTE = " You already answered in chat, so don't say it again: give your next command now if you planned one, otherwise reply with just a tab.";
 
+// A command's result that the world check found failed (see ledger.summary).
+export function failedResult(text) {
+    return /RESULT CHECK[^\n]*\b[1-9]\d* FAILED\b|\nGOAL CHECK FAIL\b/.test(String(text || ''));
+}
+
 export class Agent {
     async start(load_mem=false, init_message=null, count_id=0) {
         this.last_sender = null;
@@ -438,8 +443,10 @@ export class Agent {
 
         if (!self_prompt && this.self_prompter.isActive()) // message is from user during self-prompting
             max_responses = 1; // force only respond to this message, then let self-prompting take over
-        // Extra replies if a self-check, a lesson check or a wrong command name used up the last
-        // allowed one, so the player still gets an answer while a goal runs (one reply is allowed then).
+        // A reply that ran nothing (a self-check, a held command, a wrong command name) doesn't use up
+        // one of the replies allowed: up to 3 more, so the player still gets an answer while a goal
+        // runs (one reply is allowed then) and the join greeting (two) still runs its command. Live on
+        // 1 Dec at 14:25 a held command took one of the greeting's two.
         let extra_reply = 3;
         const loop_start = Date.now();
         let asked_again = null; // the empty reply that got one more try (see empty_reply.js)
@@ -498,7 +505,7 @@ export class Agent {
             if (done_note) {
                 console.log('[learning] blocked a false done claim:', res);
                 this.history.add('system', done_note);
-                if (i + 1 >= max_responses && extra_reply-- > 0) max_responses++;
+                if (extra_reply-- > 0) max_responses++;
                 continue;
             }
             // A lesson about telling a player how a job went is shown before the first such message after a result.
@@ -507,7 +514,7 @@ export class Agent {
                 console.log('[learning] held a message to show a lesson:', res);
                 this.held_reply = { text: res, time: Date.now() };
                 this.history.add('system', claim_note);
-                if (i + 1 >= max_responses && extra_reply-- > 0) max_responses++;
+                if (extra_reply-- > 0) max_responses++;
                 continue;
             }
 
@@ -517,7 +524,7 @@ export class Agent {
             if (tools_note) {
                 this.held_reply = { text: res, time: Date.now() };
                 this.history.add('system', tools_note);
-                if (i + 1 >= max_responses && extra_reply-- > 0) max_responses++;
+                if (extra_reply-- > 0) max_responses++;
                 continue;
             }
 
@@ -536,7 +543,7 @@ export class Agent {
                         ? `Command ${command_name} does not exist, but ${skill_name} is one of your saved skills. Run it with !runSkill("${skill_name}", "key=value ..."). It takes: ${this.learning.skillSignature(skill)}`
                         : `Command ${command_name} does not exist.`);
                     console.warn('Agent hallucinated command:', command_name)
-                    if (i + 1 >= max_responses && extra_reply-- > 0) max_responses++;
+                    if (extra_reply-- > 0) max_responses++;
                     continue;
                 }
 
@@ -546,7 +553,7 @@ export class Agent {
                 if (quiet_note) {
                     console.log('[reply] did not run !stfu: no friend asked for quiet.');
                     this.history.add('system', quiet_note);
-                    if (i + 1 >= max_responses && extra_reply-- > 0) max_responses++;
+                    if (extra_reply-- > 0) max_responses++;
                     continue;
                 }
 
@@ -555,7 +562,7 @@ export class Agent {
                 if (end_note) {
                     this.held_reply = { text: res, time: Date.now() };
                     this.history.add('system', end_note);
-                    if (i + 1 >= max_responses && extra_reply-- > 0) max_responses++;
+                    if (extra_reply-- > 0) max_responses++;
                     continue;
                 }
 
@@ -567,7 +574,7 @@ export class Agent {
                     if (goal_note) {
                         this.held_reply = { text: res, time: Date.now() };
                         this.history.add('system', goal_note);
-                        if (i + 1 >= max_responses && extra_reply-- > 0) max_responses++;
+                        if (extra_reply-- > 0) max_responses++;
                         continue;
                     }
                 }
@@ -578,7 +585,7 @@ export class Agent {
                 if (order_note) {
                     this.held_reply = { text: res, time: Date.now(), orders: this.orders.last_hold };
                     this.history.add('system', order_note);
-                    if (i + 1 >= max_responses && extra_reply-- > 0) max_responses++;
+                    if (extra_reply-- > 0) max_responses++;
                     continue;
                 }
 
@@ -587,7 +594,7 @@ export class Agent {
                 if (skill_note) {
                     this.held_reply = { text: res, time: Date.now() };
                     this.history.add('system', skill_note);
-                    if (i + 1 >= max_responses && extra_reply-- > 0) max_responses++;
+                    if (extra_reply-- > 0) max_responses++;
                     continue;
                 }
 
@@ -597,7 +604,7 @@ export class Agent {
                     console.log('[learning] held a command to show a lesson:', res);
                     this.held_reply = { text: res, time: Date.now() };
                     this.history.add('system', lesson_note);
-                    if (i + 1 >= max_responses && extra_reply-- > 0) max_responses++;
+                    if (extra_reply-- > 0) max_responses++;
                     continue;
                 }
 
@@ -642,6 +649,12 @@ export class Agent {
                 if (execute_res) {
                     const said = res.substring(0, res.indexOf(command_name)).trim().length > 0;
                     this.history.add('system', said && ACK_COMMANDS.has(command_name) ? execute_res + NO_REPEAT_NOTE : execute_res);
+                    // The last reply allowed ran a command that failed: one more turn to read it and say
+                    // so, or set a goal, so a chain never ends on a failure nobody read. Live on 1 Dec at
+                    // 14:25:49 the join greeting's last command failed in his protected well, and he went
+                    // quiet, stuck, while Simon waited. Not while a goal runs: its own loop goes on.
+                    if (i + 1 >= max_responses && !this.self_prompter.isActive() && failedResult(execute_res) && extra_reply-- > 0)
+                        max_responses++;
                 }
                 else
                     break;
