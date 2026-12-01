@@ -123,3 +123,23 @@ export function discardNote({ reg, item, num, items, goal, held, now = Date.now(
         + (instead.length ? ` If you need room, nothing here needs these: ${instead.join(', ')}.` : '')
         + ' If you still mean to throw it away, reply with just SAME and it goes out as it was. If not, do something else. Don\'t mention this check: the player doesn\'t see it.';
 }
+
+// For skills.discard, which code and saved skills call and no command check sees: food and fuel are
+// kept the first time in DISCARD_HOLD_MS, with why, and a second call throws them away. Live on 1 Dec
+// at 15:46:34 his own code threw away 6 apples and 14 wheat seeds as junk with skills.discard. The
+// !discard command's check (discardNote) marks what it held in the same list (bot.discard_held), so
+// after SAME the command is not held again. Returns the line to log, or ''.
+export function discardHold(bot, item, num, now = Date.now()) {
+    const reg = bot?.registry;
+    item = String(item || '').trim();
+    if (!reg || !item) return '';
+    const held = (bot.discard_held ||= {});
+    if (held[item] != null && now - held[item] < DISCARD_HOLD_MS) return '';
+    const items = bot.inventory?.items?.() || [];
+    const mine = items.filter(i => i?.name === item).reduce((s, i) => s + (i.count || 0), 0);
+    const have = Number(num) > 0 ? Math.min(Number(num), mine || Number(num)) : mine;
+    const reasons = keepReasons(reg, item, have, '');
+    if (!reasons.length) return '';
+    held[item] = now;
+    return `Kept the ${item}: ${reasons.join('; ')}. Thrown away, it is gone for good; if it really is junk, discard it again and it goes.`;
+}

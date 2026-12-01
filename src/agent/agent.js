@@ -610,7 +610,7 @@ export class Agent {
                     let discard_note = null;
                     try {
                         discard_note = typeof parsed === 'object' ? discardNote({ reg: this.bot.registry, item: parsed.args?.[0], num: parsed.args?.[1],
-                            items: this.bot.inventory?.items?.() || [], goal, held: (this.discard_held ||= {}) }) : null;
+                            items: this.bot.inventory?.items?.() || [], goal, held: (this.bot.discard_held ||= {}) }) : null;
                     } catch (err) { console.log('[discard] check failed:', err?.message || err); }
                     if (discard_note) {
                         console.log('[discard] held a discard to say what it is for:', res);

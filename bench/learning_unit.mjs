@@ -834,8 +834,22 @@ try {
         check(discardNote({ reg: null, item: 'wheat', num: 3, items, goal, held: {}, now: t }) === null && discardNote({ reg, item: '', num: 3, items, goal, held: {}, now: t }) === null,
             'with no game data or no item, nothing is held');
         const src = readFileSync(path.join(repo, 'src/agent/agent.js'), 'utf8');
-        check(src.includes("command_name === '!discard'") && src.includes('discardNote({ reg: this.bot.registry, item: parsed.args?.[0], num: parsed.args?.[1]'),
-            'the agent holds a !discard with the check before it runs');
+        check(src.includes("command_name === '!discard'") && src.includes('discardNote({ reg: this.bot.registry, item: parsed.args?.[0], num: parsed.args?.[1]')
+            && src.includes('held: (this.bot.discard_held ||= {})'), 'the agent holds a !discard with the check before it runs, in the list skills.discard reads');
+        // Code calls skills.discard, which no command check sees: live at 15:46:34 his code threw away 6
+        // apples and 14 wheat seeds as junk. Food and fuel are kept the first time, with why.
+        const skillsLib = await import(path.join(repo, 'src/agent/library/skills.js'));
+        const inv = [{ name: 'apple', count: 6, type: 1 }, { name: 'blackstone', count: 30, type: 2 }, { name: 'wheat_seeds', count: 14, type: 3 }];
+        const tossed = [];
+        const fake = { registry: reg, output: '', inventory: { items: () => inv.filter(i => i.count > 0), findInventoryItem: (n) => inv.find(i => i.name === n && i.count > 0) || null },
+            toss: async (type, _m, n) => { const it = inv.find(i => i.type === type); it.count -= n; tossed.push(`${n} ${it.name}`); } };
+        const first = await skillsLib.discard(fake, 'apple', 6);
+        const junk = await skillsLib.discard(fake, 'blackstone', -1);
+        const seeds = await skillsLib.discard(fake, 'wheat_seeds', -1);
+        check(first === false && fake.output.includes('Kept the apple: apple is food (each fills 4 hunger). Thrown away, it is gone for good; if it really is junk, discard it again and it goes.')
+            && junk && seeds && tossed.join() === '30 blackstone,14 wheat_seeds', `code that throws away food keeps it the first time and says why; junk goes (${tossed.join()}): ${fake.output.trim()}`);
+        const again = await skillsLib.discard(fake, 'apple', 6);
+        check(again === true && tossed.join() === '30 blackstone,14 wheat_seeds,6 apple', 'a second call throws it away');
     }
     // An answer that isn't one short lesson with a cause is not kept (live 1 Dec 11:50:05).
     check(notALesson('The cause isn\'t shown in the output, but the second try used a different block.') && notALesson('It is unclear why the first try failed.')
