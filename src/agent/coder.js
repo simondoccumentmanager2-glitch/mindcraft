@@ -3,7 +3,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { makeCompartment, lockdown, outputConsole } from './library/lockdown.js';
 import * as ledger from './library/ledger.js';
-import { looksFailed } from './learning.js';
+import { looksFailed, workaroundOf } from './learning.js';
 import { clipKeepingChecks } from './experience.js';
 import { areaCheckText } from './area_check.js';
 import { whereThrown } from './library/code_where.js';
@@ -181,7 +181,14 @@ export class Coder {
                     continue;
                 }
                 this.last_success = problems ? null : { code: this._sanitizeCode(code), task, time: Date.now(), goal_passed };
-                if (!problems && first_failure)
+                // A command (or saved skill) that failed at this job, then this code that did it: the
+                // workaround becomes a lesson for that command, shown before it runs again (workaroundOf).
+                const refused = !problems && !looksFailed(code_output) ? workaroundOf(this.recent_runs, task) : null;
+                if (refused) {
+                    refused.learned = true;
+                    console.log(`[learning] code did the job ${refused.kind} failed at: asking for the lesson`);
+                    this.agent.learning?.autoLesson(refused.kind, refused.output, 'Code (!newAction) that did the same job:\n```' + this._sanitizeCode(code) + '```\n' + code_output);
+                } else if (!problems && first_failure)
                     this.agent.learning?.autoLesson('writing code for: ' + task.slice(0, 200), first_failure, '```' + this._sanitizeCode(code) + '```\n' + code_output);
                 if (!problems) this.agent.learning?.onCodeSuccess(this.last_success);
                 this.last_action = { type: 'code', time: Date.now() };

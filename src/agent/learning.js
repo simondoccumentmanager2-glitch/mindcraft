@@ -53,10 +53,64 @@ export const LESSON_GRACE_MS = 2 * 60 * 60 * 1000;
 // A lesson learned in the last LESSON_FRESH_MS (the look-back's gap) is not the one to go while an
 // older one can: it has had no chance to come up at all.
 export const LESSON_FRESH_MS = 30 * 60 * 1000;
+// A lesson about what can kill him (lava, a fall, drowning, fire) counts as having come up once more,
+// and that never fades: live on 1 Dec at 15:36:14, mining beside lava in the nether, "Before tunnelling
+// toward a distant target in lava-prone terrain, scan the whole area around the route for lava..." went
+// for a routine auto lesson ("Before goToCoordinates, make sure the target is open air...").
+const DANGER_LESSON = /\b(?:lava|magma|fall(?:s|ing)?|fall damage|cliffs?|ravines?|drown\w*|suffocat\w*|fire|burn\w*|explo(?:de|des|sion|sions)|creepers?|die|dies|died|death|out of air|air ran out)\b/i;
+export function isDangerLesson(text) {
+    return DANGER_LESSON.test(String(text || ''));
+}
 export function keepWorth(l, now = Date.now()) {
     const w = lessonWorth(l, now);
     const age = now - Date.parse(l?.created || '');
-    return age >= 0 && age < LESSON_GRACE_MS ? Math.max(w, 1) : w;
+    return (age >= 0 && age < LESSON_GRACE_MS ? Math.max(w, 1) : w) + (isDangerLesson(l?.text) ? 1 : 0);
+}
+
+// How much two job descriptions are the same kind of job: the share of their key words they have in
+// common (keyWords: no little words, numbers or coordinates, each word once). Live on 1 Dec at
+// 15:26:50, 15:28:06 and 15:31:41 three jobs that worked (a tunnel to ancient debris, a small place
+// job, a lava-safe tunnel) were not saved, as checkItemEnchantments "already does this kind of job":
+// wordOverlapScore counted the empty words left where coordinates were cut out, and every repeat of
+// "the", as words two long tasks shared.
+export const SAME_JOB = 0.4;
+export function sameJobScore(a, b) {
+    const A = keyWords(a), B = keyWords(b);
+    if (!A.size || !B.size) return 0;
+    let n = 0;
+    for (const w of A) if (B.has(w)) n++;
+    return n / (A.size + B.size - n);
+}
+
+// A command (or saved skill) that failed at a job, then code that did the same job: the workaround is a
+// lesson for that command, shown before it runs again. Live on 1 Dec at 15:24:10 !smeltItem("ancient_
+// debris") refused ("Cannot smelt ancient_debris"); code smelted it at 15:25:55, he noted only "Furnace
+// placed in open air spot works", and at 15:31:41 he ran the same !smeltItem again, with the same
+// refusal. runs: as Coder.noteRun keeps them; task: the code's job (its !newAction text). Returns the
+// newest failed run whose call (its name and settings) is mostly in the task, or null.
+const RUN_WORDS = new Set(['run', 'skill', 'command']);
+export function workaroundOf(runs, task, now = Date.now(), within = 15 * 60 * 1000) {
+    const T = keyWords(task);
+    if (!T.size) return null;
+    for (const r of (runs || []).slice().reverse()) {
+        if (now - r.time > within) break;
+        if (r.ok || r.learned || r.kind === 'code' || !r.output) continue;
+        const call = String(r.output).split('\n')[0].replace(/^Command:\s*/, '');
+        const C = [...keyWords(call)].filter(w => !RUN_WORDS.has(w));
+        const hit = C.filter(w => T.has(w)).length;
+        if (hit >= 2 && hit / C.length >= 0.6) return r;
+    }
+    return null;
+}
+
+// A skill's one-sentence description is the job when nearly all its key words (3 or more) are in it.
+export const DESCRIBES_JOB = 0.8;
+export function describesJob(description, task) {
+    const D = keyWords(description), T = keyWords(task);
+    if (D.size < 3) return 0;
+    let n = 0;
+    for (const w of D) if (T.has(w)) n++;
+    return n / D.size;
 }
 
 // An answer that isn't one short lesson with a cause: the writer was told to keep it under 180
@@ -849,7 +903,7 @@ Param types are number, string or boolean. Use at most 10 params.`;
     // once before and wasn't saved, this is the second time: save it.
     onCodeSuccess(last) {
         if (!last || !last.goal_passed) return;
-        const twin = this.success_history.find(p => !p.saved && wordOverlapScore(p.task, last.task) >= 0.3);
+        const twin = this.success_history.find(p => !p.saved && sameJobScore(p.task, last.task) >= SAME_JOB);
         this.success_history.push(last);
         if (this.success_history.length > 20) this.success_history.shift();
         if (twin) {
@@ -857,7 +911,7 @@ Param types are number, string or boolean. Use at most 10 params.`;
             const covered = this.coveringSkill(last.task);
             if (covered) {
                 last.saved = true;
-                console.log(`[learning] not auto-saving: ${covered} already does this kind of job`);
+                console.log(`[learning] not auto-saving: ${covered} already does this kind of job${this.last_cover ? ` (${this.last_cover})` : ''}`);
                 return;
             }
             this.autoSave(last, 'the same kind of job worked twice');
@@ -866,14 +920,27 @@ Param types are number, string or boolean. Use at most 10 params.`;
 
     // The saved (or being saved) skill that was made for the same kind of job, if any. Seen live:
     // huntWheatSeeds was saved by hand and 7 s later huntGrassForSeeds was auto-saved for the
-    // same job, so the skill list filled up with twins.
+    // same job, so the skill list filled up with twins. What matched, and how well: last_cover.
     coveringSkill(task) {
+        this.last_cover = null;
         if (!task) return null;
+        const pct = (x) => `${Math.round(x * 100)}%`;
+        const cut = (t) => `"${String(t).slice(0, 100)}${String(t).length > 100 ? '...' : ''}"`;
         for (const name of this.skillNames()) {
             const sk = this.skills[name];
-            if (wordOverlapScore(sk.task || '', task) >= 0.3 || wordOverlapScore(sk.description || '', task) >= 0.3) return name;
+            const by_task = sameJobScore(sk.task || '', task);
+            if (by_task >= SAME_JOB) {
+                this.last_cover = `the task it was made for shares ${pct(by_task)} of the key words: ${cut(sk.task)}`;
+                return name;
+            }
+            const by_desc = describesJob(sk.description || '', task);
+            if (by_desc >= DESCRIBES_JOB) {
+                this.last_cover = `${pct(by_desc)} of the key words of what it does are in this job: ${cut(sk.description)}`;
+                return name;
+            }
         }
-        const pending = (this.saving_tasks || []).find(t => wordOverlapScore(t, task) >= 0.3);
+        const pending = (this.saving_tasks || []).find(t => sameJobScore(t, task) >= SAME_JOB);
+        if (pending) this.last_cover = `the task it is being made for shares ${pct(sameJobScore(pending, task))} of the key words: ${cut(pending)}`;
         return pending ? '(a skill being saved now)' : null;
     }
 

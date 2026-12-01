@@ -735,6 +735,78 @@ try {
             && [23, 24, 25].every(i => !has(distinct(i))) && Array.from({ length: 10 }, (_, i) => distinct(13 + i)).every(t => has(t)),
             'the one that never came up went first, then the oldest that came up only yesterday; the ones that came up today stayed, and so did the one from 14:36 that came up once');
     }
+    // The same kind of job is judged by key words: live on 1 Dec at 15:26:50, 15:28:06 and 15:31:41 jobs
+    // that worked twice were not saved, as checkItemEnchantments "already does this kind of job":
+    // the old word overlap counted the empty words left where coordinates were cut out, and every "the".
+    {
+        const { sameJobScore, describesJob, SAME_JOB } = await import(path.join(repo, 'src/agent/learning.js'));
+        const { wordOverlapScore } = await import(path.join(repo, 'src/utils/text.js'));
+        const mine = 'Mine the ancient_debris at (-67,15,-74) and (-67,14,-73) with the diamond_pickaxe. I\'m at (-68,14,-84). Dig a 1x2 tunnel at y14 (feet y14, head y15) south along x=-68 from z=-83 to z=-74, one step at a time. Before breaking any block, check it and its 6 neighbours with bot.blockAt; if any is lava or magma_block, stop and log the position. Then from (-68,14,-74) mine the debris at (-67,15,-74) (east, head level), and from (-68,14,-73) mine the debris at (-67,14,-73) (east, feet level), picking up drops. Never dig at y12 or below. Log inventory (ancient_debris count) and position at the end.';
+        const mine2 = 'Tunnel to the ancient_debris at (-44,13,-109) with the diamond_pickaxe equipped. I\'m at (-65.5,22,-104.4) in my y22 tunnel. Step 2: dig a 1x2 tunnel at y22 east along z=-107 from x=-65 to x=-45, one step at a time. Before breaking ANY block, check it and its 6 neighbours with bot.blockAt; if any is lava, flowing_lava or magma_block, stop and log the position. Never dig at y12 or below. Pick up the debris, log inventory counts and position, and check ancient_debris count is at least 4.';
+        const ench = 'Stand at the enchanting table at (-573,64,-744) (I\'m at (-575,64,-746)). For each of diamond_helmet (-1), diamond_chestplate, diamond_leggings and diamond_boots in my inventory or worn: check it with bot.inventory and the armor slots at (5,6,7,8), read its enchantments, and log the name and the enchantments of each one, then log the lapis count (10) and the XP level (2) at the end.';
+        check(wordOverlapScore(ench, mine) >= 0.3 && sameJobScore(ench, mine) < SAME_JOB && sameJobScore(mine, mine2) >= SAME_JOB,
+            `checking enchantments is not tunnelling to debris (was ${wordOverlapScore(ench, mine).toFixed(2)}, now ${sameJobScore(ench, mine).toFixed(2)}), and two debris tunnels are one kind of job (${sameJobScore(mine, mine2).toFixed(2)})`);
+        check(describesJob('Check the enchantments on an item in the inventory or worn armor and log them', mine) < 0.8 && describesJob('Break grass to get seeds.', 'Break grass near the farm to get more wheat seeds') === 1,
+            'a skill\'s description is the job only when nearly all its key words are in it');
+        ({ agent } = makeAgent());
+        const SJ = new Learning(agent);
+        SJ.skills.checkItemEnchantments = { name: 'checkItemEnchantments', description: 'Check the enchantments on an item in the inventory or worn armor and log them', params: [], code: 'return 1;', task: ench, uses: 1, fails: 0 };
+        const said = [];
+        const covered_before = SJ.coveringSkill(mine2);
+        const log4 = console.log; console.log = (...a) => said.push(a.join(' '));
+        try {
+            SJ.onCodeSuccess({ task: mine, code: 'x', goal_passed: true, time: Date.now() });
+            SJ.onCodeSuccess({ task: mine2, code: 'y', goal_passed: true, time: Date.now() });
+            await sleep(50);
+        } finally { console.log = log4; }
+        check(covered_before === null && !said.some(l => l.includes('not auto-saving')) && said.some(l => l.includes('auto-saved skill')),
+            'the second debris tunnel that worked is saved, not called an enchantment check');
+        for (const n of Object.keys(SJ.skills)) if (n !== 'checkItemEnchantments') delete SJ.skills[n]; // the one just saved
+        SJ.skills.tunnelToDebris = { name: 'tunnelToDebris', description: 'Dig a lava-checked tunnel to ancient debris and mine it', params: [], code: 'return 1;', task: mine, uses: 0, fails: 0 };
+        SJ.success_history = [];
+        said.length = 0;
+        console.log = (...a) => said.push(a.join(' '));
+        try {
+            SJ.onCodeSuccess({ task: mine, code: 'x', goal_passed: true, time: Date.now() });
+            SJ.onCodeSuccess({ task: mine2, code: 'y', goal_passed: true, time: Date.now() });
+        } finally { console.log = log4; }
+        check(said.some(l => /not auto-saving: tunnelToDebris already does this kind of job \(the task it was made for shares \d+% of the key words: "Mine the ancient_debris/.test(l)),
+            `a skill made for the same job covers it, and the log says how well it matched: ${said.find(l => l.includes('not auto-saving'))}`);
+    }
+    // A command that failed at a job, then code that did it, is a lesson for that command (live 1 Dec:
+    // !smeltItem refused ancient_debris at 15:24:10, code smelted it at 15:25:55, and at 15:31:41 he ran
+    // the same !smeltItem again).
+    {
+        const { workaroundOf } = await import(path.join(repo, 'src/agent/learning.js'));
+        const now = Date.parse('2026-12-01T15:25:55Z');
+        const runs = [
+            { ok: false, kind: 'goToCoordinates', output: 'Command: !goToCoordinates(-60, 20, -100, 1)\nPath not found', time: now - 300000 },
+            { ok: false, kind: 'smeltItem', output: 'Command: !smeltItem("ancient_debris", 5)\nCannot smelt ancient_debris.', time: now - 105000 },
+            { ok: true, kind: 'code', output: '', time: now - 60000, learned: true },
+        ];
+        const task = 'Smelt my 5 ancient_debris into netherite_scrap. Place the furnace from my inventory on a safe netherrack spot next to me, then open it with bot.openFurnace, putFuel coal and putInput the ancient_debris, wait, take the netherite_scrap.';
+        check(workaroundOf(runs, task, now)?.kind === 'smeltItem' && workaroundOf(runs, 'Build a cobblestone wall at the cottage', now) === null
+            && workaroundOf(runs, task, now + 20 * 60000) === null && workaroundOf(runs.map(r => ({ ...r, learned: true })), task, now) === null,
+            'code that did the job a command failed at finds that command; not for another job, after 15 minutes, or twice');
+        const coder = readFileSync(path.join(repo, 'src/agent/coder.js'), 'utf8');
+        check(coder.includes('workaroundOf(this.recent_runs, task)') && coder.includes("autoLesson(refused.kind, refused.output, 'Code (!newAction) that did the same job:"),
+            'code that worked asks for a lesson for the command that failed at the same job');
+    }
+    // A lesson about what can kill him outlasts a routine one (live 1 Dec at 15:36:14 the lava-route
+    // lesson went for "Before goToCoordinates, make sure the target is open air...").
+    {
+        const { isDangerLesson } = await import(path.join(repo, 'src/agent/learning.js'));
+        const now = Date.parse('2026-12-01T18:00:00Z');
+        const lava = { text: 'Before tunnelling toward a distant target in lava-prone terrain, scan the whole area around the route for lava and pick the safest height.', confirmed: 1, created: '2026-12-01T15:28:00Z' };
+        const routine = { text: 'Before goToCoordinates, make sure the target is open air and not inside a block.', confirmed: 1, created: '2026-12-01T15:28:00Z' };
+        check(isDangerLesson(lava.text) && !isDangerLesson(routine.text) && isDangerLesson('Never dig straight down: a fall into a cave can kill you, and you can die in lava.')
+            && !isDangerLesson('Drop the dirt in open space.') && keepWorth(lava, now) === 1 && keepWorth(routine, now) === 0,
+            'a lesson about lava, falls or drowning counts as having come up once more; a routine one does not');
+        ({ agent } = makeAgent());
+        const DL = new Learning(agent);
+        DL.lessons = [lava, routine, ...Array.from({ length: 28 }, (_, i) => ({ text: distinct(i), confirmed: 1, reminded: 2, reminded_at: new Date(now - 600000).toISOString(), created: '2026-12-01T12:00:00Z' }))];
+        check(DL.nextToGo(1, now).join() === '1', `the routine lesson goes before the lava one (${DL.nextToGo(1, now).join()})`);
+    }
     // A discard of food, fuel or what his goal needs is held once, with what it is for (live 1 Dec at
     // 15:02:14 he threw away 70 coal, and at 15:18:15 78 wheat, 26 bread's worth, at the start of a long trip).
     {
