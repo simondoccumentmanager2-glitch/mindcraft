@@ -62,5 +62,13 @@
     "changes": [
       "A walk or !getOut that finds no way out while he is in or beside a protected area says so: walks never dig or place blocks inside one. The result gives the way out that way: !unprotectArea the area, and !protectArea it again with the same corners once he is out."
     ]
+  },
+  {
+    "id": "66e9a41",
+    "at": "2026-12-01T14:47:33Z",
+    "changes": [
+      "!discard throws the items onto dry ground at his level, away from where he stood working and from earlier piles, never down a hole or pit or into water, where they slid back into his work.",
+      "When he picks items back up from a pile he dropped, the INVENTORY CHANGES line says so and where the pile lay: walking within a block of dropped items picks them up."
+    ]
   }
 ]
