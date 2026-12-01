@@ -46,10 +46,10 @@ const SYSTEM = (version) => `You are the part of a Minecraft bot that steps back
 
 Think it through like an expert player and a careful engineer:
 1. The problem in one sentence: what has to be true when the job is done, in the friend's own words and numbers.
-2. What is known that matters: from the state, the recent results, the game data and the saved research below. Do the arithmetic: how many of each item are needed, how many are held, how many crafts or trips that makes.
+2. What is known that matters: from the state, the recent results, the game data and the saved research below. Do the arithmetic: how many of each item are needed, how many are held, how many crafts or trips that makes, and how many free inventory slots the job needs for what it will pick up (each kind of item, and each full stack, takes a slot).
 3. What is not known yet, and the command that finds out each one. When something keeps failing, list the likely causes and the cheapest check that tells them apart.
 4. Two or three ways to do it, and how each could fail. Choose one and say why.
-5. The plan: numbered steps. Each step is a command from the list below (or a short job for !newAction), with a CHECK: the result that shows the step worked.
+5. The plan: numbered steps. Each step is a command from the list below (or a short job for !newAction), with a CHECK: the result that shows the step worked. When the job will pick things up and the free slots are too few, the first step makes room: store what isn't needed in a chest, or discard junk away from where the work is.
 6. What to do when a check fails: what it would mean and what to try next.
 For something made for a friend (a build, a farm, a pen, a path), say in KNOW how the finished thing should look and why they would like it, from their words; after each piece the CHECK also looks at it and names what looks plain, unfinished or out of place, and the next step fixes the worst of that before moving on; the last step shows it to the friend and asks what they would change.
 
@@ -68,6 +68,16 @@ IF A CHECK FAILS: ...`;
 
 const cut = (t, n) => { t = String(t ?? ''); return t.length > n ? t.slice(0, n) + '…' : t; };
 const hhmm = (iso) => String(iso || '').slice(11, 16);
+
+// How much room his inventory has, for a plan's arithmetic: the inventory lists what he holds, not
+// the room left. Live on 1 Dec his inventory had 0 free slots from about 13:56, and for 40 minutes a
+// door, a crafting table and iron were lost or not picked up; at 14:31 he set off for the nether with
+// 78 wheat, 26 saplings, 128 seeds and 54 leaf litter, and a chest at the cottage.
+export function roomText(bot) {
+    const free = typeof bot?.inventory?.emptySlotCount === 'function' ? bot.inventory.emptySlotCount() : null;
+    if (free === null) return '';
+    return `FREE INVENTORY SLOTS: ${free} of 36${free === 0 ? ' (full: anything picked up now is lost or left on the ground)' : ''}`;
+}
 
 // The numbered steps of a plan's PLAN part, each with the commands it names.
 export function planSteps(text) {
@@ -244,6 +254,7 @@ export class Thinker {
             for (const name of ['!stats', '!inventory', '!nearbyBlocks', '!entities']) {
                 const c = getCommand(name);
                 if (c) parts.push(cut(await c.perform(this.agent), 2500));
+                if (name === '!inventory') { const room = roomText(this.agent?.bot); if (room) parts.push(room); }
             }
         } catch (err) {
             parts.push(`(the state could not be read: ${err.message})`);

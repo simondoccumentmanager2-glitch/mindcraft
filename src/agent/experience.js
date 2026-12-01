@@ -74,7 +74,7 @@ export function clipKeepingChecks(text, max, each = 220) {
     if (text.length <= max) return text;
     const at = text.search(WORLD_BLOCK);
     if (at < 0) return clip(text, max);
-    const rank = l => /^(GOAL CHECK|RESULT CHECK)|NOT fully done/.test(l) ? 0 : /^(WORLD|INVENTORY) CHANGES/.test(l) ? 1 : 2;
+    const rank = l => /^(GOAL CHECK|RESULT CHECK)|NOT fully done|inventory is full/i.test(l) ? 0 : /^(WORLD|INVENTORY) CHANGES/.test(l) ? 1 : 2;
     const lines = text.slice(at + 1).split('\n').map((l, i) => ({ l: l.length > each ? l.slice(0, each) + '…' : l, i })).filter(x => x.l.trim());
     const kept = [];
     let used = 0;

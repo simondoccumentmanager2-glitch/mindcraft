@@ -7,7 +7,7 @@ import { findNames, factsFor, gameFactsText, briefFactsText } from '../src/agent
 import { Claude, finalText, sourcesOf } from '../src/models/claude.js';
 import { SpendTracker } from '../src/models/spend_tracker.js';
 import { Research, questionMatch } from '../src/agent/research.js';
-import { Thinker, planSteps } from '../src/agent/think.js';
+import { Thinker, planSteps, roomText } from '../src/agent/think.js';
 import { looksFailed, repeatNote } from '../src/agent/learning.js';
 import { describe } from '../src/agent/reflection.js';
 await import('../src/agent/commands/index.js'); // first, as the agent loads them (actions.js and queries.js import each other through it)
@@ -207,6 +207,17 @@ ok(out.startsWith('Not now: you stepped back 0 min ago and have run 0 commands s
         ok(src.includes('When a player judges something the bot made (how a build looks, whether they like it), learn about its method of making things'),
             "the look-back learns a method from a friend's verdict, not a rule about blocks");
     }
+    // Live on 1 Dec his inventory had 0 free slots from about 13:56: a door (14:01:19), a crafting
+    // table (14:02:28) and iron (14:33:07, 14:34:39) were lost or not picked up, and at 14:31 he set off
+    // for the nether with 78 wheat, 26 saplings, 128 seeds and 54 leaf litter.
+    ok(tl.calls[1].system.includes('and how many free inventory slots the job needs for what it will pick up')
+        && tl.calls[1].system.includes('When the job will pick things up and the free slots are too few, the first step makes room'),
+        'a plan counts free slots like any other material, and makes room first when there is too little');
+    ok(roomText({ inventory: { emptySlotCount: () => 0 } }) === 'FREE INVENTORY SLOTS: 0 of 36 (full: anything picked up now is lost or left on the ground)'
+        && roomText({ inventory: { emptySlotCount: () => 7 } }) === 'FREE INVENTORY SLOTS: 7 of 36' && roomText(null) === '',
+        'the state he plans from says how much room is left');
+    ok(readFileSync(new URL('../src/agent/think.js', import.meta.url), 'utf8').includes("if (name === '!inventory') { const room = roomText(this.agent?.bot); if (room) parts.push(room); }"),
+        'the room comes right after the inventory in the state');
     const tg = thinkAgent([{ text: PLAN }], { goal: 'Backcraft_ said: build straight bridges across the lake so I can lead this cow to the pen.' });
     tg.sp.origins = [{ from: 'Backcraft_', said: "you should build straight bridges like the one you did before. this time to get to the cottage, you'd probably need 2 bridges", at: Date.parse('2026-12-01T13:14:07Z') }];
     tg.sp._originsText = () => tg.sp.origins.map(o => `${o.from} at 13:14 UTC: "${o.said}"`).join('; ');

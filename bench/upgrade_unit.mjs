@@ -423,6 +423,27 @@ try {
         results.push([plain.startsWith("M:'mem 2' 1"), 'held middle: other prompts fill $MEMORY as before']);
     }
 
+    // 13c. A goal worked on with a full inventory is told to make room first. Live on 1 Dec it was full
+    // from about 13:56; a door, a crafting table and iron were lost or not picked up, and at 14:31 he set
+    // off for the nether that way.
+    {
+        const { ROOM_LOW } = await import('../src/models/prompter.js');
+        let free = 0;
+        const rp = { agent: { bot: { inventory: { emptySlotCount: () => free } }, actions: { executing: false }, recent_said: [],
+            self_prompter: { isStopped: () => false, prompt: 'make your way to the nether', set_at: Date.now() - 60000, origins: [] } } };
+        const goalTurn = [{ role: 'system', content: "You are self-prompting with the goal: 'make your way to the nether'." }];
+        const n0 = Prompter.prototype.turnNotes.call(rp, goalTurn);
+        results.push([n0.includes('Your inventory has no free slots: anything your goal picks up now is lost or left on the ground. If your next steps pick things up, make room first'),
+            `room: a goal on a full inventory is told to make room first (${JSON.stringify(n0.slice(0, 100))})`]);
+        free = 1;
+        results.push([Prompter.prototype.turnNotes.call(rp, goalTurn).includes('only 1 free slot:') && ROOM_LOW === 1, 'room: one free slot is too little too']);
+        free = 5;
+        results.push([!Prompter.prototype.turnNotes.call(rp, goalTurn).includes('free slot'), 'room: with room enough, nothing']);
+        free = 0;
+        rp.agent.self_prompter.isStopped = () => true;
+        results.push([!Prompter.prototype.turnNotes.call(rp, goalTurn).includes('free slot'), 'room: no goal running, nothing (a friend\'s ask is answered as it comes)']);
+    }
+
     // 14. Notes about this moment go at the end of the prompt, after the cached conversation.
     const t = Date.parse('2026-11-30T14:45:58Z');
     const tp = { agent: { actions: { executing: true, currentActionLabel: 'action:discard', currentCommand: { label: 'action:discard', text: '!discard("granite", 10)' } },

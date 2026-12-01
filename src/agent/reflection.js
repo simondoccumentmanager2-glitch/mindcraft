@@ -78,6 +78,11 @@ function outputText(output) {
     return o.length <= 400 ? o : clipKeepingChecks(o, 600);
 }
 
+// A result that says his inventory was full (library/ledger.js, skills.js): the cause of what was
+// lost, named on the command's line. Live on 1 Dec the iron pickups at 14:33:07 and 14:34:39 failed
+// on "Your inventory is full (0 free slots)", 40 minutes after it filled.
+const FULL_INVENTORY = /inventory is full \(0 free slots\)|it is full \(0 free slots\)/i;
+
 // What a code attempt's result means: "goal_passed" read as the code's own word for it.
 const CODE_RESULTS = {
     goal_passed: 'goal_passed (its GOAL CHECK read the blocks in the world and passed)',
@@ -103,7 +108,7 @@ export function describe(e) {
     switch (e.kind) {
         case 'player': return `${time} PLAYER ${e.from}: ${cut(e.text, 400)}`;
         case 'said': return `${time} BOT SAID: ${cut(e.text, 300)}`;
-        case 'command': return `${time} COMMAND ${e.command ? cut(e.command, 200) : e.label} -> ${e.interrupted ? 'interrupted' : e.ok ? 'ok' : 'FAILED'} (${Math.round((e.ms || 0) / 1000)}s)\n  ${outputText(e.output).replace(/\n/g, '\n  ')}`;
+        case 'command': return `${time} COMMAND ${e.command ? cut(e.command, 200) : e.label} -> ${e.interrupted ? 'interrupted' : e.ok ? 'ok' : 'FAILED'}${FULL_INVENTORY.test(String(e.output || '')) ? ' (HIS INVENTORY WAS FULL: what he picked up was lost or left on the ground)' : ''} (${Math.round((e.ms || 0) / 1000)}s)\n  ${outputText(e.output).replace(/\n/g, '\n  ')}`;
         case 'code': return `${time} CODE attempt ${e.attempt} for "${cut(e.task, 150)}" -> ${CODE_RESULTS[e.result] || e.result}${e.error ? ': ' + cut(e.error, 200) : ''}\n  code: ${cut(e.code, e.result === 'goal_passed' ? 300 : 600).replace(/\n/g, '\n  ')}\n  output: ${cut(e.output, 300).replace(/\n/g, '\n  ')}`;
         case 'practice': return e.phase === 'start'
             ? `${time} PRACTICE START (on his own, nobody asked): ${cut(e.goal, 200)}`

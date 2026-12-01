@@ -88,6 +88,15 @@ ok(r3.buildPrompt([{ t: '2026-11-30T12:00:00Z', kind: 'player', from: 'simon', t
     ok(describe({ t: '2026-12-01T14:02:10Z', kind: 'command', command: '!stats', ok: true, ms: 10, output: 'x'.repeat(390) }).endsWith('x'.repeat(390)), 'a result of up to 400 characters is shown whole, as before');
     ok(describe({ t: '2026-12-01T14:02:10Z', kind: 'code', attempt: 1, task: 'place the door', result: 'goal_passed', code: 'x', output: 'lower=oak_door' }).includes('goal_passed (its GOAL CHECK read the blocks in the world and passed)'),
         "a code attempt whose goal check passed reads as a check of the world, not as the code's own word");
+    // Live on 1 Dec the iron pickups at 14:33:07 and 14:34:39 failed on a full inventory, 40 minutes
+    // after it filled: the cause is named on the command's line.
+    const fullOut = 'Mined 1 iron_ore at (-540,40,-760).\nRESULT CHECK (read from the world, not from the messages above): 1 action: 1 confirmed.\nYour inventory is full (0 free slots): new items cannot be picked up.\nNo goal check ran, so only these actions are confirmed, not the whole job.';
+    const fullLine = describe({ t: '2026-12-01T14:33:07Z', kind: 'command', command: '!collectBlocks("iron_ore", 1)', ok: false, ms: 9000, output: fullOut });
+    ok(fullLine.startsWith('14:33:07 COMMAND !collectBlocks("iron_ore", 1) -> FAILED (HIS INVENTORY WAS FULL: what he picked up was lost or left on the ground) (9s)'),
+        'a result that says the inventory was full names it as the cause: ' + fullLine.slice(0, 140));
+    ok(!describe({ t: '2026-12-01T14:33:07Z', kind: 'command', command: '!stats', ok: true, ms: 1, output: 'fine' }).includes('INVENTORY WAS FULL'), '...and only then');
+    const longFull = 'x'.repeat(1400) + '\nRESULT CHECK (read from the world, not from the messages above): 1 action: 1 confirmed.\n' + '- detail line\n'.repeat(40) + 'Your inventory is full (0 free slots): new items cannot be picked up.';
+    ok(clipKeepingChecks(longFull, 1500).includes('Your inventory is full (0 free slots)'), 'a long result keeps the full-inventory line');
     ok(onlyMissingProof('the final door was only confirmed by code output') && onlyMissingProof('not verified by any scan') && onlyMissingProof('no evidence it was finished'),
         'evidence that only says a note was not proven is no evidence');
     ok(!onlyMissingProof('the scan at 14:02 shows the door spot empty') && !onlyMissingProof('player said the roof is flat') && !onlyMissingProof('not confirmed, and the goal check FAIL says the door is missing')

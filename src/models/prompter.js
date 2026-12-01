@@ -37,6 +37,8 @@ export const OWN_LOG_MS = 30 * 60 * 1000;
 // most SLOW_HOLD_MS, and the lines it changed are shown with the turn's own notes meanwhile (a new
 // lesson is in his conversation already). The memory, his standing orders and a new plan go in at once.
 export const SLOW_HOLD_MS = 5 * 60 * 1000;
+// Free inventory slots at or under which a running goal is told to make room first (turnNotes).
+export const ROOM_LOW = 1;
 // After this long without a chat request the 5-minute cache has run out: nothing is saved by holding.
 export const CACHE_GONE_MS = 4.5 * 60 * 1000;
 
@@ -303,6 +305,13 @@ export class Prompter {
             notes.push(`You replaced your goal ${Math.max(1, Math.round((now - rep.at) / 60000))} min ago. The goal before it said: "${old}". `
                 + 'If a friend gave you that goal, check that your new one still holds everything they asked for.');
         }
+        // A goal worked on with a full inventory loses what it picks up (live on 1 Dec, 0 free slots
+        // from about 13:56: a door, a crafting table and iron were lost or not picked up, and at 14:31
+        // he set off for the nether that way). Shown while a goal runs and the inventory is full.
+        const free = typeof this.agent.bot?.inventory?.emptySlotCount === 'function' ? this.agent.bot.inventory.emptySlotCount() : null;
+        if (sp && !sp.isStopped() && free !== null && free <= ROOM_LOW)
+            notes.push(`Your inventory has ${free === 0 ? 'no free slots' : `only ${free} free slot${free === 1 ? '' : 's'}`}: anything your goal picks up now is lost or left on the ground. `
+                + 'If your next steps pick things up, make room first: store what you don\'t need in a chest, or !discard junk away from where you work.');
         // What friends praised while a goal runs is done: not to be redone (SelfPrompter.noteDone).
         const done = sp && !sp.isStopped() ? sp.doneText?.(now) : '';
         if (done) notes.push(done);
