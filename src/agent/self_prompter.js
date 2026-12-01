@@ -79,6 +79,7 @@ export class SelfPrompter {
         let no_command_count = 0;
         const MAX_NO_COMMAND = 3;
         while (!this.interrupt) {
+            if (this.pauseForBudget()) break;
             const msg = `You are self-prompting with the goal: '${this.prompt}'. Your next response MUST contain a command with this syntax: !commandName. Respond:`;
             
             let used_command = await this.agent.handleMessage('system', msg, -1);
@@ -105,6 +106,25 @@ export class SelfPrompter {
         console.log('self prompt loop stopped')
         this.loop_active = false;
         this.interrupt = false;
+    }
+
+    // The month's AI budget is used up: the goal is paused, not stopped, and he says so once. He never
+    // switches to a cheaper model to keep going (Simon, 1 Dec: on Haiku he "just becomes" worse).
+    // Before, each goal turn got an empty answer, and after three the goal ended with "I seem to be
+    // stuck", which hid the reason. Checked before each goal turn, so a turn already under way ends
+    // normally. Once there is budget again, a friend's !goal takes it up again (it stays paused across a restart).
+    pauseForBudget() {
+        const chat = this.agent.prompter?.chat_model;
+        if (!chat?._overMonthlyBudget?.()) return false;
+        const goal = String(this.prompt || '').replace(/\s+/g, ' ').trim();
+        const short = goal.length > 120 ? goal.slice(0, 119) + '…' : goal;
+        const cap = chat._monthlyCap?.();
+        this.agent.openChat(`I've used up this month's AI budget${cap ? ` ($${cap})` : ''}, so I'm pausing my goal "${short}" and staying put. `
+            + `I can't think or talk until next month, or until the budget is raised.`);
+        this.agent.history?.add?.('system', `Your goal "${short}" is paused: this month's AI budget is used up.`);
+        console.warn(`[goal] paused: this month's AI budget is used up (${short})`);
+        this.state = PAUSED;
+        return true;
     }
 
     update(delta) {

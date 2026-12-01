@@ -3,21 +3,16 @@
     "ignore_players": ["Coach", "YosiTest"],
     "model": {
         "api": "anthropic",
-        "model": "claude-haiku-5-5",
+        "model": "claude-sonnet-5-5",
         "params": {
             "max_tokens": 4096,
             "thinking": {
-                "type": "disabled"
+                "type": "between_tools"
             },
             "budget": {
                 "monthly_usd": 85,
                 "by_month": { "2026-11": 35 },
                 "play_days_per_month": 8
-            },
-            "upgrade": {
-                "model": "claude-sonnet-5-5",
-                "share": 0.8,
-                "params": { "thinking": { "type": "between_tools" } }
             }
         }
     },

@@ -92,8 +92,9 @@ const quiet = console.warn; console.warn = () => {};
 const log = console.log; console.log = () => {};
 const results = [];
 try {
-    // 1. The real profile: chat goes to Sonnet 5.5 (thinking between_tools) within the day's share,
-    // and utility prompts (no turns) stay on Haiku with thinking disabled. Simon asked for Sonnet chat on 30 Nov.
+    // 1. The real profile: everything he thinks with is Sonnet 5.5 (thinking between_tools), chat and
+    // utility prompts alike, and nothing in the profile names Haiku. Simon, 1 Dec: no switch to
+    // Haiku, ever ("it's because he can still switch to haiku. that's not good").
     let c = new Claude(profile.model.model, null, profile.model.params);
     let calls = fakeApi(c);
     let r = await c.sendRequest(turns, 'sys');
@@ -101,8 +102,37 @@ try {
         `profile chat: Sonnet answers with thinking between_tools (got "${r}", ${calls.length} call(s))`]);
     calls.length = 0;
     r = await c.sendRequest([], 'save memory');
-    results.push([r === 'answer from claude-haiku-5-5' && calls.length === 1 && calls[0].thinking?.type === 'disabled',
-        `profile chat: a utility prompt (no turns) stays on Haiku (got "${r}")`]);
+    results.push([r === 'answer from claude-sonnet-5-5' && calls.length === 1 && calls[0].thinking?.type === 'between_tools',
+        `profile chat: a utility prompt (no turns) goes to Sonnet too (got "${r}")`]);
+    results.push([!/haiku/i.test(JSON.stringify(profile)) && !profile.model.params.upgrade && profile.model.params.budget?.monthly_usd === 85,
+        'profile: no Haiku anywhere, no chat upgrade to fall back from, and the $85 monthly cap is kept']);
+    // Past today's share of the budget (the old switch point) and after a failed request, still Sonnet.
+    c = new Claude(profile.model.model, null, profile.model.params);
+    calls = fakeApi(c, { 'claude-sonnet-5-5': (b, fail) => calls.length === 1 ? fail(529, 'overloaded') : { content: [{ type: 'text', text: 'answer from sonnet' }], stop_reason: 'end_turn', usage: {}, model: b.model } });
+    c.tracker.current = () => ({ month: 'test', total_usd: 80, advisor_usd: 0, by_day: { [new Date().toISOString().slice(0, 10)]: 50 } });
+    r = await c.sendRequest(turns, 'sys');
+    const rAfter = await c.sendRequest(turns, 'sys');
+    results.push([calls.every(b => b.model === 'claude-sonnet-5-5') && rAfter === 'answer from sonnet' && c._pickModel() === 'claude-sonnet-5-5',
+        `profile chat: past the day's share and after an overload, every request is Sonnet (${calls.map(b => b.model).join(', ')})`]);
+    // The month's budget used up: no request is sent, and his goal is paused with one line saying why.
+    {
+        const { SelfPrompter } = await import('../src/agent/self_prompter.js');
+        const said = [], notes = [];
+        let asked = 0;
+        const over = new Claude(profile.model.model, null, profile.model.params);
+        over.tracker = { current: () => ({ month: 'test', total_usd: 85.01, advisor_usd: 0, by_day: {} }) };
+        const agent = { prompter: { chat_model: over }, openChat: (m) => said.push(m), history: { add: (r, m) => notes.push(m) },
+            handleMessage: async () => { asked++; return false; }, actions: { stop: async () => {} }, isIdle: () => true };
+        const sp = new SelfPrompter(agent);
+        sp.cooldown = 0;
+        sp.state = 1; sp.prompt = 'set up the enchanting table';
+        await sp.startLoop();
+        results.push([asked === 0 && sp.state === 2 && said.length === 1 && said[0].includes("used up this month's AI budget ($85)")
+            && said[0].includes('pausing my goal "set up the enchanting table"') && !said[0].includes('stuck') && notes.length === 1,
+            `budget used up: the goal is paused, not stopped, with one line saying why (${JSON.stringify(said)})`]);
+        sp.update(5000);
+        results.push([!sp.loop_active && asked === 0, 'a paused goal does not restart its loop by itself']);
+    }
 
     // 1b. A Sonnet chat upgrade with its own params sends between_tools, not disabled.
     c = new Claude('claude-haiku-5-5', null, { max_tokens: 4096, thinking: { type: 'disabled' }, budget: { monthly_usd: 80 }, upgrade: { model: 'claude-sonnet-5-5', params: { thinking: { type: 'between_tools' } } } });
