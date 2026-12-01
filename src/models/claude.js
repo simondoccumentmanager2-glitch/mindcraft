@@ -596,6 +596,22 @@ export class Claude {
         return { error: 'no answer' };
     }
 
+    // One question about pictures (JPEG buffers), on the base model, with no conversation, no
+    // advisor and no upgrade: the cheapest way to look (about 900 input tokens a picture grid).
+    // Spend is recorded like any other request.
+    async sendImageRequest(systemMessage, text, imageBuffers, maxTokens = 1200) {
+        if (this._overMonthlyBudget()) return 'The monthly budget is used up, so the pictures were not read.';
+        const content = imageBuffers.map(b => ({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: b.toString('base64') } }));
+        content.push({ type: 'text', text });
+        const body = { model: this._baseModel(), system: systemMessage, messages: [{ role: 'user', content }], max_tokens: maxTokens };
+        if (this.params?.thinking) body.thinking = this.params.thinking;
+        console.log(`Awaiting anthropic picture answer from ${body.model}...`);
+        const { content: out, stop_reason } = await this._create(body, undefined, false);
+        const t = this._extractText(out);
+        if (!t) throw new Error(`no answer (stop_reason ${stop_reason})`);
+        return t.trim();
+    }
+
     async sendVisionRequest(turns, systemMessage, imageBuffer) {
         const imageMessages = [...turns];
         imageMessages.push({

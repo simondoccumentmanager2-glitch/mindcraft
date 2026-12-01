@@ -788,6 +788,41 @@ export const actionsList = [
         }
     },
     {
+        name: '!lookAtArea',
+        description: 'Take real pictures of an area (a build, a farm, a spot) from outside, from four sides and above, and ask a question about them, such as "does this look like a cozy house? what looks plain or unfinished?" or "is the roof even?". Pictures show what text cannot: proportions, style, colors, what looks wrong. You do not need to walk there. About half a cent per look, a few dozen looks a day.',
+        params: {
+            'x1': { type: 'int', description: 'First corner x.' },
+            'y1': { type: 'int', description: 'First corner y.' },
+            'z1': { type: 'int', description: 'First corner z.' },
+            'x2': { type: 'int', description: 'Opposite corner x.' },
+            'y2': { type: 'int', description: 'Opposite corner y.' },
+            'z2': { type: 'int', description: 'Opposite corner z.' },
+            'question': { type: 'string', description: 'What you want to know about how it looks.' },
+        },
+        perform: async function(agent, x1, y1, z1, x2, y2, z2, question) {
+            if (!agent.vision_interpreter) return 'Vision is not ready yet.';
+            let result = '';
+            const started = Date.now();
+            const spend0 = agent.experience?.spendNow();
+            const actionFn = async () => {
+                result = await agent.vision_interpreter.lookAtArea(x1, y1, z1, x2, y2, z2, question);
+            };
+            await agent.actions.runAction('action:lookAtArea', actionFn);
+            if (agent.experience) {
+                const spend1 = agent.experience.spendNow();
+                agent.experience.record('command', {
+                    label: 'lookAtArea',
+                    command: clip(`!lookAtArea(${x1}, ${y1}, ${z1}, ${x2}, ${y2}, ${z2}, ${JSON.stringify(question)})`, 500),
+                    ok: /^LOOK at/.test(result),
+                    ms: Date.now() - started,
+                    cost_usd: spend0 != null && spend1 != null ? Math.round((spend1 - spend0) * 1e5) / 1e5 : null,
+                    output: clip(result, 1500),
+                });
+            }
+            return result;
+        }
+    },
+    {
         name: '!digDown',
         description: 'Digs down a specified distance. Will stop if it reaches lava, water, or a fall of >=4 blocks below the bot.',
         params: {'distance': { type: 'int', description: 'Distance to dig down', domain: [1, Number.MAX_SAFE_INTEGER] }},

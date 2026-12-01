@@ -188,6 +188,24 @@ export const queryList = [
         }
     },
     {
+        name: "!viewArea",
+        description: "See a build or an area the way a player walking around it does, for free: a view from above (with heights) and one from each side (north, south, east, west), each showing the nearest block from that side. Up to 40 blocks across and 32 high. Use it to judge how a build looks, not just whether blocks are there.",
+        params: {
+            'x1': { type: 'int', description: 'First corner x.', domain: [-Infinity, Infinity] },
+            'y1': { type: 'int', description: 'First corner y.', domain: [-64, 320] },
+            'z1': { type: 'int', description: 'First corner z.', domain: [-Infinity, Infinity] },
+            'x2': { type: 'int', description: 'Opposite corner x.', domain: [-Infinity, Infinity] },
+            'y2': { type: 'int', description: 'Opposite corner y.', domain: [-64, 320] },
+            'z2': { type: 'int', description: 'Opposite corner z.', domain: [-Infinity, Infinity] },
+        },
+        perform: function (agent, x1, y1, z1, x2, y2, z2) {
+            const out = world.viewArea(agent.bot, x1, y1, z1, x2, y2, z2);
+            if (out.startsWith('VIEWS')) // a look counts for the "done" self-check, like !scan
+                agent.bot.last_scan = { x1: Math.min(x1, x2), x2: Math.max(x1, x2), y1: Math.min(y1, y2), y2: Math.max(y1, y2), z1: Math.min(z1, z2), z2: Math.max(z1, z2), time: Date.now() };
+            return pad(out);
+        }
+    },
+    {
         name: "!craftable",
         description: "Get the craftable items with the bot's inventory.",
         perform: function (agent) {
