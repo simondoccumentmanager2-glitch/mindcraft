@@ -385,8 +385,9 @@ export const actionsList = [
             const fmt = (p) => `(${Math.floor(p.x)}, ${Math.floor(p.y)}, ${Math.floor(p.z)})`;
             if (!moved) skills.log(bot, `No room to move away from ${fmt(start_loc)}; dropping where you stand.`);
             // Throw toward open space. Thrown against a wall, items land at his feet and are picked
-            // straight back up (14:52 in a cave: 11 discards in a row came back).
-            const open = world.getOpenDirection(bot);
+            // straight back up (14:52 in a cave: 11 discards in a row came back). Onto a floor at his
+            // level, away from where he was working and from earlier piles (world.getOpenDirection).
+            const open = world.getOpenDirection(bot, [start_loc, ...piles]);
             if (open.run >= 2) {
                 const me = bot.entity.position;
                 await bot.lookAt(new Vec3(me.x + open.dx * 3, me.y + 2.2, me.z + open.dz * 3));

@@ -700,18 +700,32 @@ export function getLocalMap(bot, radius = 5) {
     return lines.join('\n');
 }
 
-// The horizontal direction with the most open space (feet and head level), up to 4 blocks.
-export function getOpenDirection(bot) {
+// The horizontal direction to throw things in: open space (feet and head level, up to 4 blocks),
+// where they come down 2 to 3 blocks out on a dry floor at his feet level, and as far as it can be
+// from the spots in `away` (where he works, earlier piles). Thrown down a hole or into water they
+// slide or sink back into his work: live on 1 Dec at 14:33 the leaf litter he dropped to make room
+// fell into the pit he was mining, and he took all 54 back with the next dig there.
+export function getOpenDirection(bot, away = []) {
     const me = bot.entity.position.floored();
     const clear = (b) => b != null && b.boundingBox === 'empty';
-    let best = { dx: 0, dz: 0, run: 0 };
+    let best = { dx: 0, dz: 0, run: 0, floored: false, score: -Infinity };
     for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
         let run = 0;
         for (let k = 1; k <= 4; k++) {
             if (!clear(bot.blockAt(me.offset(dx * k, 0, dz * k))) || !clear(bot.blockAt(me.offset(dx * k, 1, dz * k)))) break;
             run = k;
         }
-        if (run > best.run) best = { dx, dz, run };
+        if (run === 0) continue;
+        const out = Math.min(run, 3);
+        let floored = run >= 2;
+        for (let k = 2; k <= out && floored; k++) {
+            const feet = bot.blockAt(me.offset(dx * k, 0, dz * k)), floor = bot.blockAt(me.offset(dx * k, -1, dz * k));
+            floored = !isWet(feet) && floor?.boundingBox === 'block' && !isWet(floor);
+        }
+        const lx = me.x + 0.5 + dx * out, lz = me.z + 0.5 + dz * out;
+        const far = away.length ? Math.min(16, ...away.map(p => Math.hypot(lx - p.x, lz - p.z))) : 0;
+        const score = (run >= 2 ? 1000 : 0) + (floored ? 200 : 0) + far * 5 + run * 10; // in that order
+        if (score > best.score) best = { dx, dz, run, floored, score };
     }
     return best;
 }

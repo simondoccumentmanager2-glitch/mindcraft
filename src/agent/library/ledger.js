@@ -39,7 +39,9 @@ export function reset(bot) {
     bot._changes = new Map();
     bot._inv_start = inventorySnapshot(bot);
     bot._held_start = heldName(bot);
+    bot._took_back = {};
     watchChanges(bot);
+    watchPickups(bot);
     creatures.watch(bot);       // what happens to the creatures he works with: the CREATURES line
     creatures.startAction(bot);
 }
@@ -82,8 +84,27 @@ export function inventoryText(bot) {
     }
     const hand = handText(bot);
     if (!plus.length && !minus.length && !worn.length && !hand) return '';
+    // Items picked back up from a pile he dropped on purpose (see watchPickups).
+    const back = Object.entries(bot._took_back || {}).filter(([n]) => (b.counts[n] || 0) > (a.counts[n] || 0))
+        .map(([n, p]) => `the ${n} came back from the pile you dropped at (${Math.floor(p.x)}, ${Math.floor(p.y)}, ${Math.floor(p.z)})`);
+    const backText = back.length ? ` Of these, ${back.join(', and ')}: walking within a block of dropped items picks them up.` : '';
     return `\nINVENTORY CHANGES during this action: ${[...plus, ...minus].join(', ') || 'none'}` +
-        (worn.length ? `; tools worn: ${worn.join(', ')}` : '') + '.' + hand;
+        (worn.length ? `; tools worn: ${worn.join(', ')}` : '') + '.' + backText + hand;
+}
+
+// Items he walks back over after dropping them on purpose (!discard, or a throw a player didn't
+// catch: bot.discarded_items) come back into his inventory. Live on 1 Dec at 14:34 he took back
+// all 54 leaf litter he had just dropped to make room, and the iron he dug for had no slot left.
+function watchPickups(bot) {
+    if (bot._pickup_watch || typeof bot.on !== 'function') return;
+    bot._pickup_watch = true;
+    bot.on('playerCollect', (collector, collected) => {
+        try {
+            if (!collector || collector.id !== bot.entity?.id || !bot.discarded_items?.has(collected?.id)) return;
+            const name = collected.getDroppedItem?.()?.name;
+            if (name && collected.position && bot._took_back) bot._took_back[name] = collected.position.clone();
+        } catch { /* must never break the bot */ }
+    });
 }
 
 function heldName(bot) {
