@@ -452,6 +452,25 @@ const INTERESTING = ['chest', 'barrel', 'crafting_table', 'furnace', 'smoker', '
     'water', 'lava', 'log', 'ore', 'wheat', 'carrots', 'potatoes', 'beetroots', 'farmland', 'sugar_cane',
     'pumpkin', 'melon', 'hay_block', 'composter', 'anvil', 'enchanting_table', 'torch', 'fence_gate', 'ladder'];
 
+// What a block's name doesn't say: doors, trapdoors and fence gates open or closed (and, with
+// facing, which way they face), a lever on or off. Shown on his maps and in !scan, so he sees what
+// he changes by using a block. Live on 1 Dec at 12:20 his map showed the pen's gate only as "A64":
+// he said twice that it was closed, and his own skill then read it as open.
+const STATEFUL = /door|fence_gate|(^|_)lever$/;
+export function blockStateWords(b, { facing = false } = {}) {
+    if (!b?.name || !STATEFUL.test(b.name) || typeof b.getProperties !== 'function') return '';
+    let p;
+    try { p = b.getProperties(); } catch { return ''; }
+    if (!p) return '';
+    const yes = (v) => v === true || v === 'true';
+    const out = [];
+    if ('open' in p) out.push(yes(p.open) ? 'open' : 'closed');
+    else if (/lever$/.test(b.name) && 'powered' in p) out.push(yes(p.powered) ? 'on' : 'off');
+    if (!out.length) return '';
+    if (facing && typeof p.facing === 'string') out.push(`facing ${p.facing}`);
+    return out.join(', ');
+}
+
 function surfaceAt(bot, x, z, fromY, toY) {
     for (let y = fromY; y >= toY; y--) {
         const b = bot.blockAt(new Vec3(x, y, z));
@@ -529,9 +548,11 @@ export function renderBox(bot, x1, y1, z1, x2, y2, z2, maxBlocks = 600) {
     const code = (b) => {
         if (!b) return '?';
         if (b.name === 'air' || b.name === 'cave_air' || b.name === 'void_air') return '.';
-        for (const k of Object.keys(legend)) if (legend[k] === b.name) return k;
+        const st = blockStateWords(b, { facing: true }); // a gate open or closed gets its own letter
+        const key = st ? `${b.name} (${st})` : b.name;
+        for (const k of Object.keys(legend)) if (legend[k] === key) return k;
         const k = letters[Object.keys(legend).length] || '#';
-        legend[k] = b.name;
+        legend[k] = key;
         return k;
     };
     const alongX = (xb - xa) >= (zb - za);
@@ -645,7 +666,8 @@ export function getLocalMap(bot, radius = 5) {
         for (let x = fx - radius; x <= fx + radius; x++) {
             const s = surfaceAt(bot, x, z, fy + 3, fy - 12);
             if (!s) { cells.push('  ?'); continue; }
-            const l = (x === fx && z === fz) ? '@' : (s.name === 'deep' ? '_' : letterFor(s.name));
+            const st = STATEFUL.test(s.name) ? blockStateWords(bot.blockAt(new Vec3(x, s.y, z))) : '';
+            const l = (x === fx && z === fz) ? '@' : (s.name === 'deep' ? '_' : letterFor(st ? `${s.name} (${st})` : s.name));
             const yy = s.name === 'deep' ? '' : String(s.y);
             cells.push((l + yy).padStart(3 + Math.max(0, yy.length - 2)));
         }
@@ -658,7 +680,7 @@ export function getLocalMap(bot, radius = 5) {
     const blocks = getNearestBlocksWhere(bot, (b) => b && INTERESTING.some(k => b.name.includes(k)), 16, 400);
     for (const b of blocks) {
         let key = b.name.replace(/_(head|foot|top|bottom)$/, '');
-        if (!seen.has(key)) seen.set(key, { pos: b.position, n: 0, all: [] });
+        if (!seen.has(key)) seen.set(key, { pos: b.position, n: 0, all: [], state: blockStateWords(b, { facing: true }) });
         seen.get(key).n++;
         seen.get(key).all.push(b.position);
     }
@@ -671,7 +693,7 @@ export function getLocalMap(bot, radius = 5) {
                 const nearest = vs.find(vein => vein.some(q => q.equals(v.pos)));
                 veins = vs.length === 1 ? ' in 1 vein' : ` in ${vs.length} veins, the nearest has ${nearest ? nearest.length : '?'}`;
             }
-            return `${name} x${v.n}${veins} nearest (${v.pos.x},${v.pos.y},${v.pos.z})`;
+            return `${name} x${v.n}${veins} nearest (${v.pos.x},${v.pos.y},${v.pos.z})${v.state ? ` ${v.state}` : ''}`;
         });
         lines.push('Useful blocks within 16: ' + items.join('; '));
     }

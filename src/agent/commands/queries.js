@@ -151,7 +151,7 @@ export const queryList = [
     },
     {
         name: "!whereSeen",
-        description: "Where you have seen a block, creature, biome, \"village\" or \"cave\" before, nearest first. Covers everything that loaded around you, underground too.",
+        description: "Where you have seen a block, creature, biome, \"village\" or \"cave\" before, nearest first. Covers everything that loaded around you, underground too. Creatures you have worked with (led, fed) are not sightings: !entities shows them.",
         params: {
             'name': { type: 'string', description: 'What to look up, such as "lava", "iron_ore", "villager", "village", "cave" or "desert".' }
         },

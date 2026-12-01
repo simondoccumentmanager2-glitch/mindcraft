@@ -242,7 +242,7 @@ export const actionsList = [
     },
     {
         name: '!searchForEntity',
-        description: 'Find and go to the nearest entity of a given type in a given range.',
+        description: 'Find and go to the nearest entity of a given type in a given range. It goes to ones you have not worked with (led, fed, gone to) first, so it finds you another one.',
         params: {
             'type': { type: 'string', description: 'The type of entity to go to.' },
             'search_range': { type: 'float', description: 'The range to search for the entity, in blocks (4 to 512).', domain: [4, 512] }

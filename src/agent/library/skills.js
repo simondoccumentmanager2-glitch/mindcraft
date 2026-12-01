@@ -1874,12 +1874,30 @@ export async function explore(bot, lookFor = 'anything', distance = 200) {
     }
     await sightings.catchUp(bot, 5000);
     if (wants) {
-        // Creatures wander off: only a sighting from the last 10 minutes counts as already seen.
-        const known = sightings.find(bot, target).filter(o => o.dist <= Math.max(distance, 64) && (!o.mob || Date.now() - (o.t || 0) < 10 * 60000));
-        if (known.length) {
-            log(bot, `Not exploring: you have already seen ${target} within ${Math.max(distance, 64)} blocks. Nearest: ${sightings.describeOne(known[0])}. (!whereSeen("${target}") lists more.)`);
+        const range = Math.max(distance, 64);
+        // Blocks and biomes stay where they were seen: one already seen within range is a fact.
+        const known = sightings.find(bot, target).filter(o => o.dist <= range);
+        const still = known.find(o => !o.mob);
+        if (still) {
+            log(bot, `Not exploring: you have already seen ${target} within ${range} blocks. Nearest: ${sightings.describeOne(still)}. (!whereSeen("${target}") lists more.)`);
             return true;
         }
+        // A creature wanders off, so only one in view now is a fact; his own (creatures.isMine) are
+        // not what he is looking for. Live on 1 Dec at 12:26 and 12:28, after "get another cow", it
+        // refused twice on the cow he had just penned, once on where it had stood 4 minutes before.
+        const me = bot.entity.position;
+        const inView = Object.values(bot.entities || {})
+            .filter(e => e !== bot.entity && e.position && sightings.creatureMatches(bot, target, e.name) && !creatures.isMine(bot, e))
+            .map(e => ({ e, d: e.position.distanceTo(me) })).filter(x => x.d <= range).sort((a, b) => a.d - b.d);
+        if (inView.length) {
+            const { e, d } = inView[0];
+            log(bot, `Not exploring: a ${e.name} is in view now, ${Math.round(d)} blocks ${compassName(e.position.x - me.x, e.position.z - me.z)} at ${creatures.fmtPos(e.position)}`
+                + `${inView.length > 1 ? ` (${inView.length} of them in view)` : ''}. Go to it with !searchForEntity("${e.name}", ${Math.min(512, Math.ceil(d) + 8)}).`);
+            return true;
+        }
+        const recent = known.filter(o => o.mob && Date.now() - (o.t || 0) < 10 * 60000);
+        if (recent.length)
+            log(bot, `You saw ${target} not long ago (${sightings.describeOne(recent[0])}), but none is in view now and creatures wander, so exploring.`);
     }
     const start = bot.entity.position.clone();
     const t0 = Date.now();
@@ -1955,7 +1973,11 @@ export async function goToNearestEntity(bot, entityType, min_distance=2, range=6
      * @param {number} range, the range to look for the entity. Defaults to 64.
      * @returns {Promise<boolean>} true if the entity was reached, false otherwise.
      **/
-    let entity = world.getNearestEntityWhere(bot, entity => entity.name === entityType, range);
+    // Ones he hasn't worked with first (creatures.isMine: led, fed, gone to): live on 1 Dec at 12:27,
+    // asked to get another cow, the search walked him back to the cow he had just penned.
+    let entity = world.getNearestEntityWhere(bot, e => e.name === entityType && !creatures.isMine(bot, e), range);
+    const own = world.getNearestEntityWhere(bot, e => e.name === entityType && creatures.isMine(bot, e), range);
+    if (!entity) entity = own;
     if (!entity) {
         // The server sends creatures only within its tracking range, so "none in 100 blocks" overstated it.
         const seen = sightings.creatureRange(bot);
@@ -1965,10 +1987,26 @@ export async function goToNearestEntity(bot, entityType, min_distance=2, range=6
         return false;
     }
     let distance = bot.entity.position.distanceTo(entity.position);
+    // The result says which one it went to, that it walked him, how far, and where the creature is
+    // now: live on 1 Dec at 12:14 it said only "Found cow 6.0 blocks away", and he worked out from his
+    // position that "the search walked me back east toward the cow".
+    const from = bot.entity.position.clone();
+    const whose = entity === own ? `: ${creatures.mineWords(bot, entity)} (no other ${entityType} within ${range} blocks)`
+        : own ? ` (not ${creatures.mineWords(bot, own)}, ${Math.round(bot.entity.position.distanceTo(own.position))} blocks away at ${creatures.fmtPos(own.position)}: the search goes to ones you haven't worked with first)` : '';
     creatures.noteInPlay(bot, entity); // the one he went for: the action's CREATURES line follows it
-    log(bot, `Found ${entityType} ${Math.round(distance)} blocks away.`);
-    await goToPosition(bot, entity.position.x, entity.position.y, entity.position.z, min_distance);
-    return true;
+    log(bot, `Found ${entityType} ${Math.round(distance)} blocks away at ${creatures.fmtPos(entity.position)}${whose}`
+        + (distance > min_distance ? `; walking to within ${min_distance} blocks of it.` : `, already within ${min_distance} blocks: not moving.`));
+    if (distance <= min_distance) return true;
+    let ok = false;
+    try {
+        ok = await goToPosition(bot, entity.position.x, entity.position.y, entity.position.z, min_distance);
+    } finally {
+        const me = bot.entity.position;
+        const at = bot.entities?.[entity.id]?.position;
+        log(bot, `Walked ${Math.round(from.distanceTo(me))} blocks, from ${creatures.fmtPos(from)} to ${creatures.fmtPos(me)}. The ${entityType} `
+            + (at ? `is ${Math.round(at.distanceTo(me))} blocks from you now, at ${creatures.fmtPos(at)}.` : 'is out of view now.'));
+    }
+    return ok;
 }
 
 export async function goToPlayer(bot, username, distance=3) {

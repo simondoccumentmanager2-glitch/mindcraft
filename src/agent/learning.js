@@ -7,7 +7,7 @@ import { makeCompartment, lockdown } from './library/lockdown.js';
 import { wordOverlapScore } from '../utils/text.js';
 import { starterSkills } from './library/starter_skills.js';
 import { setProtectedAreas } from './library/protected_areas.js';
-import { recentCommands } from './new_commands.js';
+import { recentCommands, changedCommandsText } from './new_commands.js';
 
 // Yosi's long-term learning: skills he saved from code that worked, and lessons he proved by
 // retrying. Both live in ./bots/<name>/learned/, which is on the Railway volume, so they
@@ -1041,6 +1041,8 @@ If the difference was just luck or nothing general can be learned, reply exactly
         const recent = recentCommands(this.command_record, now).filter(n => !blocked.includes('!' + n));
         if (recent.length)
             out += `Commands added in the last 2 days (docs in your command list): ${recent.map(n => '!' + n).join(', ')}.\n`;
+        // Commands whose docs changed (new_commands.js): a note written from the old docs misleads him.
+        out += changedCommandsText(this.command_changes, now, blocked);
         // His notes that a tool fails, from before the code behind his tools changed (code_updates.js).
         out += this.agent?.updates?.promptText?.() || '';
         return out;

@@ -5,6 +5,7 @@
 // places he has already been near, the way a player remembers where the lava pool was.
 import { Vec3 } from 'vec3';
 import { readFileSync, writeFileSync, mkdirSync } from 'fs';
+import { isMine, mineWords } from './creatures.js';
 
 // In nearly every chunk, so a sighting says nothing.
 const SKIP = new Set(['air', 'cave_air', 'void_air', 'bedrock', 'stone', 'deepslate', 'tuff', 'dirt',
@@ -59,7 +60,9 @@ export function refreshCreatures(bot) {
     const me = bot.entity?.position;
     if (!s || !me) return;
     const now = Date.now();
-    const living = Object.values(bot.entities || {}).filter(e => e !== bot.entity && e.position && e.name && LIVING.has(e.type));
+    // His own creatures (creatures.isMine: ones he led, fed or went to) are not sightings: a search for
+    // more of their kind kept finding the cow he had just penned (1 Dec, 12:26).
+    const living = Object.values(bot.entities || {}).filter(e => e !== bot.entity && e.position && e.name && LIVING.has(e.type) && !isMine(bot, e));
     for (const e of living) {
         const key = `${Math.floor(e.position.x / 16)},${Math.floor(e.position.z / 16)}`;
         let rec = s.chunks.get(key);
@@ -289,7 +292,7 @@ export function scanColumn(bot, cx, cz) {
 
 function noteEntity(bot, e) {
     const s = store(bot);
-    if (!s || !e?.position || !e.name || !LIVING.has(e.type)) return;
+    if (!s || !e?.position || !e.name || !LIVING.has(e.type) || isMine(bot, e)) return;
     const me = bot.entity?.position;
     if (me) { // how far away it showed up; past 24 blocks that is about the edge of the range
         const d = Math.hypot(e.position.x - me.x, e.position.z - me.z);
@@ -318,6 +321,11 @@ function matcher(bot, what) {
         mob: alias ? (n) => (alias.mobs || []).includes(n) : word,
         biome: alias ? null : biome,
     };
+}
+
+// Whether a creature's name is what a search for `what` means (with the same aliases as find).
+export function creatureMatches(bot, what, name) {
+    return !!name && matcher(bot, what).mob(name);
 }
 
 // Every remembered sighting that matches, nearest first.
@@ -369,8 +377,9 @@ export function describeFind(bot, what, max = 6) {
     const s = store(bot);
     if (!s) return 'Nothing is remembered yet.';
     const list = find(bot, what);
+    const mine = mineNote(bot, what);
     if (!list.length)
-        return `You have not seen any ${what} in the ${s.chunks.size} chunks you remember (everything that loaded around you since you started remembering).`;
+        return `You have not seen any ${what} in the ${s.chunks.size} chunks you remember (everything that loaded around you since you started remembering).` + mine;
     // Several chunks of one lake or forest are one place: keep the nearest per 3x3-chunk area.
     const seen = new Set(), picked = [];
     for (const o of list) {
@@ -386,7 +395,17 @@ export function describeFind(bot, what, max = 6) {
     return `${what}: seen in ${list.length} chunk${list.length === 1 ? '' : 's'}`
         + (kinds.length > 1 || kinds[0] !== String(what).toLowerCase() ? ` (as ${kinds.slice(0, 8).join(', ')})` : '')
         + `. Nearest places first:\n` + picked.map(o => '- ' + describeOne(o)).join('\n')
-        + (oldMobs ? '\nCreatures wander off: a creature seen more than 20 minutes ago is often not there any more, and !explore finds where they are now.' : '');
+        + (oldMobs ? '\nCreatures wander off: a creature seen more than 20 minutes ago is often not there any more, and !explore finds where they are now.' : '')
+        + mine;
+}
+
+// His own creatures of that kind are not sightings (creatures.isMine): say where the ones in view are.
+function mineNote(bot, what) {
+    const me = bot.entity?.position;
+    const own = Object.values(bot.entities || {}).filter(e => e !== bot.entity && e.position && creatureMatches(bot, what, e.name) && isMine(bot, e));
+    if (!own.length || !me) return '';
+    own.sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me));
+    return `\nNot counted as sightings: ${own.slice(0, 4).map(e => `${mineWords(bot, e)}, ${Math.round(e.position.distanceTo(me))} blocks away at (${Math.floor(e.position.x)}, ${Math.floor(e.position.y)}, ${Math.floor(e.position.z)})`).join('; ')}${own.length > 4 ? ` and ${own.length - 4} more` : ''}.`;
 }
 
 // Chunks never seen, around a spot, for choosing where to explore.

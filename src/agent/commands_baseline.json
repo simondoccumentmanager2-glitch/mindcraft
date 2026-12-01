@@ -1,5 +1,5 @@
 {
- "why": "The commands Yosi had before his first record of commands (commit 19980f2, 30 Nov 17:25 UTC; the blueprint commands blocked in settings.js left out). Read only when bots/<name>/learned/commands_seen.json does not exist yet, so commands added after this are named to him as new. See new_commands.js.",
+ "why": "The commands Yosi had before his first record of commands (commit 19980f2, 30 Nov 17:25 UTC; the blueprint commands blocked in settings.js left out). Read only when bots/<name>/learned/commands_seen.json does not exist yet, so commands added after this are named to him as new. See new_commands.js. The docs are each command's docs in the build live before docs were recorded (979a9db, 1 Dec 11:42 UTC), read only when commands_seen.json has no docs yet, so the first start that records docs names the commands whose docs changed since then.",
  "commands": [
   "attack",
   "attackPlayer",
@@ -68,5 +68,1035 @@
   "useOn",
   "viewChest",
   "whereSeen"
- ]
+ ],
+ "docs": {
+  "stats": {
+   "d": "Get your bot's location, health, hunger, and time of day.",
+   "p": []
+  },
+  "inventory": {
+   "d": "Get your bot's inventory.",
+   "p": []
+  },
+  "nearbyBlocks": {
+   "d": "Get a map of the ground around you with heights and the nearest useful blocks with coordinates.",
+   "p": []
+  },
+  "whereSeen": {
+   "d": "Where you have seen a block, creature, biome, \"village\" or \"cave\" before, nearest first. Covers everything that loaded around you, underground too.",
+   "p": [
+    {
+     "n": "name",
+     "type": "string",
+     "range": "",
+     "d": "What to look up, such as \"lava\", \"iron_ore\", \"villager\", \"village\", \"cave\" or \"desert\"."
+    }
+   ]
+  },
+  "scan": {
+   "d": "Show every block in a box (at most 600 blocks) as a text map with a legend, without changing anything. Use it to check a build, a farm or a trench before and after working on it.",
+   "p": [
+    {
+     "n": "x1",
+     "type": "int",
+     "range": "[-Infinity, Infinity)",
+     "d": "First corner x."
+    },
+    {
+     "n": "y1",
+     "type": "int",
+     "range": "[-64, 320)",
+     "d": "First corner y."
+    },
+    {
+     "n": "z1",
+     "type": "int",
+     "range": "[-Infinity, Infinity)",
+     "d": "First corner z."
+    },
+    {
+     "n": "x2",
+     "type": "int",
+     "range": "[-Infinity, Infinity)",
+     "d": "Opposite corner x."
+    },
+    {
+     "n": "y2",
+     "type": "int",
+     "range": "[-64, 320)",
+     "d": "Opposite corner y."
+    },
+    {
+     "n": "z2",
+     "type": "int",
+     "range": "[-Infinity, Infinity)",
+     "d": "Opposite corner z."
+    }
+   ]
+  },
+  "craftable": {
+   "d": "Get the craftable items with the bot's inventory.",
+   "p": []
+  },
+  "entities": {
+   "d": "Get the nearby players and entities.",
+   "p": []
+  },
+  "modes": {
+   "d": "Get all available modes and their docs and see which are on/off.",
+   "p": []
+  },
+  "savedPlaces": {
+   "d": "List all saved locations.",
+   "p": []
+  },
+  "checkBlueprintLevel": {
+   "d": "Check if the level is complete and what blocks still need to be placed for the blueprint",
+   "p": [
+    {
+     "n": "levelNum",
+     "type": "int",
+     "range": "[0, 9007199254740991)",
+     "d": "The level number to check."
+    }
+   ]
+  },
+  "checkBlueprint": {
+   "d": "Check what blocks still need to be placed for the blueprint",
+   "p": []
+  },
+  "getBlueprint": {
+   "d": "Get the blueprint for the building",
+   "p": []
+  },
+  "getBlueprintLevel": {
+   "d": "Get the blueprint for the building",
+   "p": [
+    {
+     "n": "levelNum",
+     "type": "int",
+     "range": "[0, 9007199254740991)",
+     "d": "The level number to check."
+    }
+   ]
+  },
+  "getCraftingPlan": {
+   "d": "Provides a comprehensive crafting plan for a specified item. This includes a breakdown of required ingredients, the exact quantities needed, and an analysis of missing ingredients or extra items needed based on the bot's current inventory.",
+   "p": [
+    {
+     "n": "targetItem",
+     "type": "string",
+     "range": "",
+     "d": "The item that we are trying to craft"
+    },
+    {
+     "n": "quantity",
+     "type": "int",
+     "range": "[1, Infinity)",
+     "d": "The quantity of the item that we are trying to craft"
+    }
+   ]
+  },
+  "searchWiki": {
+   "d": "Search the Minecraft Wiki for the given query.",
+   "p": [
+    {
+     "n": "query",
+     "type": "string",
+     "range": "",
+     "d": "The query to search for."
+    }
+   ]
+  },
+  "skills": {
+   "d": "List your saved skills with their settings and how often each worked.",
+   "p": []
+  },
+  "lessons": {
+   "d": "List the lessons you have learned, with their numbers.",
+   "p": []
+  },
+  "lookup": {
+   "d": "Look up the game's own data for this server's version, free and instant: recipes and whether they need a crafting table, where an item comes from, what a block drops and the tool it needs, stack size, durability, food, the enchantments an item takes, enchantment limits and conflicts, mobs and their drops, biomes and effects.",
+   "p": [
+    {
+     "n": "names",
+     "type": "string",
+     "range": "",
+     "d": "One or a few names in plain words, like \"bookshelf\" or \"mending, diamond pickaxe\"."
+    }
+   ]
+  },
+  "help": {
+   "d": "Lists all available commands and their descriptions.",
+   "p": []
+  },
+  "newAction": {
+   "d": "Perform new and unknown custom behaviors that are not available as a command.",
+   "p": [
+    {
+     "n": "prompt",
+     "type": "string",
+     "range": "",
+     "d": "A natural language prompt to guide code generation. Make a detailed step-by-step plan."
+    }
+   ]
+  },
+  "stop": {
+   "d": "Force stop all actions and commands that are currently executing.",
+   "p": []
+  },
+  "stfu": {
+   "d": "Stop all chatting and self prompting, but continue current action.",
+   "p": []
+  },
+  "restart": {
+   "d": "Restart the agent process.",
+   "p": []
+  },
+  "clearChat": {
+   "d": "Clear the chat history.",
+   "p": []
+  },
+  "goToPlayer": {
+   "d": "Go to the given player.",
+   "p": [
+    {
+     "n": "player_name",
+     "type": "string",
+     "range": "",
+     "d": "The name of the player to go to."
+    },
+    {
+     "n": "closeness",
+     "type": "float",
+     "range": "[0, Infinity)",
+     "d": "How close to get to the player."
+    }
+   ]
+  },
+  "followPlayer": {
+   "d": "Endlessly follow the given player.",
+   "p": [
+    {
+     "n": "player_name",
+     "type": "string",
+     "range": "",
+     "d": "name of the player to follow."
+    },
+    {
+     "n": "follow_dist",
+     "type": "float",
+     "range": "[0, Infinity)",
+     "d": "The distance to follow from."
+    }
+   ]
+  },
+  "goToCoordinates": {
+   "d": "Go to the given x, y, z location.",
+   "p": [
+    {
+     "n": "x",
+     "type": "float",
+     "range": "[-Infinity, Infinity)",
+     "d": "The x coordinate."
+    },
+    {
+     "n": "y",
+     "type": "float",
+     "range": "[-64, 320)",
+     "d": "The y coordinate."
+    },
+    {
+     "n": "z",
+     "type": "float",
+     "range": "[-Infinity, Infinity)",
+     "d": "The z coordinate."
+    },
+    {
+     "n": "closeness",
+     "type": "float",
+     "range": "[0, Infinity)",
+     "d": "How close to get to the location."
+    }
+   ]
+  },
+  "searchForBlock": {
+   "d": "Find and go to the nearest block of a given type in a given range.",
+   "p": [
+    {
+     "n": "type",
+     "type": "BlockName",
+     "range": "",
+     "d": "The block type to go to."
+    },
+    {
+     "n": "search_range",
+     "type": "float",
+     "range": "[10, 512)",
+     "d": "The range to search for the block. Minimum 32."
+    }
+   ]
+  },
+  "searchForEntity": {
+   "d": "Find and go to the nearest entity of a given type in a given range.",
+   "p": [
+    {
+     "n": "type",
+     "type": "string",
+     "range": "",
+     "d": "The type of entity to go to."
+    },
+    {
+     "n": "search_range",
+     "type": "float",
+     "range": "[32, 512)",
+     "d": "The range to search for the entity."
+    }
+   ]
+  },
+  "explore": {
+   "d": "Walk on foot (no digging) into places you have not seen, remembering what comes into view. Stops once it sees lookFor: a block, creature or biome name, \"village\" or \"cave\"; or use \"anything\". Try !whereSeen first.",
+   "p": [
+    {
+     "n": "lookFor",
+     "type": "string",
+     "range": "",
+     "d": "What to look for, such as \"lava\", \"village\", \"birch_log\" or \"desert\", or \"anything\"."
+    },
+    {
+     "n": "distance",
+     "type": "int",
+     "range": "[16, 2000)",
+     "d": "How far to walk in total, in blocks."
+    }
+   ]
+  },
+  "moveAway": {
+   "d": "Move away from the current location in any direction by a given distance.",
+   "p": [
+    {
+     "n": "distance",
+     "type": "float",
+     "range": "[0, Infinity)",
+     "d": "The distance to move away."
+    }
+   ]
+  },
+  "rememberHere": {
+   "d": "Save the current location with a given name.",
+   "p": [
+    {
+     "n": "name",
+     "type": "string",
+     "range": "",
+     "d": "The name to remember the location as."
+    }
+   ]
+  },
+  "goToRememberedPlace": {
+   "d": "Go to a saved location.",
+   "p": [
+    {
+     "n": "name",
+     "type": "string",
+     "range": "",
+     "d": "The name of the location to go to."
+    }
+   ]
+  },
+  "givePlayer": {
+   "d": "Give the specified item to the given player.",
+   "p": [
+    {
+     "n": "player_name",
+     "type": "string",
+     "range": "",
+     "d": "The name of the player to give the item to."
+    },
+    {
+     "n": "item_name",
+     "type": "ItemName",
+     "range": "",
+     "d": "The name of the item to give."
+    },
+    {
+     "n": "num",
+     "type": "int",
+     "range": "[1, 9007199254740991)",
+     "d": "The number of items to give."
+    }
+   ]
+  },
+  "consume": {
+   "d": "Eat/drink the given item.",
+   "p": [
+    {
+     "n": "item_name",
+     "type": "ItemName",
+     "range": "",
+     "d": "The name of the item to consume."
+    }
+   ]
+  },
+  "equip": {
+   "d": "Equip the given item.",
+   "p": [
+    {
+     "n": "item_name",
+     "type": "ItemName",
+     "range": "",
+     "d": "The name of the item to equip."
+    }
+   ]
+  },
+  "putInChest": {
+   "d": "Put the given item in the nearest chest.",
+   "p": [
+    {
+     "n": "item_name",
+     "type": "ItemName",
+     "range": "",
+     "d": "The name of the item to put in the chest."
+    },
+    {
+     "n": "num",
+     "type": "int",
+     "range": "[1, 9007199254740991)",
+     "d": "The number of items to put in the chest."
+    }
+   ]
+  },
+  "takeFromChest": {
+   "d": "Take the given items from the nearest chest.",
+   "p": [
+    {
+     "n": "item_name",
+     "type": "ItemName",
+     "range": "",
+     "d": "The name of the item to take."
+    },
+    {
+     "n": "num",
+     "type": "int",
+     "range": "[1, 9007199254740991)",
+     "d": "The number of items to take."
+    }
+   ]
+  },
+  "viewChest": {
+   "d": "View the items/counts of the nearest chest.",
+   "p": []
+  },
+  "discard": {
+   "d": "Discard the given item from the inventory.",
+   "p": [
+    {
+     "n": "item_name",
+     "type": "ItemName",
+     "range": "",
+     "d": "The name of the item to discard."
+    },
+    {
+     "n": "num",
+     "type": "int",
+     "range": "[1, 9007199254740991)",
+     "d": "The number of items to discard."
+    }
+   ]
+  },
+  "collectBlocks": {
+   "d": "Collect the nearest blocks of a given type.",
+   "p": [
+    {
+     "n": "type",
+     "type": "BlockName",
+     "range": "",
+     "d": "The block type to collect."
+    },
+    {
+     "n": "num",
+     "type": "int",
+     "range": "[1, 9007199254740991)",
+     "d": "The number of blocks to collect."
+    }
+   ]
+  },
+  "craftRecipe": {
+   "d": "Craft the given recipe a given number of times. If it needs a crafting table and none is within 16 blocks, it puts down one from your inventory and picks it back up after, so you don't need to place one first.",
+   "p": [
+    {
+     "n": "recipe_name",
+     "type": "ItemName",
+     "range": "",
+     "d": "The name of the output item to craft."
+    },
+    {
+     "n": "num",
+     "type": "int",
+     "range": "[1, 9007199254740991)",
+     "d": "The number of times to craft the recipe. This is NOT the number of output items, as it may craft many more items depending on the recipe."
+    }
+   ]
+  },
+  "smeltItem": {
+   "d": "Smelt the given item the given number of times. If no furnace is within 16 blocks, it puts down one from your inventory and picks it back up after (with a pickaxe), so you don't need to place one first.",
+   "p": [
+    {
+     "n": "item_name",
+     "type": "ItemName",
+     "range": "",
+     "d": "The name of the input item to smelt."
+    },
+    {
+     "n": "num",
+     "type": "int",
+     "range": "[1, 9007199254740991)",
+     "d": "The number of times to smelt the item."
+    }
+   ]
+  },
+  "enchantOptions": {
+   "d": "See what the nearest enchanting table offers for an item, without enchanting it: for each of the 3 options, one enchantment it gives (the item can get more), the XP level it asks for, and the lapis and levels it takes.",
+   "p": [
+    {
+     "n": "item_name",
+     "type": "ItemName",
+     "range": "",
+     "d": "The item to enchant, e.g. diamond_sword or book."
+    }
+   ]
+  },
+  "enchant": {
+   "d": "Enchant an item at the nearest enchanting table with option 1, 2 or 3 (see !enchantOptions). Needs lapis_lazuli and the XP level the option asks for. Says what the item really got.",
+   "p": [
+    {
+     "n": "item_name",
+     "type": "ItemName",
+     "range": "",
+     "d": "The item to enchant, e.g. diamond_sword or book."
+    },
+    {
+     "n": "option",
+     "type": "int",
+     "range": "[1, 3]",
+     "d": "The option to take: 1, 2 or 3."
+    }
+   ]
+  },
+  "clearFurnace": {
+   "d": "Take all items out of the nearest furnace.",
+   "p": []
+  },
+  "placeHere": {
+   "d": "Place a given block in the current location. Do NOT use to build structures, only use for single blocks/torches.",
+   "p": [
+    {
+     "n": "type",
+     "type": "BlockOrItemName",
+     "range": "",
+     "d": "The block type to place."
+    }
+   ]
+  },
+  "fillBox": {
+   "d": "Fill EVERY empty spot of a SOLID box with one block type, and check the result. For floors, flat layers, single blocks (same corner twice), clearing (air), trenches (air), water, tilling (farmland) and planting (wheat, carrots, potatoes or beetroots at the y above the farmland). Spots that already hold another block are left alone (to remove only certain types, such as leaves, use !clearBlocks). The result is always a solid box or flat layer. For walls use !fillWalls; for a single gap use the same corner twice. Run again to continue a job that stopped.",
+   "p": [
+    {
+     "n": "block",
+     "type": "string",
+     "range": "",
+     "d": "Block for every spot: a block name, air, water or farmland."
+    },
+    {
+     "n": "x1",
+     "type": "int",
+     "range": "[-Infinity, Infinity)",
+     "d": "First corner x."
+    },
+    {
+     "n": "y1",
+     "type": "int",
+     "range": "[-64, 320)",
+     "d": "First corner y."
+    },
+    {
+     "n": "z1",
+     "type": "int",
+     "range": "[-Infinity, Infinity)",
+     "d": "First corner z."
+    },
+    {
+     "n": "x2",
+     "type": "int",
+     "range": "[-Infinity, Infinity)",
+     "d": "Opposite corner x."
+    },
+    {
+     "n": "y2",
+     "type": "int",
+     "range": "[-64, 320)",
+     "d": "Opposite corner y."
+    },
+    {
+     "n": "z2",
+     "type": "int",
+     "range": "[-Infinity, Infinity)",
+     "d": "Opposite corner z."
+    }
+   ]
+  },
+  "clearBlocks": {
+   "d": "Remove only the listed block types inside a box (for example leaves, logs or dirt), leaving every other block alone, and check the result. !fillBox with air removes every block in the box.",
+   "p": [
+    {
+     "n": "blockTypes",
+     "type": "string",
+     "range": "",
+     "d": "Block types to remove, separated by commas, for example \"birch_leaves,birch_log\"."
+    },
+    {
+     "n": "x1",
+     "type": "int",
+     "range": "[-Infinity, Infinity)",
+     "d": "First corner x."
+    },
+    {
+     "n": "y1",
+     "type": "int",
+     "range": "[-64, 320)",
+     "d": "First corner y."
+    },
+    {
+     "n": "z1",
+     "type": "int",
+     "range": "[-Infinity, Infinity)",
+     "d": "First corner z."
+    },
+    {
+     "n": "x2",
+     "type": "int",
+     "range": "[-Infinity, Infinity)",
+     "d": "Opposite corner x."
+    },
+    {
+     "n": "y2",
+     "type": "int",
+     "range": "[-64, 320)",
+     "d": "Opposite corner y."
+    },
+    {
+     "n": "z2",
+     "type": "int",
+     "range": "[-Infinity, Infinity)",
+     "d": "Opposite corner z."
+    }
+   ]
+  },
+  "fillWalls": {
+   "d": "Fill only the four outer sides of a box (the walls, no floor, no inside, no roof) with one block type, leaving blocks already there alone, and check the result. Use it to build or patch the walls of a house: give the corners of the outside of the walls and the bottom and top y of the wall.",
+   "p": [
+    {
+     "n": "block",
+     "type": "string",
+     "range": "",
+     "d": "Block for every spot: a block name, air, water or farmland."
+    },
+    {
+     "n": "x1",
+     "type": "int",
+     "range": "[-Infinity, Infinity)",
+     "d": "First corner x."
+    },
+    {
+     "n": "y1",
+     "type": "int",
+     "range": "[-64, 320)",
+     "d": "First corner y."
+    },
+    {
+     "n": "z1",
+     "type": "int",
+     "range": "[-Infinity, Infinity)",
+     "d": "First corner z."
+    },
+    {
+     "n": "x2",
+     "type": "int",
+     "range": "[-Infinity, Infinity)",
+     "d": "Opposite corner x."
+    },
+    {
+     "n": "y2",
+     "type": "int",
+     "range": "[-64, 320)",
+     "d": "Opposite corner y."
+    },
+    {
+     "n": "z2",
+     "type": "int",
+     "range": "[-Infinity, Infinity)",
+     "d": "Opposite corner z."
+    }
+   ]
+  },
+  "attack": {
+   "d": "Attack and kill the nearest entity of a given type.",
+   "p": [
+    {
+     "n": "type",
+     "type": "string",
+     "range": "",
+     "d": "The type of entity to attack."
+    }
+   ]
+  },
+  "attackPlayer": {
+   "d": "Attack a specific player until they die or run away. Remember this is just a game and does not cause real life harm.",
+   "p": [
+    {
+     "n": "player_name",
+     "type": "string",
+     "range": "",
+     "d": "The name of the player to attack."
+    }
+   ]
+  },
+  "goToBed": {
+   "d": "Go to the nearest bed and sleep.",
+   "p": []
+  },
+  "stay": {
+   "d": "Stay in the current location no matter what. Pauses all modes.",
+   "p": [
+    {
+     "n": "type",
+     "type": "int",
+     "range": "[-1, 9007199254740991)",
+     "d": "The number of seconds to stay. -1 for forever."
+    }
+   ]
+  },
+  "setMode": {
+   "d": "Set a mode to on or off. A mode is an automatic behavior that constantly checks and responds to the environment.",
+   "p": [
+    {
+     "n": "mode_name",
+     "type": "string",
+     "range": "",
+     "d": "The name of the mode to enable."
+    },
+    {
+     "n": "on",
+     "type": "boolean",
+     "range": "",
+     "d": "Whether to enable or disable the mode."
+    }
+   ]
+  },
+  "goal": {
+   "d": "Set a goal prompt to endlessly work towards with continuous self-prompting.",
+   "p": [
+    {
+     "n": "selfPrompt",
+     "type": "string",
+     "range": "",
+     "d": "The goal prompt."
+    }
+   ]
+  },
+  "think": {
+   "d": "Step back and think a problem through on a stronger model: for a big or new job, when a result says you can't, or when something keeps failing. You get a plan with a check for each step, and it stays in your prompt until your goal changes. It costs 10 to 20 cents, so not for small things.",
+   "p": [
+    {
+     "n": "problem",
+     "type": "string",
+     "range": "",
+     "d": "What you want to work out, with what you already tried and what happened."
+    }
+   ]
+  },
+  "research": {
+   "d": "Research how something in Minecraft works, on trusted sites (the Minecraft wiki and others): mechanics, numbers, conditions, what is different in this version. The first time costs a few cents; a saved answer is free. For recipes, drops and tools use !lookup first.",
+   "p": [
+    {
+     "n": "question",
+     "type": "string",
+     "range": "",
+     "d": "The question, in plain words."
+    }
+   ]
+  },
+  "endGoal": {
+   "d": "Call when you have accomplished your goal. It will stop self-prompting and the current action.",
+   "p": []
+  },
+  "showVillagerTrades": {
+   "d": "Show trades of a specified villager.",
+   "p": [
+    {
+     "n": "id",
+     "type": "int",
+     "range": "",
+     "d": "The id number of the villager that you want to trade with."
+    }
+   ]
+  },
+  "tradeWithVillager": {
+   "d": "Trade with a specified villager.",
+   "p": [
+    {
+     "n": "id",
+     "type": "int",
+     "range": "",
+     "d": "The id number of the villager that you want to trade with."
+    },
+    {
+     "n": "index",
+     "type": "int",
+     "range": "[1, 9007199254740991)",
+     "d": "The index of the trade you want executed (1-indexed)."
+    },
+    {
+     "n": "count",
+     "type": "int",
+     "range": "[1, 9007199254740991)",
+     "d": "How many times that trade should be executed."
+    }
+   ]
+  },
+  "startConversation": {
+   "d": "Start a conversation with a bot. (FOR OTHER BOTS ONLY)",
+   "p": [
+    {
+     "n": "player_name",
+     "type": "string",
+     "range": "",
+     "d": "The name of the player to send the message to."
+    },
+    {
+     "n": "message",
+     "type": "string",
+     "range": "",
+     "d": "The message to send."
+    }
+   ]
+  },
+  "endConversation": {
+   "d": "End the conversation with the given bot. (FOR OTHER BOTS ONLY)",
+   "p": [
+    {
+     "n": "player_name",
+     "type": "string",
+     "range": "",
+     "d": "The name of the player to end the conversation with."
+    }
+   ]
+  },
+  "lookAtPlayer": {
+   "d": "Look at a player or look in the same direction as the player.",
+   "p": [
+    {
+     "n": "player_name",
+     "type": "string",
+     "range": "",
+     "d": "Name of the target player"
+    },
+    {
+     "n": "direction",
+     "type": "string",
+     "range": "",
+     "d": "How to look (\"at\": look at the player, \"with\": look in the same direction as the player)"
+    }
+   ]
+  },
+  "lookAtPosition": {
+   "d": "Look at specified coordinates.",
+   "p": [
+    {
+     "n": "x",
+     "type": "int",
+     "range": "",
+     "d": "x coordinate"
+    },
+    {
+     "n": "y",
+     "type": "int",
+     "range": "",
+     "d": "y coordinate"
+    },
+    {
+     "n": "z",
+     "type": "int",
+     "range": "",
+     "d": "z coordinate"
+    }
+   ]
+  },
+  "digDown": {
+   "d": "Digs down a specified distance. Will stop if it reaches lava, water, or a fall of >=4 blocks below the bot.",
+   "p": [
+    {
+     "n": "distance",
+     "type": "int",
+     "range": "[1, 9007199254740991)",
+     "d": "Distance to dig down"
+    }
+   ]
+  },
+  "goToSurface": {
+   "d": "Go up to open ground: the nearest spot nearby where you stand under the open sky. From a cave, a hole or a shaft under a building, this is the ground outside.",
+   "p": []
+  },
+  "getOut": {
+   "d": "Get out of water, a hole, a shaft or a cave onto dry open ground nearby. Swims to the nearest dry ground (coming up for air first), digs a step out of a steep bank, or climbs out by pillaring up or digging steps.",
+   "p": []
+  },
+  "useOn": {
+   "d": "Use (right click) the given tool on the nearest target of the given type.",
+   "p": [
+    {
+     "n": "tool_name",
+     "type": "string",
+     "range": "",
+     "d": "Name of the tool to use, or \"hand\" for no tool."
+    },
+    {
+     "n": "target",
+     "type": "string",
+     "range": "",
+     "d": "The target as an entity type, block type, or \"nothing\" for no target."
+    }
+   ]
+  },
+  "runSkill": {
+   "d": "Run one of your saved skills directly, with no new code. Settings go in one string as key=value pairs separated by spaces. Example: !runSkill(\"placeRow\", \"block=oak_planks x1=-575 y1=66 z1=-748 x2=-570 y2=66 z2=-748\")",
+   "p": [
+    {
+     "n": "skill_name",
+     "type": "string",
+     "range": "",
+     "d": "The saved skill to run."
+    },
+    {
+     "n": "settings",
+     "type": "string",
+     "range": "",
+     "d": "key=value pairs separated by spaces, or \"\" if the skill has no settings."
+    }
+   ]
+  },
+  "saveSkill": {
+   "d": "Save the code from your last !newAction that worked as a reusable skill, so next time you can use !runSkill instead of writing code. Only use it after checking the output shows the job was really done.",
+   "p": [
+    {
+     "n": "skill_name",
+     "type": "string",
+     "range": "",
+     "d": "camelCase name, e.g. buildWallRow."
+    },
+    {
+     "n": "description",
+     "type": "string",
+     "range": "",
+     "d": "What it does and when to use it, in one sentence."
+    }
+   ]
+  },
+  "deleteSkill": {
+   "d": "Delete a saved skill that does not work or is no longer useful.",
+   "p": [
+    {
+     "n": "skill_name",
+     "type": "string",
+     "range": "",
+     "d": "The saved skill to delete."
+    }
+   ]
+  },
+  "saveLesson": {
+   "d": "Write down a lesson after something failed and a retry fixed it: what went wrong and what worked instead. Short and specific. Only works right after a retry succeeded, so lessons are proven, not guesses.",
+   "p": [
+    {
+     "n": "lesson",
+     "type": "string",
+     "range": "",
+     "d": "The lesson, under 200 characters."
+    }
+   ]
+  },
+  "protectArea": {
+   "d": "Protect a box around one of your builds so !collectBlocks never mines blocks there. Cover the whole build, foundation to roof, plus paths and docks.",
+   "p": [
+    {
+     "n": "name",
+     "type": "string",
+     "range": "",
+     "d": "Short name, e.g. cottage."
+    },
+    {
+     "n": "x1",
+     "type": "int",
+     "range": "[-30000000, 30000000)",
+     "d": "first corner x"
+    },
+    {
+     "n": "y1",
+     "type": "int",
+     "range": "[-64, 320)",
+     "d": "first corner y"
+    },
+    {
+     "n": "z1",
+     "type": "int",
+     "range": "[-30000000, 30000000)",
+     "d": "first corner z"
+    },
+    {
+     "n": "x2",
+     "type": "int",
+     "range": "[-30000000, 30000000)",
+     "d": "opposite corner x"
+    },
+    {
+     "n": "y2",
+     "type": "int",
+     "range": "[-64, 320)",
+     "d": "opposite corner y"
+    },
+    {
+     "n": "z2",
+     "type": "int",
+     "range": "[-30000000, 30000000)",
+     "d": "opposite corner z"
+    }
+   ]
+  },
+  "unprotectArea": {
+   "d": "Remove a protected area, e.g. when a build is torn down on purpose.",
+   "p": [
+    {
+     "n": "name",
+     "type": "string",
+     "range": "",
+     "d": "The protected area name."
+    }
+   ]
+  },
+  "forgetLesson": {
+   "d": "Delete a lesson that turned out to be wrong. Use its number from your lessons list.",
+   "p": [
+    {
+     "n": "number",
+     "type": "int",
+     "range": "[1, 1000)",
+     "d": "The lesson number."
+    }
+   ]
+  },
+  "reflect": {
+   "d": "Think back over your recent play now: learn lessons from failures, drop wrong lessons, spot failing skills. It also happens on its own every so often.",
+   "p": []
+  }
+ }
 }

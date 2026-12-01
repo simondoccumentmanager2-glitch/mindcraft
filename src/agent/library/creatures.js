@@ -22,7 +22,7 @@ export function compass(dx, dz) {
 const fmt = (p) => `(${Math.floor(p.x)}, ${Math.floor(p.y)}, ${Math.floor(p.z)})`;
 function ago(t, now = Date.now()) {
     const s = Math.round((now - t) / 1000);
-    return s < 60 ? `${s} s ago` : `${Math.round(s / 60)} min ago`;
+    return s < 60 ? `${s} s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`;
 }
 
 function isLeashedTo(bot, e) {
@@ -89,6 +89,19 @@ export function noteInPlay(bot, entity, item = null) {
     }
 }
 
+// A creature he has worked with this session (on his lead, used something on, or went to with a
+// search) is his when he looks for more of its kind. Live on 1 Dec at 12:26, after "get another
+// cow", !explore refused because of the cow he had just penned, and !searchForEntity walked him
+// back to it and he got stuck at the pen's fence.
+export function isMine(bot, e) {
+    return !!e && (isLeashedTo(bot, e) || !!bot._in_play?.has(e.id));
+}
+
+// How he worked with it, for the lines that name his creatures: "had on your lead", "used wheat on".
+function howWorked(p) {
+    return p.lead ? 'had on your lead' : p.item ? `used ${p.item} on` : 'went to with a search';
+}
+
 // The creatures he works with that are in view: on his lead, or used something on in the last 10 minutes.
 export function inPlay(bot, now = Date.now()) {
     const out = [];
@@ -137,7 +150,7 @@ function describe(bot, e, d, extra) {
             const held = bot.heldItem?.name;
             state.push(held === p.item && d <= 10 ? `following you (it follows the ${p.item} in your hand within 10 blocks)`
                 : `you used ${p.item} on it ${ago(p.t)}${held === p.item ? '' : `; it follows only while you hold ${p.item}`}`);
-        }
+        } else if (p) state.push(`one you ${howWorked(p)} ${ago(p.t)}`); // still his, after the 10 minutes
     }
     if (extra) state.push(extra);
     return `${isBaby(e) ? 'baby ' : ''}${e.name} ${where} at ${fmt(e.position)}${state.length ? ', ' + state.join(', ') : ''}`;
@@ -171,7 +184,7 @@ export function radarLines(bot, { range = RANGE, max = MAX_LINES, players = true
     if (rest.size) lines.push(`farther on: ${[...rest].map(([k, n]) => `${n} ${k}`).join(', ')}`);
     for (const p of bot._in_play?.values() || []) {
         if (!p.gone || now - p.gone > GONE_MS) continue;
-        const how = p.lead ? 'had on your lead' : p.item ? `used ${p.item} on` : 'worked with';
+        const how = howWorked(p);
         lines.push(`out of view: the ${p.name} you ${how}, since ${ago(p.gone, now)}, last at ${p.last ? fmt(p.last) : 'unknown'}${p.heading ? `, heading ${p.heading}` : ''}`);
     }
     return lines;
@@ -252,6 +265,14 @@ export async function waitForFollower(bot, e, ms = WAIT_MS) {
         await new Promise(r => setTimeout(r, 250));
     }
     return false;
+}
+
+// "the cow you had on your lead 12 min ago", for a creature of his (isMine), or ''.
+export function mineWords(bot, e, now = Date.now()) {
+    if (!e) return '';
+    if (isLeashedTo(bot, e)) return `the ${e.name} on your lead`;
+    const p = bot._in_play?.get(e.id);
+    return p ? `the ${e.name} you ${howWorked(p)} ${ago(p.t, now)}` : '';
 }
 
 export { fmt as fmtPos };
