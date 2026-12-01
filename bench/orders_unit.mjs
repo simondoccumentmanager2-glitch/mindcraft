@@ -4,7 +4,7 @@
 import { mkdtempSync, readFileSync, existsSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
-import { StandingOrders, keyWords, parseOrderAnswer, ORDER_WORDS, SHOW_AGAIN_MS } from '../src/agent/standing_orders.js';
+import { StandingOrders, keyWords, parseOrderAnswer, parseFor, parseReviewAnswer, ORDER_WORDS, SHOW_AGAIN_MS, FIT_MS, RULES_V, CHECK_PROMPT, REVIEW_PROMPT } from '../src/agent/standing_orders.js';
 import { emptyReplyRetry, stuckLine, stfuNote, isSmallTalk, promisesMore, PROMISE_MS } from '../src/agent/empty_reply.js';
 import { describe } from '../src/agent/reflection.js';
 import { Prompter } from '../src/models/prompter.js';
@@ -146,11 +146,88 @@ ok(parseOrderAnswer('ADD: ' + 'x'.repeat(400))[0].text.length <= 220, 'an order 
     ok(recorded.some(r => r.kind === 'order_check'), 'the hold is in the experience log');
     ok(await quiet(() => o.checkCommand('!attack', '!attack("cow")', t0 + 60000)) === null, 'the same order is not shown again before the same command for 20 minutes (SAME goes through)');
     ok(await quiet(() => o.checkCommand('!attack', '!attack("cow")', t0 + SHOW_AGAIN_MS + 1)) !== null, '...and is shown again after that');
-    ok(await quiet(() => o.checkCommand('!newAction', 'I\'ll get leather. !newAction("kill 2 cows for leather")', t0)) !== null, 'code that would kill cows is held too (!newAction)');
+    ok(await quiet(() => o.checkCommand('!newAction', 'I\'ll get leather. !newAction("kill 2 cows for leather")', t0)) === null, '!newAction is not held: the code prompt shows the orders to the code writer');
+    ok(await quiet(() => o.checkCommand('!goal', '!goal("kill 2 cows for leather")', t0)) === null, '!goal is not held by the order check: its steps are checked as they run');
     ok(await quiet(() => o.checkCommand('!goToCoordinates', '!goToCoordinates(-631, 64, -733, 1)', t0)) === null, 'a command with nothing in common is not held');
     ok(await quiet(() => o.checkCommand('!collectBlocks', 'Getting wheat for the cows. !collectBlocks("wheat", 10)', t0)) === null, 'words before the command don\'t count: only the call is checked');
     const empty = await quiet(() => new StandingOrders(fakeAgent().agent, { dir: dir() }));
     ok(empty.checkCommand('!attack', '!attack("cow")', t0) === null, 'no orders: nothing is held');
+}
+// ---------- FOR lines: which commands an order is checked before ----------
+const CMDS = ['attack', 'useOn', 'collectBlocks', 'goToCoordinates', 'runSkill', 'newAction', 'discard', 'givePlayer', 'placeHere', 'fillBox', 'clearBlocks'];
+{
+    const f = parseFor('attack, newAction | cows, the pen', CMDS);
+    ok(JSON.stringify(f) === JSON.stringify({ commands: ['attack', 'newAction'], things: ['cows', 'the pen'] }), 'a FOR line: the commands and the things: ' + JSON.stringify(f));
+    ok(JSON.stringify(parseFor('!Attack, !useOn("x"), fly | ', CMDS).commands) === JSON.stringify(['attack', 'useOn']), 'any case, with "!" or a call, and a name that is no command of his is left out');
+    ok(JSON.stringify(parseFor('none | nothing', CMDS)) === JSON.stringify({ commands: [], things: [] }), '"none | nothing" is no command and no thing');
+    const changes = parseOrderAnswer("ADD: Don't kill the cows; they're for the pen.\nFOR: attack | cows\nREPLACE 2: Close the gate.\nFOR: none | the pen gate\nDROP 3: allowed", CMDS);
+    ok(changes.length === 3 && changes[0].for?.commands.join() === 'attack' && changes[0].for.things.join() === 'cows' && changes[1].for?.things.join() === 'the pen gate' && !changes[2].for, 'each ADD or REPLACE gets the FOR line after it: ' + JSON.stringify(changes));
+    ok(parseOrderAnswer('FOR: attack | cows').length === 0, 'a FOR line with no change before it is nothing');
+    ok(CHECK_PROMPT.includes("$NAME's commands: $COMMANDS") && CHECK_PROMPT.includes('FOR: <the commands above') && CHECK_PROMPT.includes('a threat, a joke or a punishment') && CHECK_PROMPT.includes('a request to remember where something is'), 'the check asks for a FOR line and says a goal, a threat or a place name is no order');
+    ok(CHECK_PROMPT.includes('Only the friend\'s own words below can do that'), 'only the friend\'s own line can make an order, not the conversation around it');
+    const r = parseReviewAnswer('KEEP 1 FOR: attack | cows\nDROP 2: a goal, not a rule\n- KEEP 3\nDROP 4 - a threat', CMDS);
+    ok(r.length === 4 && r[0].for?.commands.join() === 'attack' && r[1].op === 'drop' && r[1].why === 'a goal, not a rule' && r[2].op === 'keep' && r[2].for === null && r[3].why === 'a threat', 'the review\'s answer: KEEP with its FOR line, DROP with why: ' + JSON.stringify(r));
+}
+{
+    // Live on 1 Dec: the cow order held !useOn("wheat_seeds", "farmland") through the word "wheat".
+    const { agent } = fakeAgent();
+    const o = await quiet(() => new StandingOrders(agent, { dir: dir() }));
+    o.setCommands(CMDS.map(c => '!' + c));
+    ok(o.commands.includes('attack') && !o.commands.includes('!attack'), 'his commands are kept without "!"');
+    await quiet(() => o.apply([{ op: 'add', text: "Don't kill the cows; breed them with wheat.", for: { commands: ['attack'], things: ['cows'] } }], 'Backcraft_', 'dont kill them. breed them with wheat', 0));
+    ok(o.orders[0].rules_v === RULES_V && o.orders[0].for.commands.join() === 'attack', 'an order kept with a FOR line is kept under the new rules');
+    const t0 = Date.parse('2026-12-01T12:00:00Z');
+    ok(o.checkCommand('!useOn', '!useOn("wheat_seeds", "farmland")', t0) === null, 'planting seeds is not held for the cow order, though both say wheat');
+    ok(o.checkCommand('!collectBlocks', '!collectBlocks("wheat", 9)', t0) === null, 'nor harvesting wheat');
+    ok(o.checkCommand('!attack', '!attack("zombie")', t0) === null, '!attack on a zombie: the order is about cows');
+    const n = o.checkCommand('!attack', '!attack("cow")', t0);
+    ok(n && n.includes("Don't kill the cows") && o.last_hold?.keys.length === 1, '!attack("cow") is held: ' + n);
+    o.noteFits(o.last_hold, t0 + 1000);
+    ok(o.checkCommand('!attack', '!attack("cow")', t0 + SHOW_AGAIN_MS + 1) === null, 'after he answered SAME, that order is not shown before !attack on cows for 3 hours...');
+    ok(o.checkCommand('!attack', '!attack("cow")', t0 + FIT_MS + 2000) !== null, '...and is shown again after that');
+    o.apply([{ op: 'add', text: 'Never dig inside the cottage.', for: { commands: ['collectBlocks', 'clearBlocks', 'runSkill'], things: [] } }], 'Backcraft_', 'never dig inside the cottage', 0);
+    ok(o.checkCommand('!clearBlocks', '!clearBlocks(1, 64, 1, 3, 64, 3)', t0) !== null, 'an order with no things is checked before every command its FOR line names');
+    ok(o.checkCommand('!goToCoordinates', '!goToCoordinates(-631, 64, -733, 1)', t0) === null, '...and not before others');
+    o.apply([{ op: 'add', text: 'Keep the pen gate closed.', for: { commands: ['placeHere'], things: ['pen gate'] } }], 'Backcraft_', 'keep the gate closed', 0);
+    agent.learning = { skills: { fixPenGate: { description: 'Rebuilds the cow pen gate', code: '' } } };
+    ok(o.checkCommand('!runSkill', '!runSkill("fixPenGate", "x=-631")', t0) !== null, 'a saved skill about the gate is held for the gate order (its name and description say what it does)');
+    ok(o.checkCommand('!runSkill', '!runSkill("plantWheat", "")', t0 + 1) === null, '...one about something else is not');
+    const untagged = await quiet(() => new StandingOrders(fakeAgent().agent, { dir: dir() }));
+    untagged.apply([{ op: 'add', text: "Don't kill the cows." }], 'Backcraft_', 'dont kill them', 0);
+    ok(untagged.checkCommand('!attack', '!attack("cow")', t0) !== null && untagged.checkCommand('!goToCoordinates', '!goToCoordinates(1,2,3,1)', t0) === null, 'an order with no FOR line yet is checked by shared words, as before');
+}
+{
+    // The once-over of orders kept under the old rules: live on 1 Dec the first start kept a goal,
+    // a threat, a job and a place name.
+    const folder = dir();
+    const { agent, asked, history, recorded } = fakeAgent(["KEEP 1 FOR: attack | cows\nDROP 2: a goal\nDROP 3: a threat\nDROP 4: a job\nDROP 5: a place name"]);
+    const o = await quiet(() => new StandingOrders(agent, { dir: folder }));
+    o.setCommands(CMDS);
+    for (const [text, said] of [["Don't kill the cows.", 'dont kill them'], ['Enchant all your diamond gear.', 'remember. you also need to enchant your diamond stuff'],
+        ['Every time you mess up, Backcraft_ will kill you.', 'every time you mess up i kill you'], ['Build the cow pen near x -627 z -745.', 'i propose the pen near x:-627 z:-745'],
+        ["Remember this location as 'the cottage'.", 'remember this location as the cottage'], ['Always close the gate.', 'always close the gate']])
+        o.apply([{ op: 'add', text }], 'Backcraft_', said, 0);
+    const r = await quiet(() => o.reviewOnce());
+    ok(asked.length === 1 && asked[0].prompt.includes('were kept under looser rules') && asked[0].prompt.includes('6. Always close the gate.') && asked[0].prompt.includes("Yosi's commands: attack, useOn"), 'one check for all the orders kept under the old rules, with his commands');
+    ok(r?.kept === 1 && r.dropped === 4, 'one kept, four dropped: ' + JSON.stringify(r));
+    ok(o.orders.map(x => x.text).join(' | ') === "Don't kill the cows. | Always close the gate.", 'the goal, the threat, the job and the place name are gone; the one it didn\'t answer for stays: ' + o.orders.map(x => x.text).join(' | '));
+    ok(o.orders[0].rules_v === RULES_V && o.orders[0].for.things.join() === 'cows' && !o.orders[1].rules_v, 'the kept one has its FOR line; the unanswered one is looked at again next start');
+    ok(history.added.some(a => a.content.includes('no longer kept') && a.content.includes('Enchant all your diamond gear')), 'he is told which are no longer kept');
+    ok(recorded.filter(x => x.kind === 'order' && x.op === 'drop' && x.review).length === 4, 'the drops are in his saved log');
+    const again = await quiet(() => new StandingOrders(fakeAgent(['KEEP 1 FOR: none | the gate']).agent, { dir: folder }));
+    ok(again.orders.length === 2, 'saved: after a restart the dropped ones stay gone');
+    const asked2 = [];
+    again.agent.prompter.chat_model.sendRequest = async (t, p) => { asked2.push(p); return 'KEEP 1 FOR: none | the gate'; };
+    await quiet(() => again.reviewOnce());
+    ok(asked2.length === 1 && asked2[0].includes('1. Always close the gate.') && !asked2[0].includes("Don't kill the cows. (Backcraft_"), 'next start only the unanswered one is looked at');
+    ok(await quiet(() => again.reviewOnce()) === null, 'with all orders under the new rules, nothing is asked');
+}
+{
+    const { agent } = fakeAgent([new Error('overloaded')]);
+    const o = await quiet(() => new StandingOrders(agent, { dir: dir() }));
+    o.apply([{ op: 'add', text: 'Never dig here.' }], 'Backcraft_', 'never dig here', 0);
+    ok(await quiet(() => o.reviewOnce()) === null && o.orders.length === 1, 'a failed review changes nothing');
+    ok(REVIEW_PROMPT.includes('Keep an order when you are unsure'), 'the review keeps what it is unsure of');
 }
 ok(describe({ t: '2026-11-30T19:56:40Z', kind: 'order', op: 'add', from: 'Backcraft_', text: "Don't kill the cows.", said: 'remember. dont kill them' }) === '19:56:40 STANDING ORDER KEPT from Backcraft_: "Don\'t kill the cows.", after "remember. dont kill them"', 'the look-back reads a kept order');
 

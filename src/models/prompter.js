@@ -51,9 +51,12 @@ export const SHORTENING_MEMORY = "You are a minecraft bot named $NAME. Your memo
 // answer is a few tokens, and what it picks comes out exactly.
 export const DROPPING_MEMORY_FACTS = "You are a minecraft bot named $NAME. Your memory is $LENGTH characters, over its limit of $LIMIT. "
     + "Below are its facts, numbered, each with its length in characters. Choose facts to delete that add up to at least $CUT characters. "
-    + "Delete first what the memory itself shows is no longer true and what another fact already says, then the facts that matter least. "
+    + "Delete first what the memory itself shows is no longer true and what another fact already says, and facts one of your standing orders already keeps, "
+    + "then the facts that matter least. "
     + "Keep, most important first: what your friends want from you and how they want you to act; places and what is built where; "
-    + "the newest facts, which are usually the last ones. Name a few more than enough: they are deleted in your order, only as many as needed. "
+    + "the newest facts, which are usually the last ones. Facts marked \"so it stays\" are kept whatever you answer: choose among the others. "
+    + "A deleted fact is not lost: it stays in your saved log, where !recall finds it. "
+    + "Name a few more than enough: they are deleted in your order, only as many as needed. "
     + "Respond only with the numbers of the facts to delete, the most deletable first, separated by commas, like: 12, 4, 20\n"
     + "Facts:\n$FACTS";
 
@@ -579,11 +582,12 @@ export class Prompter {
     }
 
     // Which facts of a memory far over its limit to drop (History.fitMemory): facts are the memory's
-    // sentences, cut is how many characters must go. Answers the AI's text (numbers, most deletable
-    // first), on the same model as the memory save.
-    async promptMemFactsToDrop(facts, limit, cut, length = facts.join(' ').length) {
+    // sentences, cut is how many characters must go, notes say which are new, a friend's words or kept
+    // by a standing order (History.factNotes). Answers the AI's text (numbers, most deletable first),
+    // on the same model as the memory save.
+    async promptMemFactsToDrop(facts, limit, cut, length = facts.join(' ').length, notes = []) {
         await this.checkCooldown();
-        const list = facts.map((f, i) => `${i + 1}. [${f.length}] ${f}`).join('\n');
+        const list = facts.map((f, i) => `${i + 1}. [${f.length}] ${f}${notes[i] ? ` (${notes[i]})` : ''}`).join('\n');
         const prompt = (this.profile.dropping_memory_facts || DROPPING_MEMORY_FACTS)
             .replaceAll('$NAME', this.agent.name)
             .replaceAll('$LENGTH', String(length))

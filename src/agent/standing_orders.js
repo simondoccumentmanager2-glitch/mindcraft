@@ -5,8 +5,8 @@
 // else had it, while the look-back had dropped "slaughter only when many, keep >=2" as stale.
 //
 // This list survives restarts and is never trimmed. It is shown in every chat and coding prompt and
-// when he steps back to think, and a command whose words touch an order is held once so he checks
-// it first. Only a friend's words add, change or lift an order: a line with an order word in it
+// when he steps back to think, and a command an order is about (its FOR line: the commands, and the
+// things it names) is held once so he checks it first. Only a friend's words add, change or lift an order: a line with an order word in it
 // ("don't", "never", "always", "from now on", "remember"...), or one about the same things as an
 // order already kept, goes to a short check by the chat model, which answers ADD, REPLACE, DROP or
 // NONE. The friend's own words are kept with each order, so a paraphrase can't drift from them.
@@ -15,6 +15,11 @@ import { existsSync, readFileSync, writeFileSync, renameSync, mkdirSync, readdir
 // Words that often start a lasting order, or lift one. The check decides; these only pick the lines to ask about.
 export const ORDER_WORDS = /\b(don'?t|dont|do not|never|always|from now on|remember|rule|unless|no more|any ?more|no longer|whenever|every ?time|each time|make sure|stop \w+ing|no \w+ing|you can|you may|allowed|forget|(?:it'?s|its) (?:ok|okay|fine|alright) to)\b/i;
 export const SHOW_AGAIN_MS = 20 * 60 * 1000; // an order is shown again before the same command after this long
+export const FIT_MS = 3 * 60 * 60 * 1000; // after he answers SAME, the order isn't shown before that command (on those things) for this long
+// The rules an order was kept under. Orders kept under older ones are checked again once (reviewOnce).
+export const RULES_V = 2;
+// Not held: the code prompt shows the orders to the code writer, and a goal's steps are checked as they run.
+const UNHELD = new Set(['!newAction', '!goal']);
 export const FULL_AT = 25; // past this many, the check is asked to merge rather than add (none is ever dropped by itself)
 const SAID_CHARS = 300;
 const TEXT_CHARS = 220;
@@ -108,8 +113,26 @@ function when(iso) {
     return `${d.getUTCDate()} ${mon} ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
 }
 
-// Reads the check's answer: one change per line. Lines it can't read are skipped.
-export function parseOrderAnswer(text) {
+// A FOR line: "attack, newAction | cows, the pen" -> { commands: ['attack', 'newAction'], things: ['cows', 'the pen'] }.
+// With the command list known, only its names count (any case, with or without "!").
+export function parseFor(text, known = []) {
+    const [left = '', right = ''] = String(text || '').split('|');
+    const none = (w) => /^(none|nothing|no|n\/a|-+)?$/i.test(w);
+    const byLower = new Map(known.map(n => [n.toLowerCase(), n]));
+    const commands = [];
+    for (let w of left.split(/[,;\s]+/)) {
+        w = w.replace(/^[!"'`(]+|[)"'`.:]+$/g, '').replace(/\(.*$/, '');
+        if (none(w)) continue;
+        const name = known.length ? byLower.get(w.toLowerCase()) : w;
+        if (name && !commands.includes(name)) commands.push(name);
+    }
+    const things = right.split(/[,;]/).map(t => clip(t.replace(/^\s*(?:and|or)\s+/i, '').replace(/[."']+$/g, ''), 40)).filter(t => !none(t)).slice(0, 8);
+    return { commands, things };
+}
+
+// Reads the check's answer: one change per line, each ADD or REPLACE followed by its FOR line.
+// Lines it can't read are skipped.
+export function parseOrderAnswer(text, known = []) {
     const changes = [];
     for (const raw of String(text || '').split('\n')) {
         const line = raw.trim().replace(/^[-*\d.)\s]+(?=[A-Za-z])/, '');
@@ -117,16 +140,42 @@ export function parseOrderAnswer(text) {
         if ((m = line.match(/^ADD\s*:\s*(.+)$/i))) changes.push({ op: 'add', text: clip(m[1], TEXT_CHARS) });
         else if ((m = line.match(/^REPLACE\s+#?(\d+)\s*:\s*(.+)$/i))) changes.push({ op: 'replace', n: Number(m[1]), text: clip(m[2], TEXT_CHARS) });
         else if ((m = line.match(/^DROP\s+#?(\d+)\b/i))) changes.push({ op: 'drop', n: Number(m[1]) });
+        else if ((m = line.match(/^FOR\s*:\s*(.*)$/i))) {
+            const last = changes.at(-1);
+            if (last && last.op !== 'drop' && !last.for) last.for = parseFor(m[1], known);
+        }
     }
     return changes;
 }
 
-export const CHECK_PROMPT = `You keep the standing orders that $NAME, a Minecraft bot, has from its friends: lasting rules about what it must or must not do, which hold until the friend who gave one changes it. They are kept apart from its memory so they are never lost.
+// Reads the review's answer: KEEP <n> FOR: ... or DROP <n>: why, one per line.
+export function parseReviewAnswer(text, known = []) {
+    const out = [];
+    for (const raw of String(text || '').split('\n')) {
+        const line = raw.trim().replace(/^[-*\s]+(?=[A-Za-z])/, '');
+        let m;
+        if ((m = line.match(/^KEEP\s+#?(\d+)\b[\s:.-]*(?:FOR\s*:\s*(.*))?$/i)))
+            out.push({ op: 'keep', n: Number(m[1]), for: m[2] !== undefined ? parseFor(m[2], known) : null });
+        else if ((m = line.match(/^DROP\s+#?(\d+)\b[\s:.-]*(.*)$/i))) out.push({ op: 'drop', n: Number(m[1]), why: clip(m[2], 160) });
+    }
+    return out;
+}
 
-A friend just said something. Decide whether it gives a new standing order, changes or lifts one of the orders below, or neither.
+// What counts as an order (RULES_V 2). Live on 1 Dec the first start kept a goal ("Enchant all of
+// your diamond gear..." from "remember. you also need to enchant your diamond stuff"), a threat
+// ("Every time you mess up ... Backcraft_ will kill you"), a job ("Build the cow pen in the general
+// area near x:-627 z:-745") and "Remember this location as 'the cottage'", made from the conversation
+// around a line that said none of it. Shown as orders "over your goal", they pulled him off his work.
+const WHAT_IS_AN_ORDER = `A standing order is a rule about $NAME's own actions that holds from now on, whatever the job. It often says never, always, don't (as a rule), from now on, every time, whenever, or remember. For example: "never dig near the cottage", "always close the gate behind you", "from now on ask me before you give items away", "remember: don't kill the cows", or "don't kill them" when the conversation shows that "them" are the cows being kept.
+Not a standing order: an instruction about what is happening right now ("don't let it finish", "stop", "don't go there yet", "get wheat"); a goal or a job, even one that says remember or always ("remember, you also need to enchant your gear", "build the pen near x -627 z -745"); a threat, a joke or a punishment ("every time you mess up I kill you"); a name for a place, or a request to remember where something is (that goes in its memory); what the friend will do; a question, praise, a complaint, an insult, or a fact about the world.`;
 
-A standing order is meant to hold from now on, not just for the job in hand. It often says never, always, don't (as a rule), from now on, every time, whenever, or remember. For example: "never dig near the cottage", "always close the gate behind you", "from now on ask me before you give items away", "remember: don't kill the cows", or "don't kill them" when the conversation shows that "them" are the cows being kept.
-Not a standing order: an instruction about what is happening right now ("don't let it finish", "stop", "don't go there yet", "get wheat"), a goal or a task, a question, a complaint, an insult, or a fact about the world.
+const FOR_LINE = 'FOR: <the commands above whose use could break the order or must follow it, comma-separated, or none> | <the things it is about, if it names any (cows, lava, the cottage), or nothing>';
+
+export const CHECK_PROMPT = `You keep the standing orders that $NAME, a Minecraft bot, has from its friends: lasting rules about how it must or must not act, which hold until the friend who gave one changes it. They are kept apart from its memory so they are never lost.
+
+A friend just said something. Decide whether it gives a new standing order, changes or lifts one of the orders below, or neither. Only the friend's own words below can do that: the conversation is there only to show what they mean.
+
+${WHAT_IS_AN_ORDER}
 A friend lifts an order by allowing what it forbade ("you can kill the cows now"), or by saying to forget it.
 
 Current standing orders:
@@ -135,13 +184,33 @@ $ORDERS
 Recent conversation, oldest first:
 $CONVO
 
+$NAME's commands: $COMMANDS
+
 What $FROM $WHEN: "$MESSAGE"
 
 Answer with one line per change, and nothing else:
 ADD: <the order as one short sentence in the friend's terms, spelling out what words like "them" or "there" mean>
 REPLACE <number>: <the new wording, when the message changes, narrows or widens that order>
+After each ADD or REPLACE line, the line that says when the order matters:
+${FOR_LINE}
 DROP <number>: <why>, when the friend lifts that order
 NONE, when the message gives no standing order and changes none.$FULL`;
+
+// The once-over for orders kept under older rules (see reviewOnce).
+export const REVIEW_PROMPT = `You keep the standing orders that $NAME, a Minecraft bot, has from its friends: lasting rules about how it must or must not act, which hold until the friend who gave one changes it.
+
+The orders below were kept under looser rules. Check each one against these:
+${WHAT_IS_AN_ORDER}
+Keep an order when you are unsure.
+
+$NAME's commands: $COMMANDS
+
+The orders, each with the friend's words:
+$ORDERS
+
+Answer with one line per order, in order, and nothing else:
+KEEP <number> ${FOR_LINE}
+DROP <number>: <what it is instead (a goal, a job, a threat, a place name, ...)>`;
 
 export class StandingOrders {
     // agent: needs name, prompter.chat_model.sendRequest (utility prompts) and history.getHistory; all optional in tests.
@@ -154,6 +223,9 @@ export class StandingOrders {
         this.first_start = !existsSync(this.fp); // see backfillOnce
         this.orders = this._load();
         this.shown = {}; // `${order id}|${command}` -> when it was last shown before that command
+        this.fits = {};  // `${order id}|${command}|${things}` -> when he answered SAME to it (see noteFits)
+        this.commands = []; // his action commands, for the FOR lines (setCommands)
+        this.last_hold = null;
         this.queue = Promise.resolve();
         this.next_id = this.orders.reduce((m, o) => Math.max(m, o.id || 0), 0) + 1;
         console.log(`[orders] ${this.orders.length} standing order${this.orders.length === 1 ? '' : 's'} loaded from ${this.fp}`);
@@ -202,6 +274,15 @@ export class StandingOrders {
         return this.queue;
     }
 
+    // His action commands (no "!"), which an order's FOR line names.
+    setCommands(names) {
+        this.commands = [...new Set((names || []).map(n => String(n || '').replace(/^!/, '')).filter(Boolean))];
+    }
+
+    _commandsText() {
+        return this.commands.length ? this.commands.join(', ') : '(not known)';
+    }
+
     _convo() {
         const turns = this.agent?.history?.getHistory?.() || [];
         // A player's turn already starts with their name; the bot's own turns don't.
@@ -224,6 +305,7 @@ export class StandingOrders {
             .replaceAll('$FULL', () => this.orders.length >= FULL_AT ? `\nThe list is long (${this.orders.length}): if the new order overlaps one already kept, REPLACE that one with a wording that covers both rather than ADD.` : '')
             .replaceAll('$ORDERS', () => this._listText())
             .replaceAll('$CONVO', () => opts.convo ?? this._convo())
+            .replaceAll('$COMMANDS', () => this._commandsText())
             .replaceAll('$FROM', () => from)
             .replaceAll('$WHEN', () => opts.when || 'just said')
             .replaceAll('$MESSAGE', () => clip(message, SAID_CHARS));
@@ -241,7 +323,7 @@ export class StandingOrders {
             ({ answer, failed } = await ask());
         }
         if (failed) throw new Error(failed === 'budget' ? "the month's AI budget is used up" : 'the model failed twice');
-        const changes = parseOrderAnswer(answer);
+        const changes = parseOrderAnswer(answer, this.commands);
         if (!changes.length) {
             console.log(`[orders] not a standing order: ${from}: "${clip(message, 120)}"`);
             return null;
@@ -303,6 +385,51 @@ export class StandingOrders {
         return this.orders.slice();
     }
 
+    // ---------- orders kept under older rules ----------
+
+    // Once, when some orders were kept under older rules (before RULES_V): one check of those
+    // against the rules of what an order is, which also gives each kept one its FOR line. Without
+    // FOR lines, every order was checked before every command that shared a word with it (live on
+    // 1 Dec "wheat" in "breed them with wheat" held !useOn("wheat_seeds", "farmland")). An order the
+    // review doesn't answer for stays as it was, and is looked at again next start.
+    reviewOnce() {
+        if (!this.orders.some(o => (o.rules_v || 0) < RULES_V)) return Promise.resolve(null);
+        const run = () => this._review().catch(err => { console.warn(`[orders] the review of the kept orders failed: ${err?.message || err}`); return null; });
+        this.queue = this.queue.then(run, run);
+        return this.queue;
+    }
+
+    async _review() {
+        const old = this.orders.filter(o => (o.rules_v || 0) < RULES_V);
+        const model = this.agent?.prompter?.chat_model;
+        if (!old.length || typeof model?.sendRequest !== 'function') return null;
+        const prompt = REVIEW_PROMPT
+            .replaceAll('$NAME', this.agent?.name || 'the bot')
+            .replaceAll('$COMMANDS', () => this._commandsText())
+            .replaceAll('$ORDERS', () => old.map((o, i) => `${i + 1}. ${o.text} (${o.from}: "${clip(o.said, 160)}")`).join('\n'));
+        const turns = [];
+        const answer = String(await model.sendRequest(turns, prompt) ?? '');
+        if (!answer.trim()) throw new Error(`no answer (${model.replyKind?.(turns) || 'empty'})`);
+        const kept = [], dropped = [];
+        for (const v of parseReviewAnswer(answer, this.commands)) {
+            const o = old[v.n - 1];
+            if (!o || kept.includes(o) || dropped.some(d => d.o === o)) continue;
+            if (v.op === 'drop') dropped.push({ o, why: v.why });
+            else if (v.for) { o.for = v.for; o.rules_v = RULES_V; kept.push(o); }
+        }
+        if (dropped.length) this.orders = this.orders.filter(o => !dropped.some(d => d.o === o));
+        this._save();
+        for (const { o, why } of dropped) {
+            console.log(`[orders] - ${o.text} (not a standing order under the clearer rules: ${why || 'no reason given'}) (${o.from}: "${clip(o.said, 120)}")`);
+            this.agent?.experience?.record?.('order', { op: 'drop', text: o.text, from: o.from, said: clip(o.said, SAID_CHARS), review: why || true });
+        }
+        for (const o of kept) console.log(`[orders] kept: ${o.text} -> before ${o.for.commands.length ? o.for.commands.map(c => '!' + c).join(', ') : 'no command'}${o.for.things.length ? ` (about ${o.for.things.join(', ')})` : ''}`);
+        console.log(`[orders] review of ${old.length} orders kept under older rules: ${kept.length} kept, ${dropped.length} dropped, ${old.length - kept.length - dropped.length} unanswered`);
+        if (dropped.length)
+            Promise.resolve(this.agent?.history?.add?.('system', `Your standing orders were checked against clearer rules of what counts as one, and these were not lasting orders, so they are no longer kept (a goal, a job, a threat or a place name belongs in your goal or memory instead):\n${dropped.map(d => `- ${d.o.text}`).join('\n')}`)).catch(() => {});
+        return { kept: kept.length, dropped: dropped.length };
+    }
+
     // Applies the check's changes; positions are the list's numbers (1-based) as the check saw it.
     // Returns what changed, for the log and the bot's note.
     apply(changes, from, said, now = Date.now(), opts = {}) {
@@ -313,14 +440,14 @@ export class StandingOrders {
         for (const c of changes) {
             if (c.op === 'add' && c.text) {
                 if (this.orders.some(o => o.text.toLowerCase() === c.text.toLowerCase())) continue;
-                const o = { id: this.next_id++, text: c.text, said: clip(said, SAID_CHARS), from, at };
+                const o = { id: this.next_id++, text: c.text, said: clip(said, SAID_CHARS), from, at, ...(c.for ? { for: c.for, rules_v: RULES_V } : {}) };
                 this.orders.push(o);
                 done.push({ op: 'add', order: o });
             } else if (c.op === 'replace' && c.text) {
                 const o = byPos(c.n);
                 if (!o || !this.orders.includes(o)) continue;
                 const old = o.text;
-                Object.assign(o, { text: c.text, said: clip(said, SAID_CHARS), from, at });
+                Object.assign(o, { text: c.text, said: clip(said, SAID_CHARS), from, at }, c.for ? { for: c.for, rules_v: RULES_V } : {});
                 done.push({ op: 'replace', order: o, old });
             } else if (c.op === 'drop') {
                 const o = byPos(c.n);
@@ -368,26 +495,79 @@ export class StandingOrders {
 
     // ---------- checked before acting ----------
 
-    // Before an action, !newAction or !goal runs: the orders whose words its call shares, each once
-    // per command every 20 minutes. Returns the note (the command is held, like a lesson check), or null.
+    // Before an action runs: the orders it may break, each once per command every 20 minutes. An
+    // order is checked before the commands its FOR line names, and when it names things, only when
+    // the call is about one of them (a saved skill, by its name, description and settings). An order
+    // with no FOR line yet, by the words the call shares with it. Not before !newAction or !goal
+    // (UNHELD). Live on 1 Dec every hold for an hour was answered SAME: !goal and !newAction for up
+    // to 10 orders, !useOn("wheat_seeds") for the cow order. An order he answered SAME to before a
+    // command isn't shown before it again, on the same things, for FIT_MS. Returns the note (the
+    // command is held, like a lesson check), or null; last_hold says what was held, for noteFits.
     checkCommand(commandName, message, now = Date.now()) {
-        if (!this.orders.length || !commandName) return null;
+        this.last_hold = null;
+        if (!this.orders.length || !commandName || UNHELD.has(commandName)) return null;
         const text = String(message || '');
         const at = text.indexOf(commandName);
         const call = at >= 0 ? text.slice(at) : commandName;
-        const words = keyWords(call);
-        if (!words.size) return null;
-        const hits = this.orders.filter(o => {
-            if (now - (this.shown[`${o.id}|${commandName}`] || 0) < SHOW_AGAIN_MS) return false;
-            return [...keyWords(o.text)].some(w => words.has(w));
-        });
+        const name = commandName.replace(/^!/, '');
+        const args = keyWords(call.slice(commandName.length));
+        const hits = [];
+        for (const o of this.orders) {
+            const on = this._matches(o, name, call, args);
+            if (!on) continue;
+            const key = `${o.id}|${name}|${on.sort().join(',')}`;
+            if (now - (this.shown[`${o.id}|${commandName}`] || 0) < SHOW_AGAIN_MS) continue;
+            if (now - (this.fits[key] || 0) < FIT_MS) continue;
+            hits.push({ o, key });
+        }
         if (!hits.length) return null;
-        for (const o of hits) this.shown[`${o.id}|${commandName}`] = now;
-        console.log(`[orders] held ${clip(call, 120)} to check ${hits.length === 1 ? 'a standing order' : `${hits.length} standing orders`}: ${hits.map(o => o.text).join(' | ')}`);
-        this.agent?.experience?.record?.('order_check', { command: clip(call, 200), orders: hits.map(o => o.text) });
-        const one = hits.length === 1;
+        for (const { o } of hits) this.shown[`${o.id}|${commandName}`] = now;
+        this.last_hold = { keys: hits.map(h => h.key), command: commandName, at: now };
+        const orders = hits.map(h => h.o);
+        console.log(`[orders] held ${clip(call, 120)} to check ${orders.length === 1 ? 'a standing order' : `${orders.length} standing orders`}: ${orders.map(o => o.text).join(' | ')}`);
+        this.agent?.experience?.record?.('order_check', { command: clip(call, 200), orders: orders.map(o => o.text) });
+        const one = orders.length === 1;
         return `Standing order check (your command has not run yet, and your friend has not seen your message): ${one ? 'this order' : 'these orders'} from your friends may apply to ${clip(call, 160)}:\n`
-            + hits.map(o => `- ${o.text} (${o.from}: "${clip(o.said, 120)}")`).join('\n')
+            + orders.map(o => `- ${o.text} (${o.from}: "${clip(o.said, 120)}")`).join('\n')
             + `\nIf your command keeps to ${one ? 'it' : 'them'}, reply with just SAME and it goes out as it was. If it would break ${one ? 'it' : 'one'}, don't run it: do the job another way, or ask the friend. Only a friend's newer words can lift an order. Don't mention this check.`;
+    }
+
+    // Whether order o is about this call: the words it matched on ([] for a command its FOR line
+    // names with no things), or null.
+    _matches(o, name, call, args) {
+        if (!o.for) { // kept before FOR lines: the words the call shares with the order
+            const words = keyWords(call);
+            const w = [...keyWords(o.text)].filter(x => words.has(x));
+            return w.length ? w : null;
+        }
+        const things = keyWords((o.for.things || []).join(' '));
+        const named = (o.for.commands || []).some(c => c.toLowerCase() === name.toLowerCase());
+        if (name === 'runSkill' && !named) { // a saved skill can do anything: what it is about says
+            if (!things.size) return null;
+            const words = this._skillWords(call);
+            const w = [...things].filter(x => words.has(x));
+            return w.length ? w : null;
+        }
+        if (!named) return null;
+        if (!things.size) return [];
+        const w = [...things].filter(x => args.has(x));
+        return w.length ? w : null;
+    }
+
+    // A !runSkill call's words: the skill's name, its description and the settings.
+    _skillWords(call) {
+        const m = /runSkill\(\s*"([^"]*)"\s*(?:,\s*"([^"]*)")?/.exec(call);
+        if (!m) return keyWords(call);
+        const skill = this.agent?.learning?.skills?.[m[1]];
+        return keyWords(`${m[1]} ${skill?.description || ''} ${m[2] || ''}`);
+    }
+
+    // He answered SAME to a hold: the orders were about something else, so they aren't shown before
+    // that command, on the same things, for FIT_MS. An order he changes his message for is shown again
+    // after SHOW_AGAIN_MS as before.
+    noteFits(hold, now = Date.now()) {
+        if (!hold?.keys?.length) return;
+        for (const k of hold.keys) this.fits[k] = now;
+        console.log(`[orders] SAME before ${hold.command}: ${hold.keys.length === 1 ? 'that order is' : 'those orders are'} not shown before it again for ${Math.round(FIT_MS / 3600000)} hours`);
     }
 }

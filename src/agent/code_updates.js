@@ -27,9 +27,10 @@ export const REPO_ROOT = path.resolve(here, '..', '..');
 export const TOOL_PATHS = ['src/agent/commands', 'src/agent/library', 'src/utils', 'patches', 'package.json'];
 export const FLAG_PLAY_MS = 6 * 60 * 60 * 1000;
 const KEEP_CALLS = 5, KEEP_BUILDS = 10, SHOW_MAX = 6;
+const HOLD_AGAIN_MS = 30 * 60 * 1000; // the tools check is shown once per tool in this long
 
 // Words that say a tool fails, and words that say it is worked around.
-const FAILS = /\b(fail(?:s|ed|ing|ure)?|crash(?:es|ed|ing)?|broken|buggy|bug|errors?|throws?|doesn'?t work|does not work|won'?t work|not working|isn'?t working|never works|can'?t|cannot|misses|keeps missing|times? out|timed out|unreliable)\b/i;
+const FAILS = /\b(fail(?:s|ed|ing|ure)?|crash(?:es|ed|ing)?|broken|buggy|bug|errors?|throws?|doesn'?t work|does not work|won'?t work|wouldn'?t work|didn'?t work|did not work|not working|isn'?t working|never works|wouldn'?t take|won'?t take|can'?t|cannot|misses|keeps missing|times? out|timed out|unreliable)\b/i;
 const WORKAROUND = /\b(don'?t use|do not use|avoid|instead of|by hand|manual(?:ly)?)\b/i;
 export const FAIL_WORDS = new RegExp(`${FAILS.source}|${WORKAROUND.source}`, 'i');
 // The words of a note that only say it fails, left out when matching a note to a command's call.
@@ -136,6 +137,7 @@ export class CodeUpdates {
         this.fp = `${this.dir}/tool_builds.json`;
         this.names = [];
         this.dirty_since = 0;
+        this.held = {}; // tool -> when the tools check last held a message about it
         const data = this._load();
         const hash_now = hash || fingerprint();
         if (!data.current) {
@@ -195,10 +197,11 @@ export class CodeUpdates {
     // At start: the names from the command lists and the skills and world modules (loaded here,
     // not at the top: the command modules import each other in a cycle).
     async loadToolNames() {
-        const [{ actionsList }, { queryList }, skills, world] = await Promise.all([
-            import('./commands/actions.js'), import('./commands/queries.js'), import('./library/skills.js'), import('./library/world.js')]);
+        const [{ actionsList }, { queryList }, { recallList }, skills, world] = await Promise.all([
+            import('./commands/actions.js'), import('./commands/queries.js'), import('./commands/recall.js'),
+            import('./library/skills.js'), import('./library/world.js')]);
         const fns = (m) => Object.keys(m).filter(k => typeof m[k] === 'function');
-        this.setToolNames([...actionsList, ...queryList].map(c => c.name).concat(fns(skills), fns(world)));
+        this.setToolNames([...actionsList, ...queryList, ...recallList].map(c => c.name).concat(fns(skills), fns(world)));
         return this.names.length;
     }
 
@@ -302,6 +305,27 @@ export class CodeUpdates {
         return c.worked
             ? `- ${where}: "${clip(c.text, 200)}" Out of date: ${clip(c.worked.call, 80)} has worked since the update (at ${hhmm(Date.parse(c.worked.at))}).${fix}`
             : `- ${where}: "${clip(c.text, 200)}"`;
+    }
+
+    // His own words at the moment of acting: a message that says a tool fails or works around it,
+    // about a tool that hasn't run since his tools were updated. Live on 1 Dec at 11:42:56, with the
+    // flag in his prompt, he said "Earlier the hoe and collectBlocks wouldn't take the wheat, so this
+    // time I'll write code that breaks each block by hand", and never tried collectBlocks on the new
+    // code. The message is held once per tool every 30 minutes (like a lesson check), while notes are
+    // flagged. Returns the note, or null.
+    checkReply(text, now = Date.now()) {
+        if (!this.flagging()) return null;
+        const ran = (t) => { const r = this.data.current.runs?.[t]; return !!(r && ((r.ok || []).length || (r.failed || []).length)); };
+        const tools = [...new Set(toolClaims(text, this._allNames()).flatMap(c => c.tools))]
+            .filter(t => !ran(t) && now - (this.held[t] || 0) >= HOLD_AGAIN_MS);
+        if (!tools.length) return null;
+        for (const t of tools) this.held[t] = now;
+        const names = tools.map(t => '!' + t).join(' and ');
+        const one = tools.length === 1;
+        console.log(`[updates] held a message that works around ${names}, which hasn't run since his tools were updated`);
+        return `Tools check (your message has not been sent and nothing has run yet): you say ${names} ${one ? 'fails' : 'fail'}, or work around ${one ? 'it' : 'them'}. `
+            + `But your tools were updated at ${dayAndTime(this.since)}, after whatever showed you that, and you haven't used ${one ? 'it' : 'them'} since: the update may have fixed it. `
+            + `Try ${one ? 'it' : 'each'} once on what you need first, and if it fails, go on your way. If a friend told you not to use ${one ? 'it' : 'them'}, reply with just SAME and your message goes out as it was. Don't mention this check.`;
     }
 
     // For the steady part of his chat prompt (Learning.knownPromptText). Empty when nothing is flagged.

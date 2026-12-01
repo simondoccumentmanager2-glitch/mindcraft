@@ -1,6 +1,8 @@
 import { writeFileSync, readFileSync, mkdirSync, existsSync } from 'fs';
 import { NPCData } from './npc/data.js';
 import settings from './settings.js';
+import { recentChat, quotesIn, whoSaid, agoText, flat } from './saved_log.js';
+import { keyWords } from './standing_orders.js';
 
 // The limit the memory prompt asks for ($MEMORY_LIMIT in the profile's saving_memory prompt), and
 // what a shortened memory aims under.
@@ -14,15 +16,46 @@ const MEMORY_SHORTEN_CHARS = 1400;
 const MEMORY_HARD_CHARS = 1600;
 // A memory of fewer facts than this (one long sentence) is rewritten shorter instead of losing facts.
 const MIN_FACTS_TO_PICK = 4;
+// A fact this long is split at every sentence end, so a quote left open (a stray ") can't make the
+// rest of the memory one fact.
+const LONG_FACT = 400;
+// A fact quoting what a friend said less than this ago stays when facts are dropped (unless a
+// standing order keeps it), and so does a fact new in this save.
+export const FRIEND_WORDS_KEEP_MS = 30 * 60 * 1000;
 
 // The facts of a memory, in order: its sentences, or its lines. Each keeps the space or line break
 // after it, so what is left when some are dropped reads as before. A sentence ends at . ! or ? (a
 // closing quote or bracket may follow) and a space: "x-578..-570" and "bed(-575,64,-746) (goToBed
 // works)" stay whole, and "...before claiming arrival. goToCoordinates may stop short" is two facts.
+// A friend's words stay one fact with who said them: a sentence end inside quotes doesn't split,
+// nor does one between quotes in a row. Live on 1 Dec at 11:53:33, from 'Backcraft_: "ill advise
+// when i need"; "I SAID YOU DECIDE." "STOP ASKING ME."' the last two quotes were facts of their
+// own, with no name, and the AI picked them to drop; at 11:59 he set out to ask Simon again.
 export function memoryFacts(text) {
     const s = String(text ?? '');
     const facts = [];
-    const re = /(?<=[.!?]["')\]]?)[ \t]+(?=\S)|\n+/g;
+    const re = /(?<=[.!?]["'”’)\]]?)[ \t]+(?=\S)|\n+/g;
+    let start = 0, m;
+    while ((m = re.exec(s))) {
+        const end = m.index + m[0].length;
+        if (!m[0].includes('\n')) {
+            const before = s.slice(start, m.index);
+            if (openQuote(before)) continue; // a sentence end inside quoted words
+            if (/["”]$/.test(before) && /^["“]/.test(s.slice(end))) continue; // the next quote in a row
+        }
+        if (s.slice(start, end).trim()) facts.push(s.slice(start, end));
+        start = end;
+    }
+    if (s.slice(start).trim()) facts.push(s.slice(start));
+    return facts.flatMap(f => (f.length >= LONG_FACT ? plainFacts(f) : [f]));
+}
+
+const openQuote = (t) => (t.match(/"/g) || []).length % 2 === 1 || (t.match(/“/g) || []).length > (t.match(/”/g) || []).length;
+
+// Split at every sentence end, quotes or not.
+function plainFacts(s) {
+    const facts = [];
+    const re = /(?<=[.!?]["'”’)\]]?)[ \t]+(?=\S)|\n+/g;
     let start = 0, m;
     while ((m = re.exec(s))) {
         const end = m.index + m[0].length;
@@ -134,28 +167,48 @@ export class History {
         if (summary.length <= MEMORY_HARD_CHARS) return summary;
         const cut = summary.slice(0, MEMORY_HARD_CHARS);
         const end = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('; '), cut.lastIndexOf('.\n'));
-        return (end > MEMORY_HARD_CHARS / 2 ? cut.slice(0, end + 1) : cut)
-            + ` (Memory over ${MEMORY_HARD_CHARS} characters, so its end was cut.)`;
+        const kept = end > MEMORY_HARD_CHARS / 2 ? cut.slice(0, end + 1) : cut;
+        this.agent.experience?.record?.('memory_dropped', { facts: [summary.slice(kept.length).trim()] });
+        return kept + ` (Memory over ${MEMORY_HARD_CHARS} characters, so its end was cut.)`;
     }
 
     // Far over the limit: the AI names the facts that matter least, and they go, in its order, until
     // the memory is a tenth under the limit (room for the next saves' new facts). The other facts stay
     // word for word. With no usable answer the memory stays as it is (the hard limit still applies).
+    // Facts new in this save, and a friend's words from the last half hour, stay (factNotes) unless
+    // the memory would still be over MEMORY_SHORTEN_CHARS without dropping them. Live on 1 Dec, the
+    // AI picked Simon's newest words in four of six drops (11:50 to 12:01), "feeding it is not
+    // necessary" a minute after he said it. What goes is kept in his saved log, where !recall finds it.
     async dropFacts(summary, facts) {
         const target = Math.round(MEMORY_CHARS * 0.9);
         const need = summary.length - target;
+        let notes = facts.map(() => ({ text: '', keep: false }));
+        try {
+            notes = this.factNotes(facts);
+        } catch (err) {
+            console.warn('[memory] could not read which facts are new or a friend\'s words:', err?.message || err);
+        }
         let answer = '';
         try {
-            answer = await this.agent.prompter.promptMemFactsToDrop(facts.map(f => f.trim()), MEMORY_CHARS, need, summary.length);
+            answer = await this.agent.prompter.promptMemFactsToDrop(facts.map(f => f.trim()), MEMORY_CHARS, need, summary.length, notes.map(n => n.text));
         } catch (err) {
             console.warn('[memory] asking which facts to drop failed:', err?.message || err);
         }
+        const order = factNumbers(answer, facts.length).map(n => n - 1);
         const drop = new Set();
         let freed = 0;
-        for (const n of factNumbers(answer, facts.length)) {
+        for (const i of order) {
             if (freed >= need) break;
-            drop.add(n - 1);
-            freed += facts[n - 1].length;
+            if (notes[i]?.keep) continue;
+            drop.add(i);
+            freed += facts[i].length;
+        }
+        // Still far over: the ones it named that were to stay go too, in its order.
+        const kept_back = order.filter(i => notes[i]?.keep && !drop.has(i));
+        for (const i of kept_back) {
+            if (summary.length - freed <= MEMORY_SHORTEN_CHARS) break;
+            drop.add(i);
+            freed += facts[i].length;
         }
         const head = `[memory] the new memory was ${summary.length} characters, over ${MEMORY_SHORTEN_CHARS} (the limit is ${MEMORY_CHARS})`;
         if (!drop.size) {
@@ -164,9 +217,48 @@ export class History {
         }
         const left = facts.filter((_, i) => !drop.has(i)).join('').trim();
         const cut = (t) => t.length > 70 ? t.slice(0, 67) + '...' : t;
+        const spared = kept_back.filter(i => !drop.has(i));
         console.log(`${head}; dropped ${drop.size} of its ${facts.length} facts the AI said matter least, so it is ${left.length} now: `
-            + [...drop].map(i => `"${cut(facts[i].trim())}"`).join(' '));
+            + [...drop].map(i => `"${cut(facts[i].trim())}"`).join(' ')
+            + (spared.length ? `. It also named ${spared.length} that stay (${spared.map(i => notes[i].text).join('; ')}): ${spared.map(i => `"${cut(facts[i].trim())}"`).join(' ')}` : ''));
+        this.agent.experience?.record?.('memory_dropped', { facts: [...drop].sort((x, y) => x - y).map(i => facts[i].trim()) });
         return left;
+    }
+
+    // For each fact of a new memory: a note for the AI that picks what to drop, and whether it stays.
+    // A fact that quotes a friend says who said it and how long ago (from his saved log); one a
+    // standing order already keeps says so, as it is safe to drop; one that no fact of the memory
+    // before covers is new in this save. New facts, and a friend's words from the last half hour, stay.
+    factNotes(facts, now = Date.now()) {
+        const before = String(this.memory ?? '');
+        const termsOf = (t) => [...keyWords(t), ...new Set(String(t).match(/-?\d+/g) || [])];
+        const old_facts = memoryFacts(before).map(f => new Set(termsOf(f)));
+        const dir = this.agent.experience?.dir || `./bots/${this.name}`;
+        const chat = facts.some(f => quotesIn(f).length) ? recentChat(dir) : [];
+        const orders = (this.agent.orders?.orders || []).map(o => ({ said: flat(o.said), text: flat(o.text), words: keyWords(`${o.text} ${o.said}`) }));
+        return facts.map(f => {
+            const quotes = quotesIn(f);
+            const words = [...keyWords(f)];
+            const in_order = orders.some(o => quotes.some(q => o.said.includes(flat(q)) || o.text.includes(flat(q)))
+                || (words.length >= 3 && words.filter(w => o.words.has(w)).length / words.length >= 0.7));
+            if (in_order) return { text: 'one of your standing orders already keeps this', keep: false };
+            let said = null;
+            for (const q of quotes) {
+                const e = whoSaid(chat, q, this.name);
+                if (e && (!said || e.t > said.t)) said = e;
+            }
+            // New: no fact of the memory before has half its words and numbers (the save keeps old
+            // facts close to word for word, or merges them).
+            const terms = termsOf(f);
+            const fresh = old_facts.length > 0 && terms.length >= 2
+                && !old_facts.some(o => terms.filter(x => o.has(x)).length / terms.length >= 0.5);
+            const age = said ? now - Date.parse(said.t) : Infinity;
+            const keep = fresh || age < FRIEND_WORDS_KEEP_MS;
+            const parts = [];
+            if (said) parts.push(`${said.from} said this ${agoText(age)}`);
+            if (fresh) parts.push('new in this save');
+            return { text: parts.length ? parts.join(', ') + (keep ? ', so it stays' : '') : '', keep };
+        });
     }
 
     async summarizeMemories(turns) {

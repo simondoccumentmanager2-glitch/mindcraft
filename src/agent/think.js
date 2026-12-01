@@ -182,8 +182,9 @@ export class Thinker {
         try {
             const { actionsList } = await import('./commands/actions.js');
             const { queryList } = await import('./commands/queries.js');
+            const { recallList } = await import('./commands/recall.js');
             const blocked = this.agent?.blocked_actions || [];
-            return [...queryList, ...actionsList]
+            return [...queryList, ...recallList, ...actionsList]
                 .filter(c => !blocked.includes(c.name))
                 .map(c => `${c.name}${c.params ? `(${Object.keys(c.params).join(', ')})` : ''}: ${firstSentence(c.description, 140)}`)
                 .join('\n');

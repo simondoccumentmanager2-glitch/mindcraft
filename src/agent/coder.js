@@ -4,6 +4,7 @@ import { fileURLToPath } from 'url';
 import { makeCompartment, lockdown } from './library/lockdown.js';
 import * as ledger from './library/ledger.js';
 import { looksFailed } from './learning.js';
+import { areaCheckText } from './area_check.js';
 import * as skills from './library/skills.js';
 import * as world from './library/world.js';
 import { Vec3 } from 'vec3';
@@ -70,6 +71,20 @@ export class Coder {
         }
     }
 
+    // What is in each box the task names, read from the world just now (area_check.js), so the
+    // code is written for the area as it is, not as remembered.
+    _areaCheck(task) {
+        try {
+            const text = areaCheckText(this.agent.bot, task);
+            if (!text) return '';
+            console.log('[area] ' + text.replace(/\n/g, ' | '));
+            return '\n\n' + text;
+        } catch (err) {
+            console.warn('[area] could not read the area:', err?.message || err);
+            return '';
+        }
+    }
+
     async _generateCode(agent_history) {
         this.agent.bot.modes.pause('unstuck');
         lockdown();
@@ -81,7 +96,8 @@ export class Coder {
             + 'Every world-changing skill is checked against the world afterwards and the results are reported to you. '
             + 'Plan with real coordinates: the SURROUNDINGS map gives the ground height of every nearby column, and world.getSurfaceY(bot, x, z) gives it anywhere loaded. '
             + 'End the code with a goal check that proves the job is done: skills.checkBlocks(...) for builds, farms and trenches, skills.checkInventory(...) for items, or skills.check(bot, label, condition). '
-            + 'Never log that something is done; let the checks say it.'});
+            + 'Never log that something is done; let the checks say it.'
+            + this._areaCheck(task)});
 
         const MAX_ATTEMPTS = 5;
         const MAX_NO_CODE = 3;

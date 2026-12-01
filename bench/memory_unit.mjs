@@ -1,0 +1,170 @@
+// Checks for what the memory keeps when it is full, and for !recall: the facts a full memory drops,
+// and everything anyone said, stay in his saved log, where !recall finds them. No API calls.
+import { mkdtempSync, writeFileSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
+import path from 'path';
+
+const repo = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+process.chdir(repo);
+const { History, memoryFacts, FRIEND_WORDS_KEEP_MS } = await import(path.join(repo, 'src/agent/history.js'));
+const { searchLog, recallText, quotesIn, whoSaid, chatEntries, logFiles, readTail } = await import(path.join(repo, 'src/agent/saved_log.js'));
+const { recallList } = await import(path.join(repo, 'src/agent/commands/recall.js'));
+const { Prompter } = await import(path.join(repo, 'src/models/prompter.js'));
+
+let bad = 0;
+const ok = (cond, m) => { if (!cond) bad++; console.log(cond ? 'ok  ' : 'BAD ', m); };
+const quiet = async (fn) => { const l = console.log, w = console.warn; console.log = () => {}; console.warn = () => {}; try { return await fn(); } finally { console.log = l; console.warn = w; } };
+const folders = [];
+const dir = () => { const d = mkdtempSync(path.join(tmpdir(), 'memory-')); folders.push(d); return d; };
+process.on('exit', () => { for (const d of folders) rmSync(d, { recursive: true, force: true }); });
+const line = (o) => JSON.stringify({ session: 's', ...o });
+
+// ---------- a friend's words stay one fact ----------
+{
+    const m = 'Backcraft_: "ill advise when i need"; "I SAID YOU DECIDE." "STOP ASKING ME." Pen x-634..-629,z-733..-738, gate(-631,64,-733).';
+    const f = memoryFacts(m);
+    ok(f.length === 2 && f[0].trim() === 'Backcraft_: "ill advise when i need"; "I SAID YOU DECIDE." "STOP ASKING ME."', 'the 11:53:33 quotes stay one fact with who said them: ' + JSON.stringify(f));
+    ok(f.join('') === m, 'the facts join back exactly');
+    const g = memoryFacts('Backcraft_: "do the full job. not just the first step." Wheat at y64.');
+    ok(g.length === 2 && g[0].includes('not just the first step."'), 'a sentence end inside a quote does not split it');
+    ok(memoryFacts('He said "go. ' + 'x'.repeat(450) + '. Then stop. Farm at (1,2,3).').length >= 3, 'a quote left open does not make the rest one fact');
+    ok(memoryFacts('Base at (1,2,3). Cows near the pen. "pause"=hold still.').length === 3, 'plain sentences split as before');
+}
+
+// ---------- the saved log ----------
+const T = (min) => new Date(Date.parse('2026-12-01T12:00:00Z') + min * 60000).toISOString();
+const NOW = Date.parse('2026-12-01T12:00:00Z');
+const logDir = dir();
+writeFileSync(path.join(logDir, 'experience-2026-11-30-1.jsonl'), [
+    line({ t: '2026-11-30T19:56:36Z', kind: 'player', from: 'Backcraft_', text: "remember. dont kill them. you're making a cow pen" }),
+    line({ t: '2026-11-30T19:57:00Z', kind: 'said', text: 'Got it, the cows are safe with me.' }),
+].join('\n') + '\n');
+writeFileSync(path.join(logDir, 'experience.jsonl'), [
+    line({ t: T(-120), kind: 'player', from: 'Backcraft_', text: 'i propose the general area for the pen is near x:-627 z:-745' }),
+    line({ t: T(-60), kind: 'command', command: '!attack("cow")', ok: true, output: 'feeding time' }),
+    line({ t: T(-8), kind: 'player', from: 'Backcraft_', text: 'I SAID YOU DECIDE. STOP ASKING ME.' }),
+    line({ t: T(-2), kind: 'player', from: 'Backcraft_', text: 'feeding it is not necessary' }),
+    line({ t: T(-2), kind: 'said', text: 'Got it, no more feeding.' }),
+    line({ t: T(-1), kind: 'memory_dropped', facts: ['Leading a cow with wheat toward the pen (~-631,-733) via short hops.', 'Cows near base scarce; use !explore.'] }),
+    '{"t":"2026-12-01T11:59:50Z","kind":"player","from":"Backc', // half a line
+].join('\n') + '\n');
+{
+    ok(logFiles(logDir).join() === 'experience.jsonl,experience-2026-11-30-1.jsonl', 'the log files, newest first');
+    const all = chatEntries(readTail(path.join(logDir, 'experience.jsonl'), 1 << 20));
+    ok(all.length === 6 && all.filter(e => e.kind === 'memory_dropped').length === 2, 'said lines, and each dropped fact, are read; command lines and half a line are not');
+    ok(readTail(path.join(logDir, 'experience.jsonl'), 200).startsWith('{') , 'a tail starts at a whole line');
+    const r = searchLog(logDir, 'feed', { now: NOW, botName: 'Yosi' });
+    ok(r.lines.length === 2 && r.lines[0].includes('you: "Got it, no more feeding."') && r.lines[1].includes('Backcraft_: "feeding it is not necessary"') && r.lines[1].includes('(2 min ago)'), 'what was said about feeding, newest first, with when: ' + JSON.stringify(r.lines));
+    ok(!r.lines.some(l => l.includes('feeding time')), 'a command\'s output is not searched');
+    const t = recallText(logDir, 'feeding Backcraft_', { now: NOW, botName: 'Yosi' });
+    ok(t.startsWith('Your saved log has 1 line with "feeding Backcraft_":') && t.includes('1 Dec 11:58 UTC (2 min ago) Backcraft_: "feeding it is not necessary"'), '!recall("feeding Backcraft_"): ' + t);
+    const p = recallText(logDir, '-631 pen', { now: NOW });
+    ok(p.includes('dropped from your memory: Leading a cow with wheat toward the pen (~-631,-733) via short hops.'), 'a fact the memory dropped is found, by a coordinate too: ' + p);
+    const old = recallText(logDir, 'kill cows', { now: NOW });
+    ok(old.includes('30 Nov 19:56 UTC') && old.includes("remember. dont kill them. you're making a cow pen"), 'older log files are searched too: ' + old);
+    const part = recallText(logDir, 'decide gate', { now: NOW });
+    ok(part.startsWith('No line in your saved log has all of "decide gate". The newest with most of it:') && part.includes('I SAID YOU DECIDE'), 'no line has every word: the ones with most of them: ' + part);
+    ok(recallText(logDir, 'diamond enchanting', { now: NOW }).startsWith('Nothing in your saved log has "diamond enchanting" (it goes back to 30 Nov 19:56 UTC)'), 'nothing found says how far back the log goes');
+    ok(recallText(logDir, 'the a of', { now: NOW }).startsWith('Give a few words'), 'no words to look for');
+    const many = dir();
+    writeFileSync(path.join(many, 'experience.jsonl'), Array.from({ length: 25 }, (_, i) => line({ t: T(-30 + i), kind: 'player', from: 'Simon', text: `cow number ${i}` })).join('\n') + '\n');
+    const mt = recallText(many, 'cow', { now: NOW });
+    ok(mt.startsWith('Your saved log has 25 lines with "cow", the 10 newest:') && mt.split('\n').length === 11 && mt.includes('cow number 24') && !mt.includes('cow number 14'), '25 matches: the 10 newest');
+    const cmd = recallList[0];
+    ok(cmd.name === '!recall' && cmd.params.words.type === 'string', 'the !recall command takes the words');
+    const out = cmd.perform({ name: 'Yosi', experience: { dir: logDir } }, 'feeding');
+    ok(out.includes('Backcraft_: "feeding it is not necessary"') && out.startsWith('\n'), '!recall searches his own log: ' + out.trim().split('\n')[0]);
+}
+{
+    const q = quotesIn('Backcraft_: "you can lead it with wheat." "you dont have to feed it" (hold wheat to lead). “ok”');
+    ok(q.length === 2 && q[0] === 'you can lead it with wheat.' && q[1] === 'you dont have to feed it', 'the quotes in a fact (4 or more letters): ' + JSON.stringify(q));
+    const entries = chatEntries(readTail(path.join(logDir, 'experience.jsonl'), 1 << 20));
+    ok(whoSaid(entries, 'Feeding it is not necessary!')?.t === T(-2), 'who said a quote: case and stops don\'t matter');
+    ok(whoSaid(entries, 'no more feeding', 'Yosi') === null, 'his own words are not a friend\'s');
+}
+
+// ---------- which facts stay when the memory drops some ----------
+{
+    const name = '_unit_mem_' + Math.random().toString(36).slice(2, 7);
+    const recorded = [];
+    let asked = null, pick = '';
+    const agent = { name, experience: { dir: logDir, record: (kind, data) => recorded.push({ kind, ...data }) },
+        orders: { orders: [{ text: 'Decide yourself; stop asking Backcraft_ what to do.', said: 'I SAID YOU DECIDE. STOP ASKING ME.' }] },
+        prompter: { promptMemFactsToDrop: async (facts, limit, cut, length, notes) => { asked = { facts, cut, notes }; return typeof pick === 'function' ? pick(facts) : pick; } } };
+    const h = new History(agent);
+    folders.push(path.join(repo, 'bots', name));
+    const old = ['Base farm x-646..-638,z-781..-773 wheat; water(-642,63,-777).', 'Cottage x-578..-570,z-748..-742, bed(-575,64,-746).',
+        'Backcraft_ praised the farm work.', 'Gate fixed (praised).', 'Backcraft_: "I SAID YOU DECIDE." "STOP ASKING ME."',
+        'Crafting tables: (-572,66,-739),(-611,63,-757),(-647,63,-829).', 'Clear interiors only, keep furniture.',
+        'Backcraft_: "i propose the general area for the pen is near x:-627 z:-745."', 'Cows last seen ~(-661,64,-716), (-693,66,-709).',
+        'Pen x-634..-629,z-733..-738, gate(-631,64,-733).', 'Enchanting table at midpoint (-609,64,-762), halfway farm-cottage.',
+        'Furnace(-577,64,-747).', 'Dock(-575,62,-739).', 'Chests(-571,64,-747).', 'Diamond run: stay 100+ blocks from base, no digging near base.',
+        'Lava pool near (-650,-53,-808) now obsidian.', 'Field furnace (-648,19,-799).', 'Eave y68 x-579..-569 z-749..-741 oak_planks; never clear.',
+        'Scan before fillBox; confirm coords; verify position before claiming arrival.', 'goToCoordinates range>0 may stop short; use range 0 for exact spots.',
+        'Sugar cane by the river at (-560,62,-700); bring paper for books.', 'Iron farm planned east of the dock, near (-560,64,-739).',
+        'Sheep pen north of the farm, 5 sheep, gate on the south side.', 'Backcraft_ shouts when upset; come when called; stop immediately when told.',
+        'Hand over items only when told; keep diamonds, books and gear for enchanting.', 'Peaceful server: no hostile mobs at night.'].join(' ');
+    h.memory = old;
+    const fresh = 'Backcraft_: "feeding it is not necessary". Leading a cow with wheat toward the pen hops; lead snapped twice near the river.';
+    const summary = old + ' ' + fresh;
+    const facts = memoryFacts(summary);
+    const notes = h.factNotes(facts, NOW);
+    const at = (s) => facts.findIndex(f => f.includes(s));
+    ok(notes[at('feeding it is not necessary')].keep && notes[at('feeding it is not necessary')].text === 'Backcraft_ said this 2 min ago, new in this save, so it stays', 'Simon\'s words from 2 minutes ago stay: ' + notes[at('feeding it is not necessary')].text);
+    ok(notes[at('lead snapped twice')].keep && notes[at('lead snapped twice')].text === 'new in this save, so it stays', 'a fact new in this save stays: ' + notes[at('lead snapped twice')].text);
+    ok(!notes[at('STOP ASKING ME')].keep && notes[at('STOP ASKING ME')].text === 'one of your standing orders already keeps this', 'a quote a standing order keeps can go: it is safe there');
+    ok(!notes[at('i propose the general area')].keep && notes[at('i propose the general area')].text === 'Backcraft_ said this 2 h ago', 'a friend\'s words from 2 hours ago say so, and may go');
+    ok(notes[at('Gate fixed')].text === '' && !notes[at('Gate fixed')].keep, 'an old fact gets no note');
+    ok(FRIEND_WORDS_KEEP_MS === 30 * 60 * 1000, 'a friend\'s words stay for half an hour');
+
+    // The AI names them anyway, first: they stay, and the next ones go.
+    pick = (fs) => [at('feeding it is not necessary'), at('lead snapped'), at('Gate fixed'), at('praised the farm'), at('STOP ASKING'), at('Cows last seen'), at('Crafting tables'), at('Lava pool'), at('Field furnace'), at('Dock'), at('Chests')].map(i => i + 1).join(', ');
+    const m = await quiet(() => h.fitMemory(summary));
+    ok(asked && asked.notes.length === facts.length && asked.notes[at('feeding it is not necessary')].endsWith('so it stays'), 'the AI sees the notes');
+    ok(m.includes('feeding it is not necessary') && m.includes('lead snapped twice'), 'the fresh friend words and the new fact stay though the AI named them first');
+    ok(summary.length > 1400 && !m.includes('Gate fixed') && !m.includes('praised the farm') && m.length < 1400, `the next ones it named went instead (${summary.length} to ${m.length} characters)`);
+    const rec = recorded.find(r => r.kind === 'memory_dropped');
+    ok(rec && rec.facts.includes('Gate fixed (praised).') && !rec.facts.some(f => f.includes('feeding')), 'the dropped facts are kept in his saved log, for !recall: ' + JSON.stringify(rec?.facts));
+
+    // Still over 1400 without them: they go too, in the AI's order, only down to 1400.
+    recorded.length = 0;
+    const feed = facts[at('feeding it is not necessary')];
+    const base = old.slice(0, 600) + '. ' + fresh;
+    const big = base + ' ' + 'P'.repeat(1400 + feed.length - 5 - base.length - 1);
+    const bf = memoryFacts(big);
+    pick = () => [bf.findIndex(f => f.includes('feeding it is not')), bf.findIndex(f => f.includes('lead snapped'))].map(i => i + 1).join(', ');
+    const m2 = await quiet(() => h.fitMemory(big));
+    ok(big.length > 1400 && !m2.includes('feeding it is not necessary') && m2.includes('lead snapped twice') && m2.length <= 1400, `only facts that were to stay named, and over 1400 without them: the first goes, the next stays (${big.length} to ${m2.length})`);
+}
+{
+    const name = '_unit_mem2_' + Math.random().toString(36).slice(2, 7);
+    const recorded = [];
+    let pick = '';
+    const agent = { name, experience: { dir: dir(), record: (kind, data) => recorded.push({ kind, ...data }) },
+        prompter: { promptMemFactsToDrop: async (facts) => pick(facts) } };
+    const h = new History(agent);
+    folders.push(path.join(repo, 'bots', name));
+    h.memory = 'Old fact one is here. Old fact two is here.';
+    const news = Array.from({ length: 22 }, (_, i) => `Brand new place number ${i} at (${100 + i},64,${200 + i}) with chests and a furnace nearby.`).join(' ');
+    pick = (fs) => fs.map((_, i) => i + 1).join(', ');
+    const m = await quiet(() => h.fitMemory(news));
+    ok(news.length > 1400 && m.length <= 1400 && m.length > 1300, `all new, far over: new facts go too, in the AI's order, until it is under 1400 (${news.length} to ${m.length})`);
+    ok(recorded.some(r => r.kind === 'memory_dropped' && r.facts.length >= 1), 'and are kept in the saved log');
+}
+{
+    // The question shows the notes after the facts.
+    const pp = Object.create(Prompter.prototype);
+    let question = '';
+    Object.assign(pp, { agent: { name: 'Yosi' }, profile: {}, checkCooldown: async () => {}, _saveLog: async () => {}, _memoryRequest: async (q) => { question = q; return '2'; } });
+    await pp.promptMemFactsToDrop(['Farm at (1,2,3).', 'Backcraft_: "feed it".'], 1200, 300, 1500, ['', 'Backcraft_ said this 2 min ago, so it stays']);
+    ok(question.includes('1. [16] Farm at (1,2,3).\n2. [22] Backcraft_: "feed it". (Backcraft_ said this 2 min ago, so it stays)'), 'each fact\'s note follows it in the question');
+    ok(question.includes('Facts marked "so it stays" are kept whatever you answer') && question.includes('!recall finds it') && question.includes('one of your standing orders already keeps'), 'the question says what the notes mean');
+}
+{
+    const { readFileSync } = await import('fs');
+    const profile = JSON.parse(readFileSync(path.join(repo, 'profiles/companion.json'), 'utf8'));
+    ok(profile.conversing.includes("Summarized memory (short, so older facts drop out of it; your saved log keeps them and everything anyone said, and !recall searches it: check there before you say what someone did or didn't say):'$MEMORY'"), 'his chat prompt says the memory is short and !recall finds the rest');
+}
+
+console.log(bad ? `\n${bad} problem(s)` : '\nAll memory and recall checks passed');
+process.exit(bad ? 1 : 0);

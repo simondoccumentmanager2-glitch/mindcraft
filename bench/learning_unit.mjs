@@ -6,7 +6,7 @@ import path from 'path';
 // Runs from the repo (skill checks lint with its eslint config); test bots live in bots/_unit_*.
 const repo = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 process.chdir(repo);
-const { Learning, lessonNames, isDoneClaim, normalizeWhen, whenText, lessonApplies, isTwinLesson, repeatedFailures, repeatNote, looksFailed } = await import(path.join(repo, 'src/agent/learning.js'));
+const { Learning, lessonNames, isDoneClaim, normalizeWhen, whenText, lessonApplies, isTwinLesson, repeatedFailures, repeatNote, looksFailed, lessonWorth, notALesson } = await import(path.join(repo, 'src/agent/learning.js'));
 const { Reflection, parseReflection } = await import(path.join(repo, 'src/agent/reflection.js'));
 const made = [];
 process.on('exit', () => { for (const n of made) rmSync(`./bots/${n}`, { recursive: true, force: true }); });
@@ -408,6 +408,27 @@ try {
         NL.command_record = { getOut: '2026-11-20T10:00:00Z', stats: '' };
         check(!NL.knownPromptText(Date.parse('2026-11-30T19:00:00Z')).includes('Commands added'), 'an old record shows nothing');
     }
+
+    // A full list drops what is worth least: learned again counts 2, coming up before acting counts 1.
+    // Live on 1 Dec it dropped the oldest once-confirmed lessons, though they had come up 3 and 4 times.
+    check(lessonWorth({ confirmed: 1 }) === 0 && lessonWorth({ confirmed: 3, reminded: 1 }) === 5 && lessonWorth({ reminded: 4 }) === 4 && lessonWorth(null) === 0,
+        'what a lesson is worth: 2 per time learned again, 1 per time it came up');
+    {
+        ({ agent } = makeAgent());
+        const FL = new Learning(agent);
+        FL.lessons = Array.from({ length: 30 }, (_, i) => ({ text: `Lesson number ${i} about thing ${i} and its quirks.`, confirmed: 1, created: `2026-12-01T10:${String(i).padStart(2, '0')}:00Z`,
+            ...(i < 3 ? { reminded: 4 - i } : {}) }));
+        FL.addLesson('A brand new lesson about crafting tables needed first.');
+        check(FL.last_dropped?.text === 'Lesson number 3 about thing 3 and its quirks.' && FL.lessons.length === 30 && FL.lessons.slice(0, 3).every((l, i) => l.text === `Lesson number ${i} about thing ${i} and its quirks.`),
+            `a full list keeps the oldest lessons that came up, and drops the oldest that never did (${FL.last_dropped?.text})`);
+        FL.lessons[3].confirmed = 2;
+        FL.addLesson('Another new lesson about discarding in open space.');
+        check(FL.last_dropped?.text === 'Lesson number 5 about thing 5 and its quirks.', `one learned twice stays too (${FL.last_dropped?.text})`);
+    }
+    // An answer that isn't one short lesson with a cause is not kept (live 1 Dec 11:50:05).
+    check(notALesson('The cause isn\'t shown in the output, but the second try used a different block.') && notALesson('It is unclear why the first try failed.')
+        && notALesson('x'.repeat(250)) && !notALesson('Wheat must be ripe (age 7) before breaking it, or it drops only seeds.') && !notALesson(''),
+        'an answer that says the cause isn\'t shown, or is far too long, is no lesson; a short one with a cause is');
 } finally {
     console.log = quiet;
 }

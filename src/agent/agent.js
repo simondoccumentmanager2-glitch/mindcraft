@@ -8,7 +8,7 @@ import { VisionInterpreter } from './vision/vision_interpreter.js';
 import { Prompter } from '../models/prompter.js';
 import { initModes } from './modes.js';
 import { initBot } from '../utils/mcdata.js';
-import { containsCommand, commandExists, executeCommand, truncCommandMessage, isAction, blacklistCommands } from './commands/index.js';
+import { containsCommand, commandExists, executeCommand, truncCommandMessage, isAction, blacklistCommands, actionNames, parseCommandMessage } from './commands/index.js';
 import { ActionManager } from './action_manager.js';
 import * as ledger from './library/ledger.js';
 import * as sightings from './library/sightings.js';
@@ -98,7 +98,10 @@ export class Agent {
         await noteNewCommands(this).catch(err => console.warn('[commands]', err.message));
         // The first start with standing orders: orders friends gave before are only in his saved
         // log, so they go through the order check once, in the background (standing_orders.js).
+        this.orders?.setCommands(actionNames()); // what an order's FOR line names
         this.orders?.backfillOnce({ skip: name => convoManager.isOtherAgent(name) });
+        // Orders kept under older rules of what counts as one are checked again, once (standing_orders.js).
+        this.orders?.reviewOnce();
         // The tool names his notes are read for (code_updates.js).
         await this.updates?.loadToolNames().catch(err => console.warn('[updates]', err.message));
 
@@ -471,6 +474,7 @@ export class Agent {
                     console.log('[learning] SAME, but no message is waiting from a lesson check; nothing sent.');
                     break;
                 }
+                if (held.orders) this.orders?.noteFits(held.orders); // those orders were about something else
                 res = held.text;
                 console.log('[learning] sent the held message as it was:', res);
             }
@@ -489,6 +493,16 @@ export class Agent {
                 console.log('[learning] held a message to show a lesson:', res);
                 this.held_reply = { text: res, time: Date.now() };
                 this.history.add('system', claim_note);
+                if (i + 1 >= max_responses && extra_reply-- > 0) max_responses++;
+                continue;
+            }
+
+            // A message that says a tool fails, or works around it, when the tool hasn't run since the
+            // code behind his tools was updated: held once so he tries it first (code_updates.js).
+            const tools_note = this.updates?.checkReply?.(res);
+            if (tools_note) {
+                this.held_reply = { text: res, time: Date.now() };
+                this.history.add('system', tools_note);
                 if (i + 1 >= max_responses && extra_reply-- > 0) max_responses++;
                 continue;
             }
@@ -522,12 +536,24 @@ export class Agent {
                     continue;
                 }
 
-                // A friend's standing order that the command's words touch is shown before it runs
-                // (each order once per command every 20 minutes), the same way as a lesson.
-                const order_note = isAction(command_name) || command_name === '!goal'
-                    ? this.orders?.checkCommand(command_name, res) : null;
+                // A new goal that would replace the one he has is held once, to show what it replaces
+                // (SelfPrompter.replaceNote): a short request had wiped the rest of a friend's goal.
+                if (command_name === '!goal') {
+                    const parsed = parseCommandMessage(res);
+                    const goal_note = typeof parsed === 'object' ? this.self_prompter.replaceNote(parsed.args?.[0]) : null;
+                    if (goal_note) {
+                        this.held_reply = { text: res, time: Date.now() };
+                        this.history.add('system', goal_note);
+                        if (i + 1 >= max_responses && extra_reply-- > 0) max_responses++;
+                        continue;
+                    }
+                }
+
+                // A friend's standing order about this command is shown before it runs (each order once
+                // per command every 20 minutes), the same way as a lesson (standing_orders.js).
+                const order_note = isAction(command_name) ? this.orders?.checkCommand(command_name, res) : null;
                 if (order_note) {
-                    this.held_reply = { text: res, time: Date.now() };
+                    this.held_reply = { text: res, time: Date.now(), orders: this.orders.last_hold };
                     this.history.add('system', order_note);
                     if (i + 1 >= max_responses && extra_reply-- > 0) max_responses++;
                     continue;

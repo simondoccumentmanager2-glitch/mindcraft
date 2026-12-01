@@ -52,8 +52,9 @@ export async function noteNewCommands(agent, opts = {}) {
     const fp = `${dir}/commands_seen.json`;
     let commands = opts.commands;
     if (!commands) { // loaded here, not at the top: the command modules import each other in a cycle
-        const [{ actionsList }, { queryList }] = await Promise.all([import('./commands/actions.js'), import('./commands/queries.js')]);
-        commands = [...queryList, ...actionsList];
+        const [{ actionsList }, { queryList }, { recallList }] = await Promise.all([import('./commands/actions.js'),
+            import('./commands/queries.js'), import('./commands/recall.js')]);
+        commands = [...queryList, ...recallList, ...actionsList];
     }
     const blocked = agent.blocked_actions || [];
     const names = commands.map(c => String(c?.name || '').replace(/^!/, '')).filter(n => n && !blocked.includes('!' + n));

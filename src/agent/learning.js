@@ -21,6 +21,22 @@ const RETIRED_STARTERS = ['inspectArea', 'placeRow', 'placeAt', 'farmArea', 'bre
 const LESSON_MIN_GAP_MS = 3 * 60 * 1000;
 const LESSONS_PER_DAY = 15;
 const MAX_LESSONS = 30;
+
+// What a lesson is worth keeping when the list is full: each time it was learned again counts 2, each
+// time it came up before acting counts 1. Live on 1 Dec the list was full, and in 4 minutes the
+// oldest of the once-confirmed lessons went to make room for new ones, though "need a crafting table
+// first" and "discard in open space" had come up 3 and 4 times; one that never came up stayed.
+export function lessonWorth(l) {
+    return 2 * Math.max(0, (l?.confirmed || 1) - 1) + (l?.reminded || 0);
+}
+
+// An answer that isn't one short lesson with a cause: the writer was told to keep it under 180
+// characters and to name only a cause the two tries show, else say NONE. Live on 1 Dec at 11:50:05
+// a 400-character answer that said "The cause isn't shown" was kept as a lesson.
+export function notALesson(text) {
+    const t = String(text || '');
+    return t.length > 240 || /\b(?:cause|reason)\b[^.]{0,20}\b(?:isn'?t|is not|wasn'?t|was not|not)\s+(?:shown|known|clear|visible)\b|\b(?:unclear|not clear|unknown) why\b/i.test(t);
+}
 const MAX_LESSON_CHARS = 200;
 const REMIND_GAP_MS = 20 * 60 * 1000; // a lesson comes up before its command or claim at most this often
 const HOLD_GAP_MS = 2 * 60 * 1000;    // after a command is held for its lessons, no other command is held for this long
@@ -735,6 +751,7 @@ If the difference was just luck or nothing general can be learned, reply exactly
         this.agent.prompter.code_model.sendRequest([{ role: 'user', content: user }], system).then(res => {
             const text = String(res || '').replace(/<\/?think>[\s\S]*?(<\/think>)?/g, '').trim().split('\n')[0].trim();
             if (!text || /^none\b/i.test(text) || text.length < 12) { console.log('[learning] no lesson from', kind); return; }
+            if (notALesson(text)) { console.log(`[learning] no lesson from ${kind}: the answer was not one short lesson with a cause: ${text.slice(0, 160)}`); return; }
             // Its moment: the command or saved skill that failed and then worked, or writing code.
             const k = String(kind);
             const before = this.lessons.length;
@@ -943,17 +960,18 @@ If the difference was just luck or nothing general can be learned, reply exactly
         }
         this.last_dropped = null;
         if (this.lessons.length >= MAX_LESSONS) {
-            // Drop the oldest lesson that was confirmed the fewest times. The others keep their order
-            // (and numbers): sorting the list for this renumbered every lesson he had seen in !lessons.
+            // Drop the oldest of the lessons that are worth least (lessonWorth: confirmed, and how often
+            // it came up before acting). The others keep their order (and numbers): sorting the list for
+            // this renumbered every lesson he had seen in !lessons.
             let worst = 0;
             for (let i = 1; i < this.lessons.length; i++) {
                 const a = this.lessons[i], b = this.lessons[worst];
-                if ((a.confirmed || 1) < (b.confirmed || 1)
-                    || ((a.confirmed || 1) === (b.confirmed || 1) && String(a.created || '') < String(b.created || ''))) worst = i;
+                const wa = lessonWorth(a), wb = lessonWorth(b);
+                if (wa < wb || (wa === wb && String(a.created || '') < String(b.created || ''))) worst = i;
             }
             const [dropped] = this.lessons.splice(worst, 1);
             this.last_dropped = dropped;
-            console.log(`[learning] the lesson list is full (${MAX_LESSONS}), so the oldest of the least confirmed was dropped: "${dropped.text}" (confirmed ${dropped.confirmed || 1}x, came up ${dropped.reminded || 0}x, learned ${String(dropped.created || '').slice(0, 16)})`);
+            console.log(`[learning] the lesson list is full (${MAX_LESSONS}), so the oldest of the least used was dropped: "${dropped.text}" (confirmed ${dropped.confirmed || 1}x, came up ${dropped.reminded || 0}x, learned ${String(dropped.created || '').slice(0, 16)})`);
         }
         this.lessons.push({ text, confirmed: 1, created: new Date().toISOString(), ...(moments.length ? { when: moments } : {}) });
         this._saveLessons();

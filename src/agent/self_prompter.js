@@ -1,6 +1,7 @@
 const STOPPED = 0
 const ACTIVE = 1
 const PAUSED = 2
+const REPLACE_HOLD_MS = 10 * 60 * 1000; // the goal check is shown once per goal in this long
 export class SelfPrompter {
     constructor(agent) {
         this.agent = agent;
@@ -39,6 +40,24 @@ export class SelfPrompter {
         const old = String(this.prompt || '').trim();
         if (this.state === STOPPED || !old) this.replaced = null; // a new goal, not a change
         else if (String(prompt || '').trim() !== old) this.replaced = { old: this.prompt, at: now };
+    }
+
+    // Before !goal replaces a goal he still has: the goal check (the command is held, like a lesson
+    // check), once per goal every 10 minutes, or null. Live on 1 Dec at 11:47 "now replant the entire
+    // field" got a goal for the replanting alone: "After that, get back to the cow pen" went with the
+    // old goal, he said "Hanging tight here until you tell me what's next", and Simon had to give the
+    // cow pen goal again at 11:50. The note after a goal is replaced (noteReplaced) came too late.
+    replaceNote(prompt, now = Date.now()) {
+        const old = String(this.prompt || '').trim();
+        const next = String(prompt || '').trim();
+        if (this.state === STOPPED || !old || !next || next === old || next.includes(old)) return null;
+        if (this.replace_held?.old === old && now - this.replace_held.at < REPLACE_HOLD_MS) return null;
+        this.replace_held = { old, at: now };
+        const shown = old.length > 600 ? old.slice(0, 600) + '…' : old;
+        console.log(`[goal] held a new goal to show the one it replaces: "${shown.slice(0, 120)}"`);
+        return `Goal check (your command has not run yet, and your friend has not seen your message): !goal replaces the goal you have now, which says:\n"${shown}"\n`
+            + 'If the new request comes on top of it, put what is still left of the current goal into the new one (the new job first, then the rest), so the rest isn\'t lost when the new job is done. '
+            + 'If your friend wants the current goal dropped, or your new goal already holds what is left of it, reply with just SAME and your message goes out as it was. Don\'t mention this check.';
     }
 
     isActive() {

@@ -1,10 +1,11 @@
 import { getBlockId, getItemId } from "../../utils/mcdata.js";
 import { actionsList } from './actions.js';
 import { queryList } from './queries.js';
+import { recallList } from './recall.js';
 
 let suppressNoDomainWarning = true;
 
-const commandList = queryList.concat(actionsList);
+const commandList = queryList.concat(recallList, actionsList);
 const commandMap = {};
 for (let command of commandList) {
     commandMap[command.name] = command;
@@ -195,6 +196,11 @@ export function truncCommandMessage(message) {
         return message.substring(0, commandMatch.index + commandMatch[0].length);
     }
     return message;
+}
+
+// The action commands that can be used (blocked ones left out), without "!".
+export function actionNames() {
+    return actionsList.filter(a => commandMap[a.name]).map(a => a.name.slice(1));
 }
 
 export function isAction(name) {

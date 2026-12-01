@@ -277,5 +277,43 @@ ok(describe({ t: '2026-12-01T08:11:40Z', kind: 'tools_updated', build: 'aaaa' })
     ok(logs.some(l => l.includes('[orders] the check failed: the model failed twice')), 'failing twice is logged as a failed check, not as "not a standing order": ' + logs.join(' / '));
 }
 
+// ---------- his own words before they go out: a tool he says fails, untried on the new code ----------
+{
+    const agent = agentWith({});
+    const u = await quiet(() => new CodeUpdates(agent, { dir: agent.folder, hash: 'dddd', now: T0 }));
+    u.setToolNames(NAMES);
+    // Live on 1 Dec at 11:42:56, with the flag in his prompt.
+    const live = "Earlier the hoe and collectBlocks wouldn't take the wheat, so this time I'll write code that breaks each block by hand. !newAction(\"Harvest the wheat field at x-644..-638, z-779..-773\")";
+    const n = await quiet(() => u.checkReply(live, T0 + 60000));
+    ok(n && n.startsWith('Tools check (your message has not been sent and nothing has run yet): you say !collectBlocks fails, or work around it.') && n.includes('your tools were updated at 08:11 UTC on 1 Dec') && n.includes('reply with just SAME'), 'the 11:42:56 message is held once: ' + n);
+    ok(u.checkReply(live, T0 + 120000) === null, 'not again for the same tool within 30 minutes');
+    ok(u.checkReply(live, T0 + 31 * 60000) !== null, '...but again after that, while it is still untried');
+    u.noteRun('collectBlocks', '!collectBlocks("wheat", 10)', false, T0 + 32 * 60000);
+    ok(u.checkReply(live, T0 + 70 * 60000) === null, 'once it has run on the new code (failed or not), his words are his own');
+    ok(u.checkReply('Getting the wheat now. !collectBlocks("wheat", 10)', T0) === null && u.checkReply('Hi Backcraft_!', T0) === null, 'a message that says no tool fails is not held');
+    const u2 = await quiet(() => new CodeUpdates(agentWith({}), { dir: dir(), hash: 'eeee', now: T0 }));
+    u2.setToolNames(NAMES);
+    for (let i = 0; i < FLAG_PLAY_MS / 60000; i++) u2.tick(60000, T0 + i * 60000);
+    ok(u2.checkReply(live, T0 + FLAG_PLAY_MS) === null, 'after 6 hours of play on the new code, nothing is held');
+}
+
+// ---------- a new goal shows the goal it replaces ----------
+{
+    const { SelfPrompter } = await import(path.join(repo, 'src/agent/self_prompter.js'));
+    const sp = new SelfPrompter({});
+    ok(sp.replaceNote('replant the field') === null, 'no goal yet: nothing to show');
+    sp.state = 1; // ACTIVE
+    sp.prompt = 'Build the cow pen near x-627 z-745, then find cows, breed them with wheat and put them in the pen.';
+    const t = Date.parse('2026-12-01T11:47:00Z');
+    const n = await quiet(() => sp.replaceNote('Replant the entire wheat field', t));
+    ok(n && n.startsWith('Goal check (your command has not run yet') && n.includes('"Build the cow pen near x-627 z-745, then find cows') && n.includes('the new job first, then the rest') && n.includes('SAME'), 'the 11:47 "replant the field" goal is held to show the cow pen goal it would wipe: ' + n);
+    ok(sp.replaceNote('Replant the field, then the cows', t + 1000) === null, 'once per goal in 10 minutes: the next try goes through');
+    ok(sp.replaceNote('Replant the field', t + 11 * 60000) !== null, '...shown again after 10 minutes');
+    ok(sp.replaceNote(sp.prompt + ' After that, replant the field.', t + 30 * 60000) === null, 'a new goal that holds the old one whole is not held');
+    ok(sp.replaceNote(sp.prompt, t + 40 * 60000) === null && sp.replaceNote('', t + 50 * 60000) === null, 'the same goal, or none, is not held');
+    sp.state = 0; // STOPPED
+    ok(sp.replaceNote('Replant the field', t + 60 * 60000) === null, 'no goal running: a new goal replaces nothing');
+}
+
 console.log(bad ? `\n${bad} problem(s)` : '\nAll update and first-start checks passed');
 process.exit(bad ? 1 : 0);
