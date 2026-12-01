@@ -6,7 +6,7 @@ import path from 'path';
 // Runs from the repo (skill checks lint with its eslint config); test bots live in bots/_unit_*.
 const repo = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 process.chdir(repo);
-const { Learning, lessonNames, isDoneClaim, normalizeWhen, whenText, lessonApplies, isTwinLesson, repeatedFailures, repeatNote, looksFailed, lessonWorth, notALesson, failLine, SKILL_FAIL_SHOW_MS, nearTwinScore, goalLessons, keepWorth, LESSON_GRACE_MS } = await import(path.join(repo, 'src/agent/learning.js'));
+const { Learning, lessonNames, isDoneClaim, normalizeWhen, whenText, lessonApplies, isTwinLesson, repeatedFailures, repeatNote, looksFailed, lessonWorth, notALesson, failLine, SKILL_FAIL_SHOW_MS, nearTwinScore, goalLessons, keepWorth, LESSON_GRACE_MS, LESSON_FADE_MS, LESSON_FRESH_MS } = await import(path.join(repo, 'src/agent/learning.js'));
 const { Reflection, parseReflection } = await import(path.join(repo, 'src/agent/reflection.js'));
 const made = [];
 process.on('exit', () => { for (const n of made) rmSync(`./bots/${n}`, { recursive: true, force: true }); });
@@ -511,7 +511,7 @@ try {
         ({ agent } = makeAgent());
         const NL2 = new Learning(agent);
         NL2.lessons = [...Array.from({ length: 28 }, (_, i) => distinct(i)), T1, T2]
-            .map((text, i) => ({ text, confirmed: 1, created: `2026-12-01T09:${String(i).padStart(2, '0')}:00Z`, ...(text === T1 ? { reminded: 2, when: ['craftRecipe'] } : {}) }));
+            .map((text, i) => ({ text, confirmed: 1, created: `2026-12-01T09:${String(i).padStart(2, '0')}:00Z`, ...(text === T1 ? { reminded: 2, reminded_at: '2026-12-01T09:40:00Z', when: ['craftRecipe'] } : {}) }));
         NL2.addLesson('Sleep in a bed at night so phantoms never spawn and the night passes.');
         const kept = NL2.lessons.find(l => l.text === T1);
         check(NL2.last_dropped?.text === T2 && kept && kept.reminded === 2 && NL2.lessons.length === 30 && NL2.lessons.some(l => l.text === distinct(0)),
@@ -521,8 +521,8 @@ try {
         check(nearTwinScore(T1, T3) > 0 && !isTwinLesson(T1, T3), 'a new lesson much like an old one');
         NL2.addLesson(T3);
         const fresh = NL2.lessons.at(-1);
-        check(NL2.last_dropped?.text === T1 && fresh.text === T3 && fresh.reminded === 2 && fresh.when?.join() === 'craftRecipe',
-            `an old near twin of the new lesson goes into it, with its counts and moments (${NL2.last_dropped?.text})`);
+        check(NL2.last_dropped?.text === T1 && fresh.text === T3 && fresh.reminded === 2 && fresh.when?.join() === 'craftRecipe' && fresh.reminded_at === '2026-12-01T09:40:00Z',
+            `an old near twin of the new lesson goes into it, with its counts, when they last came up, and its moments (${NL2.last_dropped?.text})`);
     }
     // A saved skill that failed the last time it ran is shown with when and why before it runs again
     // (live 1 Dec: fixFenceGateOrientation broke a gate that was right at 12:16:45, and again at 12:20:34).
@@ -690,6 +690,43 @@ try {
         check(calls.length === 1 && calls[0].user.includes('HIS LESSONS THAT BEAR ON IT:\n- ' + SHAFT)
             && calls[0].system.includes('one try that worked doesn\'t make them wrong. If your lesson would go against one of them, end with\nLESSON: NONE'),
             'the auto lesson is asked with the lessons it could go against, and says NONE rather than contradict one the tries do not show wrong');
+    }
+    {
+        // Live on 1 Dec at 15:10:29 the full list held 26 lessons that had come up twice or more, and the
+        // look-back's 4 new lessons shared the 4 slots left: one went in the same second it was learned,
+        // with the auto lesson from 15:02. A lesson from the last half hour stays while an older one can
+        // go, and how often a lesson came up counts for less the longer ago that was.
+        const now = Date.now();
+        const ago = (h) => new Date(now - h * 3600000).toISOString();
+        check(LESSON_FRESH_MS === 30 * 60000 && LESSON_FADE_MS === 12 * 3600000, 'a lesson is fresh for half an hour, and its counts halve every 12 hours');
+        check(keepWorth({ confirmed: 1, reminded: 2, reminded_at: ago(0.5), created: ago(30) }, now) > 1.9
+            && Math.abs(keepWorth({ confirmed: 1, reminded: 2, reminded_at: ago(24), created: ago(30) }, now) - 0.5) < 0.01
+            && keepWorth({ confirmed: 1, reminded: 2, created: ago(30) }, now) === 2 && lessonWorth({ confirmed: 1, reminded: 2, reminded_at: ago(24) }) === 2,
+            'came up twice half an hour ago is worth about 2, a day ago 0.5 (no date: 2, and the plain worth does not fade)');
+        ({ agent } = makeAgent());
+        const FL3 = new Learning(agent);
+        // 26 that came up twice (half of them not since yesterday), one from 14:36 that came up once,
+        // the auto lessons from 14:47 and 15:02, and room for none.
+        FL3.lessons = [
+            ...Array.from({ length: 13 }, (_, i) => ({ text: distinct(i), confirmed: 1, reminded: 2, reminded_at: ago(0.3), created: ago(20 + i) })),
+            ...Array.from({ length: 13 }, (_, i) => ({ text: distinct(13 + i), confirmed: 1, reminded: 2, reminded_at: ago(22), created: ago(26 + i) })),
+            { text: 'If boxed in water by a rim, pillarUp cannot place into your own water cell; open one rim block, swim out, put it back.', confirmed: 1, reminded: 1, reminded_at: ago(0.5), created: ago(0.57) },
+            { text: 'If the ore is within reach, break it from where you stand instead of digging a long tunnel.', confirmed: 1, created: ago(0.38) },
+            { text: 'Before discarding, move to a spot with open space around you, and check that the inventory count dropped.', confirmed: 1, created: ago(0.14) },
+            distinct(40),
+        ].map(l => typeof l === 'string' ? { text: l, confirmed: 1, created: ago(40) } : l);
+        const PASS = ['After pouring a water bucket on lava it becomes an empty bucket; scoop water again before the next pour.',
+            'Before mining a needed item like obsidian, free several slots by discarding whole junk stacks first.',
+            'Keep code attempts short and single-purpose; do risky lava work in small commands, scanning between steps.',
+            'Safe obsidian method: stop above the lava pocket, pour water from solid footing, then mine one block at a time.'];
+        const log3 = console.log; console.log = () => {};
+        try { for (const t of PASS) FL3.addLesson(t); } finally { console.log = log3; }
+        const has = (t) => FL3.lessons.some(l => l.text.startsWith(t));
+        check(PASS.every(t => has(t)) && has('If the ore is within reach') && has('Before discarding, move to a spot') && FL3.lessons.length === 30,
+            `the look-back's four new lessons all stay, and so do the two from the last half hour (${PASS.filter(t => !has(t)).length} new ones went)`);
+        check(!has(distinct(40)) && has('If boxed in water by a rim') && Array.from({ length: 13 }, (_, i) => distinct(i)).every(t => has(t))
+            && [23, 24, 25].every(i => !has(distinct(i))) && Array.from({ length: 10 }, (_, i) => distinct(13 + i)).every(t => has(t)),
+            'the one that never came up went first, then the oldest that came up only yesterday; the ones that came up today stayed, and so did the one from 14:36 that came up once');
     }
     // An answer that isn't one short lesson with a cause is not kept (live 1 Dec 11:50:05).
     check(notALesson('The cause isn\'t shown in the output, but the second try used a different block.') && notALesson('It is unclear why the first try failed.')
