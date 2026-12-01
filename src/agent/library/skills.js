@@ -1705,7 +1705,7 @@ export async function goToGoal(bot, goal) {
     // fast again").
     const tow = creatures.followers(bot, { near: 6 });
     if (tow.length) onFoot.allowSprinting = false;
-    let behind = null, waits = 0, wetSkips = 0, towWatch = null, pitRetries = 0, sunk = null;
+    let behind = null, waits = 0, wetSkips = 0, towWatch = null, pitRetries = 0, sunk = null, stuckWatch = null;
     const doorCheckInterval = startDoorInterval(bot);
     const air = watchUnderwater(bot, (x) => { sunk = x; });
     let watch = null;
@@ -1727,6 +1727,12 @@ export async function goToGoal(bot, goal) {
             }
             bot.pathfinder.setMovements(movements);
             if (tow.length) towWatch = creatures.watchFollowers(bot, tow, (b) => { behind = b; });
+            let nowhere = null;
+            stuckWatch = watchWalkProgress(bot, goal, (why) => {
+                if (nowhere) return;
+                nowhere = why;
+                bot.pathfinder.setGoal(null);
+            });
             try {
                 await bot.pathfinder.goto(goal);
                 if (headUnderWater(bot)) await surfaceForAir(bot); // never ends with his head under water
@@ -1734,6 +1740,7 @@ export async function goToGoal(bot, goal) {
             } catch (err) {
                 // A stop ends the walk with the pathfinder's "goal was changed" or "path was stopped".
                 if (bot.interrupt_code) throw new Error('you were told to stop');
+                if (nowhere) throw new Error(nowhere);
                 if (sunk) throw new Error(`${sunkWords(sunk)}; ${await outOfWater(bot)}`);
                 if (behind) {
                     const b = behind;
@@ -1763,12 +1770,47 @@ export async function goToGoal(bot, goal) {
                 watch = null;
                 towWatch?.stop();
                 towWatch = null;
+                stuckWatch?.stop();
+                stuckWatch = null;
             }
         }
     } finally {
         clearInterval(doorCheckInterval);
         air.stop();
     }
+}
+
+// A walk that gets nowhere is ended, saying where and for how long: 30 s within 2 blocks of one spot
+// (digging on the way counts as getting somewhere), or 90 s without getting a block closer to the
+// goal. Live on 1 Dec from 14:42 to 14:45 a walk in his code jumped on one spot for 3 minutes (the
+// unstuck mode waits while code runs) until Simon asked why he was jumping up and down.
+export const walkLimits = { stillMs: 30000, noCloserMs: 90000, everyMs: 1000 };
+export function watchWalkProgress(bot, goal, onStuck) {
+    const { stillMs, noCloserMs, everyMs } = walkLimits;
+    const away = (p) => {
+        try {
+            const h = goal.heuristic(p.floored());
+            return Number.isFinite(h) ? h : null;
+        } catch { return null; }
+    };
+    const t0 = Date.now();
+    let anchor = bot.entity.position.clone(), anchorAt = t0;
+    let best = away(bot.entity.position), bestAt = t0;
+    const timer = setInterval(() => {
+        try {
+            const now = Date.now(), p = bot.entity.position;
+            if (bot.targetDigBlock || p.distanceTo(anchor) >= 2) { anchor = p.clone(); anchorAt = now; }
+            const h = away(p);
+            if (h != null && (best == null || h <= best - 1)) { best = h; bestAt = now; }
+            const where = `(${Math.floor(anchor.x)}, ${Math.floor(anchor.y)}, ${Math.floor(anchor.z)})`;
+            const left = h != null && h > 0 ? `, about ${Math.round(h)} blocks from the goal` : '';
+            if (now - anchorAt >= stillMs)
+                onStuck(`for ${Math.round(stillMs / 1000)} s you stayed within 2 blocks of ${where}${left}: the walk got nowhere from there, so it was ended`);
+            else if (best != null && now - bestAt >= noCloserMs)
+                onStuck(`in ${Math.round(noCloserMs / 1000)} s the walk brought you no closer to the goal than about ${Math.round(best)} blocks, so it was ended`);
+        } catch { /* must never break the walk */ }
+    }, everyMs);
+    return { stop: () => clearInterval(timer) };
 }
 
 // The protected area he is in or right beside, when a walk or a climb out finds no way: walks never
