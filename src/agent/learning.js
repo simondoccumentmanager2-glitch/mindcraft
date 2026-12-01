@@ -22,7 +22,7 @@ const MAX_SKILLS = 60;
 const RETIRED_STARTERS = ['inspectArea', 'placeRow', 'placeAt', 'farmArea', 'breakArea', 'waterChannel'];
 const LESSON_MIN_GAP_MS = 3 * 60 * 1000;
 const LESSONS_PER_DAY = 15;
-const MAX_LESSONS = 30;
+export const MAX_LESSONS = 30;
 
 // What a lesson is worth keeping when the list is full: each time it was learned again counts 2, each
 // time it came up before acting counts 1, and so does each plan that followed it (think.js). Live on 1
@@ -1156,19 +1156,7 @@ LESSON: NONE, unless the two tries show plainly why that lesson is wrong here.`;
     // confirm with !entities, close the gate", the lessons on placing and fixing a pen gate went, as
     // the oldest that hadn't come up yet: at 3 new lessons a look-back, an unused lesson lived an hour.
     _makeRoom(lesson) {
-        const sp = this.agent?.self_prompter;
-        // A practice drill is a goal too: its own words, not the rules about where to practise (live
-        // on 1 Dec at 13:49:22, 41 s into a drill to "collect 10 oak_log from ground-reachable
-        // trunks in batches of 4", the lesson it rehearses was the one that went).
-        const drill = this.agent?.practice?.current;
-        const goal = !sp || sp.isStopped?.() ? ''
-            : drill && sp.prompt === drill.prompt ? String(drill.goal || '')
-            : [sp.prompt, ...(sp.origins || []).map(o => o.said)].join(' ');
-        const keep = goal ? goalLessons(this.lessons.map(l => l.text), goal) : new Set();
-        let pool = this.lessons.map((_, i) => i).filter(i => !keep.has(i));
-        if (!pool.length) pool = this.lessons.map((_, i) => i);
-        const settled = pool.filter(i => !(Date.now() - Date.parse(this.lessons[i].created || '') < LESSON_FRESH_MS));
-        if (settled.length) pool = settled;
+        const { pool, keep } = this._roomPool();
         const older = (a, b) => String(a.created || '') < String(b.created || '');
         // The closest near twins, the one worth less (else the older) going into the other.
         let pair = null;
@@ -1212,6 +1200,38 @@ LESSON: NONE, unless the two tries show plainly why that lesson is wrong here.`;
         this.last_dropped = gone;
         console.log(`[learning] the lesson list is full (${MAX_LESSONS}), so one went: "${gone.text}" (confirmed ${gone.confirmed || 1}x, came up ${gone.reminded || 0}x${gone.used ? `, followed by ${gone.used} plan${gone.used === 1 ? '' : 's'}` : ''}, learned ${String(gone.created || '').slice(0, 16)}); ${why}`
             + (keep.size ? `. ${keep.size} that bear on the goal stayed` : ''));
+    }
+
+    // The lessons that may go to make room (by index), and the ones kept for his goal: a lesson that
+    // bears on it stays while another can go, and so does one from the last LESSON_FRESH_MS.
+    _roomPool(now = Date.now()) {
+        const sp = this.agent?.self_prompter;
+        // A practice drill is a goal too: its own words, not the rules about where to practise (live
+        // on 1 Dec at 13:49:22, 41 s into a drill to "collect 10 oak_log from ground-reachable
+        // trunks in batches of 4", the lesson it rehearses was the one that went).
+        const drill = this.agent?.practice?.current;
+        const goal = !sp || sp.isStopped?.() ? ''
+            : drill && sp.prompt === drill.prompt ? String(drill.goal || '')
+            : [sp.prompt, ...(sp.origins || []).map(o => o.said)].join(' ');
+        const keep = goal ? goalLessons(this.lessons.map(l => l.text), goal) : new Set();
+        let pool = this.lessons.map((_, i) => i).filter(i => !keep.has(i));
+        if (!pool.length) pool = this.lessons.map((_, i) => i);
+        const settled = pool.filter(i => !(now - Date.parse(this.lessons[i].created || '') < LESSON_FRESH_MS));
+        if (settled.length) pool = settled;
+        return { pool, keep };
+    }
+
+    // The lessons (by index) that k new ones would push out of a full list, the first to go first: the
+    // oldest of those worth least, as _makeRoom picks them (near twins aside). For his look-back, so it
+    // weighs a new lesson against the one it would push out: live on 1 Dec at 15:21:27 "If a search
+    // repeats the same failure, make only one change..." went, though it had come up 4 times.
+    nextToGo(k, now = Date.now()) {
+        const n = Math.min(k, this.lessons.length + k - MAX_LESSONS);
+        if (n <= 0) return [];
+        const { pool } = this._roomPool(now);
+        const created = (i) => String(this.lessons[i].created || '');
+        return pool.slice().sort((i, j) => keepWorth(this.lessons[i], now) - keepWorth(this.lessons[j], now)
+            || (created(i) < created(j) ? -1 : created(i) > created(j) ? 1 : 0)).slice(0, n);
     }
 
     // Lessons a plan followed (think.js): each counts toward keeping it, like coming up before acting.

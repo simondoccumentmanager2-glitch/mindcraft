@@ -53,6 +53,25 @@ ok(r3.buildPrompt([{ t: '2026-11-30T12:00:00Z', kind: 'player', from: 'simon', t
     r3.agent.updates = { changesText: () => { throw new Error('bad file'); } };
     ok(r3.buildPrompt([{ t: '2026-12-01T14:00:00Z', kind: 'player', from: 'simon', text: 'hi' }]).startsWith('CURRENT LESSONS:'), 'a broken notes file never stops a look-back');
     delete r3.agent.updates;
+    // On a full list the look-back sees which lessons its new ones would push out (live 1 Dec at 15:21:27
+    // "If a search repeats the same failure, make only one change..." went, though it had come up 4 times).
+    {
+        const { Learning } = await import('../src/agent/learning.js');
+        const FL = Object.create(Learning.prototype);
+        FL.agent = {};
+        FL.lessons = Array.from({ length: 30 }, (_, i) => ({ text: `lesson ${i + 1}`, confirmed: 1, reminded: i < 25 ? 3 : 0, reminded_at: new Date().toISOString(),
+            created: new Date(Date.now() - (40 - i) * 3600000).toISOString() }));
+        const r5 = Object.create(Reflection.prototype);
+        r5.agent = { learning: Object.assign(FL, { skillNames() { return []; }, skills: {} }), history: { memory: '' } };
+        const full = r5.buildPrompt([{ t: '2026-12-01T15:20:00Z', kind: 'player', from: 'simon', text: 'hi' }]);
+        ok(full.startsWith('CURRENT LESSONS (30; he keeps at most 30, so each new lesson pushes out one marked "next to go", the first to go first):')
+            && full.includes('26. [no moments set; next to go] lesson 26') && full.includes('30. [no moments set; next to go, 5th] lesson 30') && full.includes('25. [no moments set; came up 3x] lesson 25'),
+            'on a full list the look-back sees the lessons that would go next, the first to go first');
+        FL.lessons = FL.lessons.slice(0, 20);
+        ok(r5.buildPrompt([{ t: '2026-12-01T15:20:00Z', kind: 'player', from: 'simon', text: 'hi' }]).startsWith('CURRENT LESSONS:\n1. '), 'with room for five more, nothing is marked');
+        const { readFileSync: rf } = await import('fs');
+        ok(rf(new URL('../src/agent/reflection.js', import.meta.url), 'utf8').includes('add a lesson only where it matters more than the one it would push out'), 'the look-back is told to weigh a new lesson against the one it pushes out');
+    }
     const { readFileSync } = await import('fs');
     const src = readFileSync(new URL('../src/agent/reflection.js', import.meta.url), 'utf8');
     ok((src.match(/a change listed under WHAT CHANGED IN HIS TOOLS replaced/g) || []).length === 2, 'wrong lessons and wrong memory both may name a listed change as their evidence');
