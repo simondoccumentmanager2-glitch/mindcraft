@@ -388,14 +388,22 @@ export class Claude {
         return { system, messages, system_message };
     }
 
+    // What the last reply to these turns (the array sent) was: 'text', 'blank' (only whitespace: the
+    // model chose to say nothing), 'none' (no text at all), 'budget' or 'error'. Prompter.emptyReason.
+    replyKind(turns) {
+        return (turns && this.reply_kinds?.get(turns)) || null;
+    }
+
     // opts.upgrade: a utility prompt (no turns) that may use the stronger model like a chat turn,
     // while the budget allows. Memory notes do: Haiku's notes lost or bent what the player had said
     // (live on 30 Nov: "NO digging unless told" stayed after the player narrowed it at 16:31:42).
     async sendRequest(turns, systemMessage, opts = null) {
         let res = null;
+        const kind = k => { if (turns?.length) (this.reply_kinds ||= new WeakMap()).set(turns, k); };
 
         if (this._overMonthlyBudget()) {
             console.warn('[spend] Monthly budget reached; not calling the API.');
+            kind('budget');
             return this._budgetReply(turns);
         }
 
@@ -464,6 +472,7 @@ export class Claude {
                 if (stop_reason === 'pause_turn')
                     console.warn('Response was still paused after the maximum number of continues.');
                 const text = this._extractText(content);
+                kind(text ? 'text' : text === '' ? 'blank' : 'none');
                 if (text) {
                     res = text;
                 } else if (text === '') {
@@ -481,6 +490,7 @@ export class Claude {
             catch (err) {
                 if (isSpendLimitError(err)) {
                     console.warn('[spend] The API refused the request because a spend limit was reached.');
+                    kind('budget');
                     res = this._budgetReply(turns);
                     break;
                 }
@@ -544,6 +554,7 @@ export class Claude {
                 } else {
                     res = "My brain disconnected, try again.";
                 }
+                kind('error');
                 console.log(err);
                 break;
             }

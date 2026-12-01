@@ -28,6 +28,8 @@ import { cleanChat, safeChatLines, isNoReply } from './chat_safety.js';
 import { noteNewCommands } from './new_commands.js';
 import { Research } from './research.js';
 import { Thinker } from './think.js';
+import { StandingOrders } from './standing_orders.js';
+import { emptyReplyRetry, stuckLine, stfuNote } from './empty_reply.js';
 
 // Commands whose output only confirms they ran. After one, the AI tends to answer the player's
 // message again ("Sure, I'll stop. !stop" -> "Agent stopped." -> a second answer), so when it
@@ -65,6 +67,7 @@ export class Agent {
         this.reflection = new Reflection(this);
         this.research = new Research(this);
         this.thinker = new Thinker(this);
+        this.orders = new StandingOrders(this); // what friends told him to always or never do, kept across restarts
         this.practice = new Practice(this);
         this.coder = new Coder(this);
         this.npc = new NPCContoller(this);
@@ -348,6 +351,9 @@ export class Agent {
         if (!self_prompt && !from_other_bot) { // from user, check for forced commands
             // Every player line, a typed command too (it returns below, before the history).
             this.notePlayerMessage(source, message);
+            // A lasting order ("never ...", "remember: don't ...") is kept apart from the memory, so a
+            // restart or a memory trim can't lose it. Checked in the background: the reply doesn't wait.
+            this.orders?.notePlayerMessage(source, message);
             // A player's bare "stop" halts the running command at once, before the AI answers.
             // At 15:07 Simon's "stop" took 10 s: each new message he sent dropped the AI's
             // half-written "!stop", and moveAway kept digging in the meantime.
@@ -409,6 +415,8 @@ export class Agent {
         // Extra replies if a self-check, a lesson check or a wrong command name used up the last
         // allowed one, so the player still gets an answer while a goal runs (one reply is allowed then).
         let extra_reply = 3;
+        const loop_start = Date.now();
+        let asked_again = null; // the empty reply that got one more try (see empty_reply.js)
         for (let i=0; i<max_responses; i++) {
             if (checkInterrupt()) break;
             let history = this.history.getHistory();
@@ -417,7 +425,31 @@ export class Agent {
             console.log(`${this.name} full response to ${source}: ""${res}""`);
 
             if (isNoReply(res)) {
-                console.warn('no response' + (res.trim() ? ` (only "${res.trim()}")` : ''))
+                const said = (this.recent_said || []).at(-1);
+                const ctx = {
+                    reason: this.prompter.emptyReason?.(history) || 'blank', self_prompt, from_other_bot,
+                    goal_active: this.self_prompter.isActive(), goal: this.self_prompter.prompt, source, message,
+                    answered: (this.recent_said || []).some(s => s.time >= loop_start),
+                    last_said: said, busy: this.actions.executing, nudged: this.promise_nudged, now: Date.now(),
+                };
+                const retry = asked_again ? null : emptyReplyRetry(ctx);
+                if (retry) {
+                    console.warn(`[reply] empty reply (${ctx.reason}), ${retry.again ? 'asking once more' : 'noted for the next goal turn'}: ${retry.kind}`);
+                    this.history.add('system', retry.note);
+                    if (retry.kind === 'promise') this.promise_nudged = said?.text;
+                    if (retry.again) {
+                        asked_again = retry.kind;
+                        if (i + 1 >= max_responses) max_responses++;
+                        continue;
+                    }
+                }
+                const stuck = (asked_again || ctx.reason === 'failed') ? stuckLine(ctx) : '';
+                if (stuck) {
+                    console.warn(`[reply] no answer from the model (${ctx.reason})${asked_again ? ' after one more try' : ''}; saying so instead of going silent.`);
+                    this.history.add(this.name, stuck);
+                    this.routeResponse(source, stuck);
+                }
+                console.warn('no response' + (res.trim() ? ` (only "${res.trim()}")` : '') + ` (${ctx.reason})`);
                 break; // empty response ends loop
             }
 
@@ -467,6 +499,27 @@ export class Agent {
                         ? `Command ${command_name} does not exist, but ${skill_name} is one of your saved skills. Run it with !runSkill("${skill_name}", "key=value ..."). It takes: ${this.learning.skillSignature(skill)}`
                         : `Command ${command_name} does not exist.`);
                     console.warn('Agent hallucinated command:', command_name)
+                    if (i + 1 >= max_responses && extra_reply-- > 0) max_responses++;
+                    continue;
+                }
+
+                // !stfu mutes him and ends his goal: only when a friend asked for quiet (empty_reply.js).
+                const quiet_note = command_name === '!stfu'
+                    ? stfuNote({ self_prompt, last_player_message: this.last_player_message }) : null;
+                if (quiet_note) {
+                    console.log('[reply] did not run !stfu: no friend asked for quiet.');
+                    this.history.add('system', quiet_note);
+                    if (i + 1 >= max_responses && extra_reply-- > 0) max_responses++;
+                    continue;
+                }
+
+                // A friend's standing order that the command's words touch is shown before it runs
+                // (each order once per command every 20 minutes), the same way as a lesson.
+                const order_note = isAction(command_name) || command_name === '!goal'
+                    ? this.orders?.checkCommand(command_name, res) : null;
+                if (order_note) {
+                    this.held_reply = { text: res, time: Date.now() };
+                    this.history.add('system', order_note);
                     if (i + 1 >= max_responses && extra_reply-- > 0) max_responses++;
                     continue;
                 }

@@ -387,6 +387,8 @@ export class Prompter {
             prompt = prompt.replaceAll('$MEMORY_ROOM', () => memoryRoomText(this.agent.history.memory));
         if (prompt.includes('$MEMORY'))
             prompt = prompt.replaceAll('$MEMORY', () => this.agent.history.memory);
+        if (prompt.includes('$STANDING_ORDERS')) // a friend's lasting orders (standing_orders.js): change only when a friend gives one
+            prompt = prompt.replaceAll('$STANDING_ORDERS', () => this.agent.orders ? this.agent.orders.promptText() : '');
         if (prompt.includes('$TO_SUMMARIZE'))
             prompt = prompt.replaceAll('$TO_SUMMARIZE', () => stringifyTurns(to_summarize));
         if (prompt.includes('$CONVO'))
@@ -440,7 +442,18 @@ export class Prompter {
         this.last_prompt_time = Date.now();
     }
 
+    // Why promptConvo answered nothing for this history (the array it was given): 'blank' (only
+    // whitespace: the model chose to say nothing), 'none' (no text at all), 'failed' (every try
+    // failed), 'superseded' (a newer message takes over the reply) or 'budget'. See empty_reply.js.
+    emptyReason(messages) {
+        return (messages && this.empty_reasons?.get(messages)) || 'blank';
+    }
+
     async promptConvo(messages) {
+        const nothing = reason => { // kept per history array: two replies can be on their way at once
+            if (messages && typeof messages === 'object') (this.empty_reasons ||= new WeakMap()).set(messages, reason);
+            return '';
+        };
         this.most_recent_msg_time = Date.now();
         let current_msg_time = this.most_recent_msg_time;
         // A player often sends a few lines in a row ("stop" / "mining" / "down" at 15:07:03-05 on
@@ -448,13 +461,13 @@ export class Prompter {
         // line threw away, 9 in 4 s. Answering a player, wait a moment for their next line first.
         if (messages?.[messages.length - 1]?.role === 'user' && SETTLE_MS > 0) {
             await new Promise(r => setTimeout(r, SETTLE_MS));
-            if (current_msg_time !== this.most_recent_msg_time) return '';
+            if (current_msg_time !== this.most_recent_msg_time) return nothing('superseded');
         }
 
         for (let i = 0; i < 3; i++) { // try 3 times to avoid hallucinations
             await this.checkCooldown();
             if (current_msg_time !== this.most_recent_msg_time) {
-                return '';
+                return nothing('superseded');
             }
 
             let prompt = this.profile.conversing;
@@ -487,7 +500,7 @@ export class Prompter {
                 const text = String(generation || '').trim();
                 if (!isNoReply(text) && !/^\W*SAME\W*$/.test(text))
                     this.dropped_reply = { text, time: Date.now() };
-                return '';
+                return nothing('superseded');
             }
 
             if (generation?.includes('</think>')) {
@@ -496,10 +509,11 @@ export class Prompter {
             }
 
             this.dropped_reply = null; // this reply answers the newest message, with the note in front of it
+            if (isNoReply(generation)) return nothing(this.chat_model?.replyKind?.(messages) || 'blank');
             return generation;
         }
 
-        return '';
+        return nothing('failed');
     }
 
     async promptCoding(messages) {

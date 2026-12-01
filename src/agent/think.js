@@ -46,7 +46,7 @@ Think it through like an expert player and a careful engineer:
 5. The plan: numbered steps. Each step is a command from the list below (or a short job for !newAction), with a CHECK: the result that shows the step worked.
 6. What to do when a check fails: what it would mean and what to try next.
 
-Use only the commands listed. Respect everything the friends asked for or forbade, in the memory and in what they said; where they changed their mind, their newest words win, over the goal too, and a plan step that goes against them must not be in the plan. Places and counts in the memory or the goal can be out of date: where the recent results show a place used up or a fact wrong, trust the results and plan around it. Prefer few, robust steps over clever ones. If the job can't be done with what the bot has and can get, say so plainly and plan how to tell the friend.
+Use only the commands listed. Respect everything the friends asked for or forbade: their standing orders, the memory and what they said; where they changed their mind, their newest words win, over the goal too, and a plan step that goes against them must not be in the plan. Places and counts in the memory or the goal can be out of date: where the recent results show a place used up or a fact wrong, trust the results and plan around it. Prefer few, robust steps over clever ones. If the job can't be done with what the bot has and can get, say so plainly and plan how to tell the friend.
 You may search the trusted sites for a fact you need and don't know for ${version}; most of the time the data below is enough.
 
 Reply in this format, plain text without markdown, under 1400 characters:
@@ -227,6 +227,7 @@ export class Thinker {
         const sections = [
             `WHY YOU ARE THINKING: ${problem}`,
             `GOAL: ${goal || '(no goal set)'}`,
+            A?.orders?.thinkText?.() || '',
             `STATE NOW:\n${await this._state()}`,
             earlier ? `WHAT THE FRIENDS SAID EARLIER (${Math.round(RECENT_MS / 60000)} to ${Math.round(FRIENDS_MS / 60000)} minutes ago, oldest first; newer words win over older ones, over the memory and over the goal):\n${earlier.length > FRIENDS_CHARS ? '…' + earlier.slice(earlier.length - FRIENDS_CHARS) : earlier}` : '',
             `RECENT (the last ${Math.round(RECENT_MS / 60000)} minutes, oldest first):\n${recent.length > RECENT_CHARS ? '…' + recent.slice(recent.length - RECENT_CHARS) : recent || '(nothing yet)'}`,

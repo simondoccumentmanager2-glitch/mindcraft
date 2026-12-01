@@ -189,8 +189,8 @@ try {
     const names = (t) => [...new Set(t.match(/\$[A-Z_]+/g) || [])].sort().join(' ');
     results.push([parts.length === 3 && names(parts[0]) === '$COMMAND_DOCS $NAME',
         `profile: only unchanging parts before the first cache split (found: ${names(parts[0])})`]);
-    results.push([names(parts[1] || '') === '$MEMORY $PLAN $SKILLS_AND_AREAS $STEADY_EXAMPLES $STEADY_LESSONS',
-        `profile: memory, his plan and goal facts, skills, and the examples and lessons picked when those change, between the splits (found: ${names(parts[1] || '')})`]);
+    results.push([names(parts[1] || '') === '$MEMORY $PLAN $SKILLS_AND_AREAS $STANDING_ORDERS $STEADY_EXAMPLES $STEADY_LESSONS',
+        `profile: memory, the friends' standing orders, his plan and goal facts, skills, and the examples and lessons picked when those change, between the splits (found: ${names(parts[1] || '')})`]);
     // The goal changes with every drill and every goal Simon gives: after the conversation, setting
     // or ending one doesn't make the next request write the whole conversation to the cache again.
     results.push([names(parts[2] || '') === '$INVENTORY $SELF_PROMPT $STATS $TURN_NOTES',

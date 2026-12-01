@@ -71,6 +71,8 @@ export function describe(e) {
             : `${time} PRACTICE END after ${e.minutes} min: ${cut(e.why, 100)}`;
         case 'plan': return `${time} PLAN (stepped back: ${e.why}${e.model ? `, ${e.model}` : ''}) on "${cut(e.problem, 200)}":\n  ${cut(e.text, 900).replace(/\n/g, '\n  ')}`;
         case 'lesson_check': return `${time} LESSON CHECK before ${cut(e.command, 200)}: reminded of ${(e.lessons || []).map(l => `"${cut(l, 200)}"`).join(' and ')}`;
+        case 'order': return `${time} STANDING ORDER ${e.op === 'add' ? 'KEPT' : e.op === 'replace' ? 'CHANGED' : 'LIFTED'} from ${e.from}: "${cut(e.text, 220)}"${e.old ? ` (was: "${cut(e.old, 160)}")` : ''}, after "${cut(e.said, 200)}"`;
+        case 'order_check': return `${time} STANDING ORDER CHECK before ${cut(e.command, 200)}: reminded of ${(e.orders || []).map(o => `"${cut(o, 200)}"`).join(' and ')}`;
         case 'reflection': return null;
         default: return `${time} ${e.kind}: ${cut(JSON.stringify(e), 200)}`;
     }

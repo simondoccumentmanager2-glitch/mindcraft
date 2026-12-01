@@ -1,0 +1,221 @@
+// Checks for standing orders (a friend's lasting orders, kept apart from the memory, across
+// restarts, and checked before a command runs) and for what happens when a reply comes back empty.
+// No API calls: the model is a fake.
+import { mkdtempSync, readFileSync, existsSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import path from 'path';
+import { StandingOrders, keyWords, parseOrderAnswer, ORDER_WORDS, SHOW_AGAIN_MS } from '../src/agent/standing_orders.js';
+import { emptyReplyRetry, stuckLine, stfuNote, isSmallTalk, promisesMore, PROMISE_MS } from '../src/agent/empty_reply.js';
+import { describe } from '../src/agent/reflection.js';
+import { Prompter } from '../src/models/prompter.js';
+
+let bad = 0;
+const ok = (cond, m) => { if (!cond) bad++; console.log(cond ? 'ok  ' : 'BAD ', m); };
+const dir = () => mkdtempSync(path.join(tmpdir(), 'orders-'));
+const quiet = async (fn) => { const l = console.log, w = console.warn; console.log = () => {}; console.warn = () => {}; try { return await fn(); } finally { console.log = l; console.warn = w; } };
+
+// A fake agent: the chat model answers the order check from a script and keeps what it was asked.
+function fakeAgent(answers = [], { turns = [] } = {}) {
+    const asked = [];
+    const history = { turns: turns.slice(), added: [],
+        getHistory() { return JSON.parse(JSON.stringify(this.turns)); },
+        async add(name, content) { this.added.push({ name, content }); } };
+    const recorded = [];
+    const agent = {
+        name: 'Yosi', history,
+        experience: { record: (kind, data) => recorded.push({ kind, ...data }) },
+        prompter: { chat_model: { async sendRequest(t, prompt) {
+            asked.push({ turns: t, prompt });
+            const a = answers.shift();
+            if (a instanceof Error) throw a;
+            return a ?? 'NONE';
+        } } },
+    };
+    return { agent, asked, history, recorded };
+}
+
+// ---------- the words an order and a command share ----------
+const kw = t => [...keyWords(t)].sort().join(',');
+ok(kw("Don't kill the cows; they're for the cow pen.") === 'cow,kill,pen', 'order words: "kill", "cow" (from cows and cow), "pen"; no stop words or contractions: ' + kw("Don't kill the cows; they're for the cow pen."));
+ok(kw('!attack("cow")') === 'attack,cow', 'command words: the command and its argument: ' + kw('!attack("cow")'));
+ok(kw('!collectBlocks("oak_log", 10)') === 'block,collect,log,oak', 'identifiers are split (collectBlocks, oak_log) and numbers dropped: ' + kw('!collectBlocks("oak_log", 10)'));
+ok(kw('NO digging/building unless told') === 'build,dig', '"digging" and "building" stem to dig and build: ' + kw('NO digging/building unless told'));
+ok(kw('!newAction("Kill 2 cows for leather")') === 'cow,kill,leather', '!newAction: its task words, not "new action": ' + kw('!newAction("Kill 2 cows for leather")'));
+
+// ---------- which lines go to the check ----------
+{
+    const { agent } = fakeAgent();
+    const o = await quiet(() => new StandingOrders(agent, { dir: dir() }));
+    ok(o.worthChecking("remember. dont kill them. you're making a cow pen"), 'Simon\'s 19:56:36 line has order words, so it is checked');
+    ok(o.worthChecking('NO digging/building unless told') && o.worthChecking('never go toward the cottage when I tell you to stay away') && o.worthChecking('from now on ask before you give stuff away'), '"no digging", "never", "from now on" are order words');
+    ok(o.worthChecking('you can kill the cows now') && o.worthChecking("it's ok to dig there now"), 'a line that may lift an order is checked too');
+    ok(!o.worthChecking('GET WHEAT. FIND COWS. PUT COWS IN COW PEN.') && !o.worthChecking('nice') && !o.worthChecking(''), 'a task with no order words is not checked while no order is kept');
+    o.apply([{ op: 'add', text: "Don't kill the cows; they're for the cow pen." }], 'Backcraft_', 'remember. dont kill them', Date.parse('2026-11-30T19:56:36Z'));
+    ok(o.worthChecking('GET WHEAT. FIND COWS. PUT COWS IN COW PEN.'), 'once an order about cows is kept, a line about cows is checked (it may change it)');
+    ok(!o.worthChecking('get the wheat'), '...but a line about something else is not');
+}
+
+// ---------- reading the check's answer ----------
+ok(JSON.stringify(parseOrderAnswer("ADD: Don't kill the cows.")) === JSON.stringify([{ op: 'add', text: "Don't kill the cows." }]), 'ADD is read');
+ok(JSON.stringify(parseOrderAnswer('REPLACE 2: Dig only for XP, never in the cottage.\nDROP 3: he allowed it')) === JSON.stringify([{ op: 'replace', n: 2, text: 'Dig only for XP, never in the cottage.' }, { op: 'drop', n: 3 }]), 'REPLACE and DROP, one per line');
+ok(parseOrderAnswer('NONE').length === 0 && parseOrderAnswer('NONE, this is a task.').length === 0 && parseOrderAnswer('').length === 0, 'NONE (with or without a reason) is no change');
+ok(parseOrderAnswer('1. ADD: Always close the gate.')[0]?.text === 'Always close the gate.', 'a numbered line is read too');
+ok(parseOrderAnswer('ADD: ' + 'x'.repeat(400))[0].text.length <= 220, 'an order is at most 220 characters');
+
+// ---------- the check, kept across a restart ----------
+{
+    const folder = dir();
+    const turns = [
+        { role: 'user', content: 'Backcraft_: build a cow pen and put the cows in it' },
+        { role: 'assistant', content: "On it, I'll build the pen first." },
+        { role: 'system', content: 'Action output: ...' },
+    ];
+    const { agent, asked, history, recorded } = fakeAgent(["ADD: Don't kill the cows; they're for the cow pen."], { turns });
+    const o = await quiet(() => new StandingOrders(agent, { dir: folder }));
+    const done = await quiet(() => o.notePlayerMessage('Backcraft_', "remember. dont kill them. you're making a cow pen"));
+    ok(done?.length === 1 && o.orders[0]?.text === "Don't kill the cows; they're for the cow pen.", 'the check\'s ADD becomes a standing order');
+    ok(o.orders[0].said === "remember. dont kill them. you're making a cow pen" && o.orders[0].from === 'Backcraft_', 'the friend\'s own words and name are kept with it');
+    ok(asked.length === 1 && asked[0].turns.length === 0, 'the check is one utility prompt (no turns: the base model)');
+    const p = asked[0].prompt;
+    ok(p.includes('Backcraft_: build a cow pen') && p.includes("Yosi: On it, I'll build the pen first.") && !p.includes('Action output'), 'the check sees the recent conversation (who "them" is), not system lines');
+    ok(p.includes('What Backcraft_ just said: "remember. dont kill them. you\'re making a cow pen"') && p.includes('(none yet)'), 'the check sees the line and the orders kept so far');
+    ok(history.added.some(a => a.name === 'system' && a.content.includes("kept: Don't kill the cows")), 'he is told the order is kept, so his reply can say so');
+    ok(recorded.some(r => r.kind === 'order' && r.op === 'add'), 'the experience log has it (for the look-back and !think)');
+    ok(existsSync(path.join(folder, 'standing_orders.json')), 'saved to learned/standing_orders.json');
+    const again = await quiet(() => new StandingOrders(fakeAgent().agent, { dir: folder }));
+    ok(again.orders.length === 1 && again.orders[0].text === o.orders[0].text, 'after a restart the order is still there');
+    ok(again.next_id > again.orders[0].id, 'new orders after a restart get new ids');
+}
+
+// ---------- changes go through one at a time, by the list's numbers ----------
+{
+    const { agent, asked } = fakeAgent(['ADD: Never dig in the cottage.', 'ADD: Always close the pen gate.', 'REPLACE 1: Dig in the cottage only when Backcraft_ says so.\nDROP 2: he no longer minds']);
+    const o = await quiet(() => new StandingOrders(agent, { dir: dir() }));
+    o.notePlayerMessage('Backcraft_', 'never dig in the cottage');
+    o.notePlayerMessage('Backcraft_', 'always close the pen gate');
+    await quiet(() => o.notePlayerMessage('Backcraft_', 'you can dig in the cottage when I say so, and forget about the gate'));
+    ok(asked[1].prompt.includes('1. Never dig in the cottage.'), 'the second check saw the first one\'s order (they run one at a time)');
+    ok(asked[2].prompt.includes('2. Always close the pen gate.'), 'the third saw both');
+    ok(o.orders.length === 1 && o.orders[0].text === 'Dig in the cottage only when Backcraft_ says so.', 'REPLACE 1 and DROP 2 apply to the list the check saw: ' + JSON.stringify(o.orders.map(x => x.text)));
+    ok(o.orders[0].said.startsWith('you can dig in the cottage'), 'a changed order keeps the words that changed it');
+}
+{
+    const { agent } = fakeAgent([new Error('overloaded')]);
+    const o = await quiet(() => new StandingOrders(agent, { dir: dir() }));
+    const r = await quiet(() => o.notePlayerMessage('Backcraft_', 'never dig here'));
+    ok(r === null && o.orders.length === 0, 'a failed check changes nothing and throws nothing');
+    const { agent: a2 } = fakeAgent(['ADD: Never dig here.', 'ADD: never dig here.']);
+    const o2 = await quiet(() => new StandingOrders(a2, { dir: dir() }));
+    await quiet(() => o2.notePlayerMessage('Backcraft_', 'never dig here'));
+    await quiet(() => o2.notePlayerMessage('Backcraft_', 'NEVER dig here!!'));
+    ok(o2.orders.length === 1, 'the same order twice is kept once');
+}
+{
+    const folder = dir();
+    writeFileSync(path.join(folder, 'standing_orders.json'), '{broken');
+    const o = await quiet(() => new StandingOrders(fakeAgent().agent, { dir: folder }));
+    ok(o.orders.length === 0 && existsSync(path.join(folder, 'standing_orders.json.broken')), 'a broken file is kept as .broken, not overwritten');
+}
+
+// ---------- shown in his prompts ----------
+{
+    const { agent } = fakeAgent();
+    const o = await quiet(() => new StandingOrders(agent, { dir: dir() }));
+    ok(o.promptText() === '' && o.thinkText() === '', 'no orders: nothing in the prompt');
+    o.apply([{ op: 'add', text: "Don't kill the cows; they're for the cow pen." }], 'Backcraft_', "remember. dont kill them. you're making a cow pen", Date.parse('2026-11-30T19:56:36Z'));
+    const t = o.promptText();
+    ok(t.includes('never trimmed') && t.includes("1. Don't kill the cows; they're for the cow pen. (Backcraft_, 30 Nov 19:56: \"remember. dont kill them. you're making a cow pen\")"), 'the prompt shows each order with who said it, when, and their words: ' + t);
+    ok(o.thinkText().startsWith('STANDING ORDERS FROM THE FRIENDS') && o.thinkText().includes('a plan must keep to them'), 'stepping back shows them too');
+    agent.orders = o;
+    agent.history.memory = 'Base at (-575,64,-746).';
+    const prompt = await quiet(() => Prompter.prototype.replaceStrings.call({ agent, chat_model: {} }, "Summarized memory:'$MEMORY'\n$STANDING_ORDERSConversation Begin:", []));
+    ok(prompt.startsWith("Summarized memory:'Base at (-575,64,-746).'\nStanding orders from your friends") && prompt.endsWith('lessons):\n1. Don\'t kill the cows; they\'re for the cow pen. (Backcraft_, 30 Nov 19:56: "remember. dont kill them. you\'re making a cow pen")\nConversation Begin:'), 'the chat prompt\'s $STANDING_ORDERS comes right after the memory: ' + JSON.stringify(prompt.slice(-120)));
+    const profile = JSON.parse(readFileSync(new URL('../profiles/companion.json', import.meta.url)));
+    ok(profile.conversing.includes("'$MEMORY'\n$STANDING_ORDERS") && profile.coding.includes("'$MEMORY'\n$STANDING_ORDERS"), 'Yosi\'s chat and coding prompts both have it, in their slow (cached) part');
+    ok(profile.conversing.indexOf('$STANDING_ORDERS') < profile.conversing.lastIndexOf('$CACHE_SPLIT'), '...before the part that changes every turn');
+}
+
+// ---------- checked before a command runs ----------
+{
+    const { agent, recorded } = fakeAgent();
+    const o = await quiet(() => new StandingOrders(agent, { dir: dir() }));
+    o.apply([{ op: 'add', text: "Don't kill the cows; they're for the cow pen." }], 'Backcraft_', 'remember. dont kill them', 0);
+    const t0 = Date.parse('2026-12-01T09:00:00Z');
+    const n1 = await quiet(() => o.checkCommand('!attack', 'Leather time. !attack("cow")', t0));
+    ok(n1 && n1.includes('your command has not run yet') && n1.includes("Don't kill the cows") && n1.includes('!attack("cow")') && n1.includes('SAME'), 'a command that names the cows is held and the order shown: ' + n1);
+    ok(recorded.some(r => r.kind === 'order_check'), 'the hold is in the experience log');
+    ok(await quiet(() => o.checkCommand('!attack', '!attack("cow")', t0 + 60000)) === null, 'the same order is not shown again before the same command for 20 minutes (SAME goes through)');
+    ok(await quiet(() => o.checkCommand('!attack', '!attack("cow")', t0 + SHOW_AGAIN_MS + 1)) !== null, '...and is shown again after that');
+    ok(await quiet(() => o.checkCommand('!newAction', 'I\'ll get leather. !newAction("kill 2 cows for leather")', t0)) !== null, 'code that would kill cows is held too (!newAction)');
+    ok(await quiet(() => o.checkCommand('!goToCoordinates', '!goToCoordinates(-631, 64, -733, 1)', t0)) === null, 'a command with nothing in common is not held');
+    ok(await quiet(() => o.checkCommand('!collectBlocks', 'Getting wheat for the cows. !collectBlocks("wheat", 10)', t0)) === null, 'words before the command don\'t count: only the call is checked');
+    const empty = await quiet(() => new StandingOrders(fakeAgent().agent, { dir: dir() }));
+    ok(empty.checkCommand('!attack', '!attack("cow")', t0) === null, 'no orders: nothing is held');
+}
+ok(describe({ t: '2026-11-30T19:56:40Z', kind: 'order', op: 'add', from: 'Backcraft_', text: "Don't kill the cows.", said: 'remember. dont kill them' }) === '19:56:40 STANDING ORDER KEPT from Backcraft_: "Don\'t kill the cows.", after "remember. dont kill them"', 'the look-back reads a kept order');
+
+// ---------- empty replies ----------
+ok(isSmallTalk('ok') && isSmallTalk('lol nice') && isSmallTalk('thanks!') && isSmallTalk('got it') && isSmallTalk(''), 'small talk needs no answer');
+ok(!isSmallTalk("THEY'RE RIPE") && !isSmallTalk('why are you still looking for sugar cane???') && !isSmallTalk('ok?') && !isSmallTalk('stop'), 'a short line that says something is not small talk');
+const lines = {
+    promise: "Fair question, Backcraft_, I was still hunting sugar cane when I should've called it. I've got 12 paper, which covers the books, so the cane isn't needed anymore. I'm stopping the search here, and I'll deal with the leather for the books next.",
+    pausing: "Alright, pausing. I'm not going to touch the field while you look at it. Good luck with the fix, and holler if you want me back on it.",
+    waiting: "Still the same wheat above me, and the hoe keeps not breaking it. I'm done poking at this one block. I'll stop and wait for Backcraft_ to look at the field.",
+    asking: 'Want me to go get leather next?',
+    done: 'Stopping it now, Backcraft_.',
+};
+ok(promisesMore(lines.promise), 'the 20:30:05 line promises more ("I\'ll deal with the leather next")');
+ok(!promisesMore(lines.pausing) && !promisesMore(lines.waiting), 'pausing or waiting for the friend (20:37:30, 20:35:55) is no promise');
+ok(!promisesMore(lines.asking) && !promisesMore(lines.done), 'a question, or a plain "stopping it now", is no promise');
+
+const now = Date.parse('2026-11-30T20:30:06Z');
+const base = { reason: 'blank', self_prompt: false, from_other_bot: false, goal_active: false, goal: '', source: 'Backcraft_',
+    message: 'why are you still looking for sugar cane???', answered: true, last_said: { text: lines.promise, time: now - 1000 }, busy: false, nudged: null, now };
+let r = emptyReplyRetry(base);
+ok(r?.kind === 'promise' && r.again && r.note.startsWith(`You said "I'm stopping the search here, and I'll deal with the leather for the books next."`) && r.note.includes('nothing is running'), '20:30:05: a tab after "I\'ll deal with the leather next" and !stop gets one more try, quoting the promise: ' + r?.note);
+ok(emptyReplyRetry({ ...base, last_said: { text: lines.pausing, time: now - 1000 } }) === null, '20:37:32: a tab after "Alright, pausing... holler if you want me back" stays quiet');
+ok(emptyReplyRetry({ ...base, last_said: { text: lines.waiting, time: now - 1000 } }) === null, '20:35:58: a tab after "I\'ll stop and wait for Backcraft_" stays quiet');
+ok(emptyReplyRetry({ ...base, busy: true }) === null, 'a promise while an action runs: it is happening, stay quiet');
+ok(emptyReplyRetry({ ...base, goal_active: true }) === null, 'a promise while a goal runs: the goal loop carries on, stay quiet');
+ok(emptyReplyRetry({ ...base, last_said: { text: lines.promise, time: now - PROMISE_MS - 1 } }) === null, 'a promise older than 3 minutes is not brought up again');
+ok(emptyReplyRetry({ ...base, nudged: lines.promise }) === null, 'the same promise gets the note once');
+for (const reason of ['superseded', 'budget', 'failed'])
+    ok(emptyReplyRetry({ ...base, reason, answered: false }) === null, `${reason}: no second try (${reason === 'superseded' ? 'the newer message gets the reply' : reason === 'budget' ? 'he has said the budget is used up' : 'every try already failed'})`);
+ok(emptyReplyRetry({ ...base, from_other_bot: true, answered: false }) === null, 'another bot\'s message: silence is fine');
+r = emptyReplyRetry({ ...base, answered: false, last_said: null });
+ok(r?.kind === 'unanswered' && r.again && r.note.includes('Backcraft_ said "why are you still looking for sugar cane???"'), 'a friend\'s question he has said nothing to gets one more try: ' + r?.note);
+ok(emptyReplyRetry({ ...base, answered: false, message: 'ok', last_said: null }) === null, '"ok" needs no answer');
+r = emptyReplyRetry({ ...base, self_prompt: true, goal_active: true, goal: 'get 15 bookshelves', source: 'system', message: 'You are self-prompting...', answered: false });
+ok(r?.kind === 'goal' && !r.again && r.note.includes('get 15 bookshelves') && r.note.includes('!endGoal'), 'an empty goal turn: the note goes in for the loop\'s next turn (it asks again by itself)');
+ok(stuckLine({ ...base, reason: 'none', answered: false }).startsWith('Sorry Backcraft_, I got stuck'), 'no text at all, twice, for a friend\'s question: he says he\'s stuck');
+ok(stuckLine({ ...base, reason: 'failed', answered: false }) !== '', '...and when every try failed');
+ok(stuckLine({ ...base, reason: 'blank', answered: false }) === '', 'a tab twice is his answer: no stuck line');
+ok(stuckLine({ ...base, reason: 'none', answered: true }) === '' && stuckLine({ ...base, reason: 'none', answered: false, self_prompt: true }) === '' && stuckLine({ ...base, reason: 'none', answered: false, message: 'thanks' }) === '', 'no stuck line once he has answered, on his own turns, or for small talk');
+
+// ---------- !stfu ----------
+ok(stfuNote({ self_prompt: false, last_player_message: null }) === null, '!stfu in a reply to a friend runs');
+ok(/Not run: !stfu/.test(stfuNote({ self_prompt: true, last_player_message: { text: 'get wheat', time: now - 1000 }, now }) || ''), '20:28:21: !stfu on his own goal turn, with no friend asking for quiet, does not run');
+ok(stfuNote({ self_prompt: true, last_player_message: { text: 'shut up for a bit, too much chat', time: now - 60000 }, now }) === null, '...but it runs when a friend asked for quiet in the last 5 minutes');
+ok(stfuNote({ self_prompt: true, last_player_message: { text: 'be quiet', time: now - 10 * 60000 }, now }) !== null, '...not 10 minutes later');
+
+// ---------- the empty reason reaches the agent ----------
+{
+    const fake = { agent: { name: 'Yosi' }, profile: { conversing: 'x' }, convo_examples: null, most_recent_msg_time: 0, cooldown: 0, last_prompt_time: 0,
+        async checkCooldown() {}, async replaceStrings(p) { return p; }, async _saveLog() {} };
+    const msgs = [{ role: 'assistant', content: 'hi' }];
+    fake.chat_model = { async sendRequest(t) { this.kinds = this.kinds || new WeakMap(); this.kinds.set(t, 'none'); return ''; }, replyKind(t) { return this.kinds?.get(t) || null; } };
+    fake.promptConvo = Prompter.prototype.promptConvo; fake.emptyReason = Prompter.prototype.emptyReason;
+    ok(await fake.promptConvo(msgs) === '' && fake.emptyReason(msgs) === 'none', 'a reply with no text: promptConvo says why ("none")');
+    const m2 = [{ role: 'assistant', content: 'hi' }];
+    fake.chat_model = { async sendRequest() { return '\t'; } };
+    ok(await fake.promptConvo(m2) === '' && fake.emptyReason(m2) === 'blank', 'a tab: "blank"');
+    const m3 = [{ role: 'assistant', content: 'hi' }];
+    fake.chat_model = { async sendRequest() { fake.most_recent_msg_time = Date.now() + 5; return 'old answer'; } };
+    ok(await quiet(() => fake.promptConvo(m3)) === '' && fake.emptyReason(m3) === 'superseded', 'a newer message took over: "superseded"');
+    const m4 = [{ role: 'assistant', content: 'hi' }];
+    fake.chat_model = { async sendRequest() { throw new Error('boom'); } };
+    ok(await quiet(() => fake.promptConvo(m4)) === '' && fake.emptyReason(m4) === 'failed', 'every try failed: "failed"');
+}
+
+console.log(bad ? `\n${bad} problem(s)` : '\nAll standing order and empty reply checks passed');
+process.exit(bad ? 1 : 0);

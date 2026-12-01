@@ -85,9 +85,14 @@ export class SelfPrompter {
             if (!used_command) {
                 no_command_count++;
                 if (no_command_count >= MAX_NO_COMMAND) {
-                    let out = `Agent did not use command in the last ${MAX_NO_COMMAND} auto-prompts. Stopping auto-prompting.`;
+                    // Said in plain words, so a friend knows he is stuck rather than idle, and kept
+                    // in his history, so his next reply knows the goal has ended.
+                    const goal = String(this.prompt || '').replace(/\s+/g, ' ').trim();
+                    const short = goal.length > 120 ? goal.slice(0, 119) + '…' : goal;
+                    let out = `I've stopped working on my goal "${short}": my last ${MAX_NO_COMMAND} turns on it ran no command, so I seem to be stuck. Tell me how you want me to go on.`;
                     this.agent.openChat(out);
-                    console.warn(out);
+                    this.agent.history?.add?.('system', `Your goal "${short}" was stopped: your last ${MAX_NO_COMMAND} turns on it ran no command. Set it again with !goal when you know the next step.`);
+                    console.warn(`[goal] stopped after ${MAX_NO_COMMAND} turns with no command: ${short}`);
                     this.state = STOPPED;
                     break;
                 }
