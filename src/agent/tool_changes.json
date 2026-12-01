@@ -117,5 +117,22 @@
       "!smeltItem takes anything a furnace takes (ancient_debris, logs, sand, ores): no list of names decides. If the furnace doesn't start on an item within about 6 s, it says so and the item and fuel come back.",
       "Placing a block where you stand steps you aside without ever digging down, and says where you moved. A \"done\" message is held only for what it says is done, not for what you say you'll do next or words like built-in, and a held message names the command in it that did not run."
     ]
+  },
+  {
+    "id": "17d0d5b",
+    "at": "2026-12-01T18:27:01Z",
+    "changes": [
+      "Lessons that go to make room for new ones are kept, and come back when their command fails again, a new goal bears on them, or you learn them again (a line says when one comes back). A look-back can fold lessons that give the same advice into one."
+    ]
+  },
+  {
+    "id": "9fd382d",
+    "at": "2026-12-01T18:27:01Z",
+    "changes": [
+      "Walks never tunnel. With no way on foot, a walk (every go-to command, and goToPosition and the like in code) breaks or places at most 6 blocks, only to get out of a closed-in spot. A way that needs more is not taken: the walk fails without digging, says what a dug way would break, and names the nearest spot you can walk to. Digging further is your own choice.",
+      "A walk that may dig counts what it breaks and places on the way, and stops once that and the rest of its way would pass 6 blocks, saying what it did. Moving away (!moveAway, and the modes that move you away) never breaks or places more than 6 blocks either.",
+      "When no way leads there even digging, the walk says why when it can: you are in a protected area, lava is near, or the only way needs digging under gravel or sand, which walks never do (it falls into the way), with where that is.",
+      "!discard walks back to where you stood on foot only, and says when it cannot; blocks dug on the way are no longer counted as items that came back."
+    ]
   }
 ]
