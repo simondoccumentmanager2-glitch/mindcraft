@@ -1010,6 +1010,45 @@ export function getGroundInfo(bot, ring = 3) {
     return { land, roof, depth: land == null ? 0 : land - p.y, low };
 }
 
+// The water around him as he would see it: how deep (bottom and surface), whether air is open straight
+// above, and which way it flows. For the radar line, and for code (world.describeWaterHere).
+export function describeWaterHere(bot) {
+    const f = bot.entity.position.floored();
+    const at = (x, y, z) => bot.blockAt(new Vec3(x, y, z));
+    let surface = f.y;
+    while (surface < f.y + 24 && isWet(at(f.x, surface + 1, f.z))) surface++;
+    let bottom = f.y;
+    while (bottom > f.y - 64 && isWet(at(f.x, bottom - 1, f.z))) bottom--;
+    const above = at(f.x, surface + 1, f.z);
+    const roofed = !!above && above.boundingBox === 'block';
+    const parts = [`Water ${surface - bottom + 1} deep here (bottom y=${bottom}, top water block y=${surface})`];
+    if (roofed) parts.push(`no air straight above: ${above.name} over the water at y=${surface + 1}`);
+    const flow = waterFlow(bot, at(f.x, f.y, f.z));
+    if (flow) parts.push(flow);
+    return { surface, bottom, roofed, text: parts.join('; ') + '.' };
+}
+
+function waterLevel(b) {
+    // 0 a still source, 1..7 flowing (farther from its source), 8+ falling; null when not water.
+    if (!b || b.name !== 'water') return null;
+    try { const l = b.getProperties?.()?.level; return l == null ? (b.metadata ?? 0) : Number(l); } catch { return b.metadata ?? 0; }
+}
+
+function waterFlow(bot, b) {
+    const lv = waterLevel(b);
+    if (lv == null || lv === 0) return '';
+    if (lv >= 8) return 'falling water: it pushes you down';
+    let best = null;
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const n = bot.blockAt(b.position.offset(dx, 0, dz));
+        if (!n) continue;
+        const nl = waterLevel(n);
+        const score = nl == null ? (n.boundingBox === 'empty' ? 9 : -1) : nl; // flows toward weaker water or open space
+        if (score > lv && (!best || score > best.score)) best = { score, dx, dz };
+    }
+    return best ? `a current flows ${directionName(best.dx, best.dz)} and pushes you that way` : 'flowing water';
+}
+
 export function describeRadar(bot, places = []) {
     // A few short lines: underground or on the surface, in water and the way out, dangers next to
     // you, and remembered places with distance and direction.
@@ -1021,11 +1060,13 @@ export function describeRadar(bot, places = []) {
     const feetWet = isWet(at(f.x, f.y, f.z)), headWet = isWet(bot.blockAt(p.offset(0, 1.62, 0)));
     let where;
     if (feetWet || headWet || bot.entity.isInWater) {
-        let surf = f.y;
-        while (surf < f.y + 24 && isWet(at(f.x, surf + 1, f.z))) surf++;
-        const spot = dryStandingSpots(bot, f, 32, f.y - 3, surf + 3, 1)[0];
-        where = `IN WATER, ${headWet ? `head under water, air ${bot.oxygenLevel ?? '?'} of 20` : 'head above the water'}. ` +
-            (spot ? `Nearest dry ground (${spot.x},${spot.y},${spot.z}), ${Math.round(Math.hypot(spot.x - f.x, spot.z - f.z))} ${directionName(spot.x - f.x, spot.z - f.z)}.`
+        const w = describeWaterHere(bot);
+        const spot = dryStandingSpots(bot, f, 32, f.y - 3, w.surface + 3, 1)[0];
+        const air = bot.oxygenLevel;
+        where = `IN WATER, ${headWet ? `head under water, air ${air ?? '?'} of 20${air != null ? ` (about ${Math.round(air * 0.75)} s before drowning starts)` : ''}` : 'head above the water'}. ` +
+            `${w.text} ` +
+            (spot ? `Nearest dry ground (${spot.x},${spot.y},${spot.z}), ${spot.x === f.x && spot.z === f.z ? 'straight above you' : `${Math.round(Math.hypot(spot.x - f.x, spot.z - f.z))} ${directionName(spot.x - f.x, spot.z - f.z)}`}` +
+                (spot.y > w.surface + 1 ? `, its top ${spot.y - w.surface - 1} block(s) above the water (a step is needed to climb out)` : '') + '.'
                 : 'No dry ground within 32 blocks.') + ' !getOut gets you out.';
     } else if (g.depth >= 3 && g.roof != null) {
         where = `Underground, about ${g.depth} blocks below the ground (y=${g.land}). !getOut climbs out.`;
@@ -1062,6 +1103,16 @@ export function describeRadar(bot, places = []) {
             }
         }
         if (worst) dangers.push(`a ${worst.fall >= 24 ? '24+' : worst.fall}-block drop${worst.water ? ' into water' : ''} ${worst.k} ${worst.dir}`);
+    }
+    if (!feetWet) {
+        // Water beside or under the blocks around his feet: digging there lets it in (live 1 Dec 14:32 he dug
+        // a pit beside a pond, calling the water "safe to fall into", and it flooded him to 5 of 20 air).
+        let wet = null;
+        for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, -1, 0], [1, -1, 0], [-1, -1, 0], [0, -1, 1], [0, -1, -1], [0, -2, 0]]) {
+            const b = at(f.x + dx, f.y + dy, f.z + dz);
+            if (b && b.name === 'water') { wet = b.position; break; }
+        }
+        if (wet) dangers.push(`water right beside or under you at (${wet.x},${wet.y},${wet.z}): a block dug next to it lets it flow in`);
     }
     if (dangers.length) lines.push(`- Danger: ${dangers.join('; ')}.`);
 

@@ -17,6 +17,10 @@ const KEEP_OFF_FARM = 10; // walking on farmland still possible when there is no
 // during a harvest, and parkour jumps had cost no more than a step (they missed KEEP_OFF_FARM).
 const TRAMPLE = 50;
 const OWN_BLOCK = 40;      // digging through a block he put there: the last choice short of forbidden
+// Each block swum costs this much more than a block walked: swimming is about half as fast as walking,
+// and a walk through a lake ended in water about 12 times an hour on 30 Nov and 1 Dec (getOut after
+// each). So a walk goes around a pond when that is up to about three times as long as the swim.
+const SWIM = 2;
 const UNDER_WATER = 4;    // per block of a path with water over it, so a path through deep water is the last choice
 const WATERY = new Set(['water', 'bubble_column', 'seagrass', 'tall_seagrass', 'kelp', 'kelp_plant']);
 
@@ -60,6 +64,7 @@ export function pathDigTool(bot, block) {
 export function safeMovements(bot, { breakCrops = false } = {}) {
     const m = new pf.Movements(bot);
     m.canOpenDoors = true; // walk in through doors instead of digging through walls
+    m.liquidCost = SWIM;
     m.exclusionAreasBreak.push((b) => (b && ((!breakCrops && FARM.has(b.name)) || protectedAreaAt(b.position))) ? FORBIDDEN : 0);
     m.exclusionAreasBreak.push((b) => {
         if (!b || !b.position) return 0;

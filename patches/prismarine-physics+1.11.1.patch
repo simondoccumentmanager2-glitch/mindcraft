@@ -1,0 +1,13 @@
+diff --git a/node_modules/prismarine-physics/index.js b/node_modules/prismarine-physics/index.js
+index d95ce7f..91aa3f0 100644
+--- a/node_modules/prismarine-physics/index.js
++++ b/node_modules/prismarine-physics/index.js
+@@ -739,6 +739,8 @@ function Physics (mcData, world) {
+       entity.jumpTicks = 0 // reset autojump cooldown
+     }
+     entity.jumpQueued = false
++    // Sneaking in water or lava sinks faster (vanilla LivingEntity.goDownInWater: -0.04 a tick).
++    if (entity.control.sneak && !entity.control.jump && (entity.isInWater || entity.isInLava)) vel.y -= 0.04
+ 
+     let strafe = (entity.control.right - entity.control.left) * 0.98
+     let forward = (entity.control.forward - entity.control.back) * 0.98
