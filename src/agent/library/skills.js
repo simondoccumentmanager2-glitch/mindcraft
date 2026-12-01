@@ -2038,9 +2038,10 @@ export async function walkToGoal(bot, goal, timeoutMs = 60000) {
 export async function goToGoal(bot, goal) {
     /**
      * Navigate to the given goal on foot: no digging and no blocks placed, so it goes around hills and
-     * the long way over gaps. It digs or places blocks only while nothing walkable leads anywhere (shut
-     * in a pit or a sealed cave), and walks again as soon as a way on foot opens. When the goal can't
-     * be reached on foot, it gets as close as walking allows and says so.
+     * the long way over gaps. Only when no way on foot leads there (shut in a pit or a sealed pocket)
+     * does it break or place blocks, at most 6 in all, and it walks again as soon as a way on foot
+     * opens. A way that needs more is not taken: it fails without digging and says how many blocks a
+     * dug way would take and the nearest spot you can walk to.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
      * @param {pf.goals.Goal} goal, the goal to navigate to.
      **/
@@ -2054,6 +2055,7 @@ export async function goToGoal(bot, goal) {
     const tow = creatures.followers(bot, { near: 6 });
     if (tow.length) onFoot.allowSprinting = false;
     let behind = null, waits = 0, wetSkips = 0, towWatch = null, pitRetries = 0, sunk = null, stuckWatch = null;
+    let capWatch = null, capped = null;
     const doorCheckInterval = startDoorInterval(bot);
     const air = watchUnderwater(bot, (x) => { sunk = x; });
     let watch = null;
@@ -2064,10 +2066,25 @@ export async function goToGoal(bot, goal) {
             if (sunk) throw new Error(`${sunkWords(sunk)}; ${await outOfWater(bot)}`);
             let movements = onFoot;
             if (found?.status === 'noPath') {
+                // A walk never tunnels (see DIG_OUT_MAX): the dug way is planned first, without moving.
                 movements = digOutMovements(bot);
                 if (tow.length) movements.allowSprinting = false;
-                log(bot, `No way on foot from here: ${found.visitedNodes > 1 ? `all ${found.visitedNodes} spots you can walk to were searched, and none leads there` : 'there is nowhere to walk from this spot'}. Digging or placing blocks only to get out, then walking again.`);
+                const plan = await searchPath(bot, movements, goal, 3000);
+                if (bot.interrupt_code) throw new Error('you were told to stop');
+                const none = footWords(found);
+                if (!plan || plan.status === 'noPath')
+                    throw new Error(`no way on foot leads there from here (${none}), and no way even digging and placing blocks${sentences(await digHoldWords(bot, goal))}`);
+                const work = routeWork(bot, plan.path);
+                if (work.breaks + work.places > DIG_OUT_MAX) throw new Error(tunnelWords(bot, goal, found, work, plan.status !== 'success'));
+                log(bot, `No way on foot from here: ${none}. ` + (work.breaks + work.places
+                    ? `A way out that ${workWords(work)} was found: doing only that, then walking again.`
+                    : 'A way was found with digging allowed that needs none: taking it.'));
                 watch = watchForWayOnFoot(bot, goal, onFoot);
+                capWatch = capDigOut(bot, movements, (done, left) => {
+                    if (capped) return;
+                    capped = { done, left };
+                    bot.pathfinder.setGoal(null);
+                });
             }
             else if (attempt === 0) {
                 if (found?.status === 'success') log(bot, `Found a way on foot (no digging or building).`);
@@ -2088,6 +2105,7 @@ export async function goToGoal(bot, goal) {
             } catch (err) {
                 // A stop ends the walk with the pathfinder's "goal was changed" or "path was stopped".
                 if (bot.interrupt_code) throw new Error('you were told to stop');
+                if (capped) throw new Error(cappedWords(bot, capped));
                 if (nowhere) throw new Error(nowhere);
                 if (sunk) throw new Error(`${sunkWords(sunk)}; ${await outOfWater(bot)}`);
                 if (behind) {
@@ -2107,15 +2125,18 @@ export async function goToGoal(bot, goal) {
                 // which digs out if it must.
                 // (Counted apart from the waits for a follower, which also go round this loop.)
                 if (err?.name === 'NoPath' && movements === onFoot && pitRetries++ < 2) continue;
-                const why = ' (walks go on foot: they dig or place blocks only to get out of a closed-in spot)';
+                const why = ` (walks go on foot: they break or place at most ${DIG_OUT_MAX} blocks, and only to get out of a closed-in spot)`;
                 const closer = /came no closer \(about (\d+) blocks/.exec(err?.message || '');
                 if (closer) throw new Error(`no way closer than about ${closer[1]} blocks from the goal was found from here${why}`);
                 if (err?.name === 'Timeout') throw new Error(`no way closer to the goal was found from here${why}`);
-                if (err?.name === 'NoPath') throw new Error(movements === onFoot ? `no way on foot leads there from here${why}` : `no way there, even digging and placing blocks.${protectedHoldWords(bot).replace(/\.$/, '')}${lavaHoldWords(bot).replace(/\.$/, '')}`);
+                if (err?.name === 'NoPath') throw new Error(movements === onFoot ? `no way on foot leads there from here${why}` : `no way there, even digging and placing blocks${sentences(await digHoldWords(bot, goal))}`);
                 throw err;
             } finally {
                 watch?.stop();
                 watch = null;
+                capWatch?.stop();
+                capWatch = null;
+                capped = null;
                 towWatch?.stop();
                 towWatch = null;
                 stuckWatch?.stop();
@@ -2203,6 +2224,162 @@ function digOutMovements(bot) {
     m.digCost = 10;
     m.placeCost = 10;
     return m;
+}
+
+// A walk never tunnels. With no way on foot, it breaks or places blocks only to get out of a
+// closed-in spot: the dug way is planned first, and the walk takes it only when it breaks and places
+// DIG_OUT_MAX blocks or fewer in all. On the way, what it breaks and places is counted, and the walk
+// ends once that and the rest of its way would come to more. Otherwise it fails without digging and
+// says what a dug way would take and the nearest spot he can walk to: digging further is his own
+// choice. Live on 1 Dec from 16:16 to 16:26 in the nether, walks with no way on foot dug the whole
+// way (63 netherrack and 13 magma blocks on one, 91 netherrack on another, 14 blocks on a !discard's
+// walk back): about 230 uses of his diamond pickaxe in 10 minutes, against Simon's standing order
+// not to dig while traveling.
+export const DIG_OUT_MAX = 6;
+
+// What a planned way breaks and places: how many, and the kinds of block it breaks.
+export function routeWork(bot, path) {
+    const kinds = new Map();
+    let breaks = 0, places = 0;
+    for (const mv of path || []) {
+        for (const p of mv.toBreak || []) {
+            breaks++;
+            const name = bot.blockAt(new Vec3(p.x, p.y, p.z))?.name ?? 'unknown block';
+            kinds.set(name, (kinds.get(name) || 0) + 1);
+        }
+        places += mv.toPlace?.length || 0;
+    }
+    return { breaks, places, kinds };
+}
+
+function kindsWords(kinds) {
+    const list = [...kinds.entries()].sort((a, b) => b[1] - a[1]);
+    const shown = list.slice(0, 4).map(([n, c]) => `${c} ${n}`);
+    if (list.length > 4) shown.push(`${list.length - 4} more kinds`);
+    return shown.join(', ');
+}
+
+// "breaks 2 blocks (2 netherrack)", "places 1 block", "breaks 1 block (1 dirt) and places 2 blocks",
+// with the verbs given.
+function workWords(work, [brk, plc] = ['breaks', 'places'], least = '') {
+    const n = (c) => `${least}${c} block${c === 1 ? '' : 's'}`;
+    const parts = [];
+    if (work.breaks) parts.push(`${brk} ${n(work.breaks)} (${kindsWords(work.kinds)})`);
+    if (work.places) parts.push(`${plc} ${n(work.places)}`);
+    return parts.join(' and ');
+}
+
+// Sentences that follow a reason with no period of its own (the caller adds the last one):
+// " You are in ... again." becomes ". You are in ... again".
+function sentences(words) {
+    const w = String(words || '').trim().replace(/\.$/, '');
+    return w ? `. ${w}` : '';
+}
+
+function footWords(found) {
+    return found?.visitedNodes > 1 ? `all ${found.visitedNodes} spots you can walk to were searched, and none leads there` : 'there is nowhere to walk from this spot';
+}
+
+// The spot on foot closest to the goal (the end of the on-foot search's best way), and how far it is.
+function nearestOnFootWords(bot, goal, found) {
+    const path = found?.path || [];
+    const end = path.length ? path[path.length - 1] : bot.entity.position.floored();
+    let h = null;
+    try { h = goal.heuristic(end); } catch { /* not a goal with a distance */ }
+    const away = h != null && Number.isFinite(h) ? `about ${Math.max(1, Math.round(h))} blocks from it` : '';
+    if (!path.length) return away ? ` You are already as close as walking gets, ${away}.` : '';
+    return ` The nearest spot you can walk to is ${away ? `${away}, ` : ''}at (${end.x}, ${end.y}, ${end.z}).`;
+}
+
+const NO_TUNNEL = `Walks never tunnel: they break or place at most ${DIG_OUT_MAX} blocks, and only to get out of a closed-in spot.`;
+
+function tunnelWords(bot, goal, found, work, partial) {
+    return `no way on foot leads there from here (${footWords(found)}). A way digging through would ${workWords(work, ['break', 'place'], partial ? 'at least ' : '')}. `
+        + `${NO_TUNNEL}${nearestOnFootWords(bot, goal, found)} Going there anyway means digging the way yourself, which is your own choice`;
+}
+
+function cappedWords(bot, capped) {
+    const { done, left } = capped;
+    const p = bot.entity.position;
+    const at = `the walk stopped at (${Math.floor(p.x)}, ${Math.floor(p.y)}, ${Math.floor(p.z)})`;
+    const did = done.breaks + done.places > 0, more = left.breaks + left.places > 0;
+    const why = !did ? `${at} before digging: its way changed, and would ${workWords(left, ['break', 'place'])}`
+        : more ? `${at} after it ${workWords(done, ['broke', 'placed'])} to get out: no way on foot had opened, and the rest of its way would ${workWords(left, ['break', 'place'])}`
+        : `${at} after it ${workWords(done, ['broke', 'placed'])} to get out, and no way on foot had opened`;
+    return `${why}. ${NO_TUNNEL} Going on means digging the way yourself, which is your own choice`;
+}
+
+// Counts what a walk breaks (his digs) and places (blocks appearing where its way places them) while
+// it may dig, and calls onOver once that and the rest of its newest way come to more than DIG_OUT_MAX.
+// Walking on foot again (a way on foot opened), nothing more is counted.
+function capDigOut(bot, movements, onOver) {
+    const done = { breaks: 0, places: 0, kinds: new Map() };
+    let path = [], toPlace = new Set(), over = false;
+    const names = new Map(); // what each block its ways break was, by "x,y,z"
+    const key = (q) => `${q.x},${q.y},${q.z}`;
+    const digging = () => bot.pathfinder?.movements === movements;
+    // (The pathfinder takes each block off its way as it starts on it, so the way holds what is left.)
+    const check = () => {
+        if (over) return;
+        const left = routeWork(bot, path);
+        if (done.breaks + done.places + left.breaks + left.places <= DIG_OUT_MAX) return;
+        over = true;
+        onOver(done, left);
+    };
+    const onPath = (r) => {
+        if (!digging() || !r?.path) return;
+        path = r.path;
+        // (A block to place is given as the block it goes against and the face: it goes beside that.)
+        toPlace = new Set(path.flatMap(mv => (mv.toPlace || []).map(q => key({ x: q.x + (q.dx || 0), y: q.y + (q.dy || 0), z: q.z + (q.dz || 0) }))));
+        for (const mv of path) for (const q of mv.toBreak || []) if (!names.has(key(q))) names.set(key(q), bot.blockAt(new Vec3(q.x, q.y, q.z))?.name);
+        check();
+    };
+    const onDug = (block) => {
+        if (!digging()) return;
+        done.breaks++;
+        // (mineflayer passes the block as it is after the dig, air: its name is the one its way read.)
+        const q = block?.position;
+        const name = (q && names.get(key(q))) || (block?.name && block.boundingBox === 'block' ? block.name : 'block');
+        done.kinds.set(name, (done.kinds.get(name) || 0) + 1);
+        check();
+    };
+    const onBlock = (oldB, newB) => {
+        const q = newB?.position;
+        if (!q || !digging() || newB.boundingBox !== 'block' || !toPlace.delete(key(q))) return;
+        done.places++;
+        check();
+    };
+    const hooks = [['path_update', onPath], ['diggingCompleted', onDug], ['blockUpdate', onBlock]];
+    for (const [e, fn] of hooks) bot.on?.(e, fn);
+    return {
+        done,
+        stop() {
+            for (const [e, fn] of hooks) bot.removeListener?.(e, fn);
+        },
+    };
+}
+
+// Why no way was found even digging: the protected area he is in, lava near, or a way that needs
+// digging under gravel or sand, which walks never do (it falls into the way). Live on 1 Dec at 16:37
+// and 16:39 gravel had fallen into the tunnel behind him, and walks said only "no way there, even
+// digging and placing blocks"; he sat in that pocket for 40 minutes.
+async function digHoldWords(bot, goal) {
+    let words = `${protectedHoldWords(bot)}${lavaHoldWords(bot)}`;
+    try {
+        const m = digOutMovements(bot);
+        m.dontMineUnderFallingBlock = false;
+        const r = await searchPath(bot, m, goal, 2000);
+        if (r?.status !== 'success') return words;
+        const under = [];
+        for (const mv of r.path) for (const p of mv.toBreak || []) {
+            const above = bot.blockAt(new Vec3(p.x, p.y + 1, p.z));
+            if (above && m.gravityBlocks?.has(above.type)) under.push({ p, above: above.name, name: bot.blockAt(new Vec3(p.x, p.y, p.z))?.name });
+        }
+        if (!under.length) return words;
+        const u = under[0];
+        words += ` The only way found needs digging under ${u.above}, which walks never do (it falls into the way): first the ${u.name} at (${u.p.x}, ${u.p.y}, ${u.p.z}) with ${u.above} on top${under.length > 1 ? `, then ${under.length - 1} more like it` : ''}.`;
+    } catch { /* words only */ }
+    return words;
 }
 
 function watchForWayOnFoot(bot, goal, onFoot) {
@@ -2786,7 +2963,8 @@ export async function followPlayer(bot, username, distance=4) {
 
 export async function moveAway(bot, distance, timeLimitMs = 30000) {
     /**
-     * Move away from current position in any direction.
+     * Move away from current position in any direction: on foot, or, when no way on foot leads far
+     * enough, breaking or placing at most 6 blocks and never digging down.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
      * @param {number} distance, the distance to move away.
      * @param {number} timeLimitMs, how long it may take. Defaults to 30 s.
@@ -2814,8 +2992,10 @@ export async function moveAway(bot, distance, timeLimitMs = 30000) {
 
     // On foot first, then digging if it must, but never below his feet: digging straight down is
     // the cheapest way to get N blocks away, and it took him down 5 and 7 blocks beside lava (15:06).
+    // And never more than a walk digs (DIG_OUT_MAX): a way that needs more is not taken.
     const started = Date.now();
     let reached = await walkToGoal(bot, inverted_goal, Math.round(timeLimitMs * 0.6));
+    let capped = null;
     if (!reached && !bot.interrupt_code) {
         const dig = keepLavaShut(bot, safeMovements(bot));
         const floorY = Math.floor(pos.y);
@@ -2823,6 +3003,11 @@ export async function moveAway(bot, distance, timeLimitMs = 30000) {
         dig.allow1by1towers = false;
         bot.pathfinder.setMovements(dig);
         let timer = null;
+        const cap = capDigOut(bot, dig, (done, left) => {
+            if (capped) return;
+            capped = { done, left };
+            bot.pathfinder.setGoal(null);
+        });
         try {
             await Promise.race([
                 bot.pathfinder.goto(inverted_goal),
@@ -2832,6 +3017,7 @@ export async function moveAway(bot, distance, timeLimitMs = 30000) {
             bot.pathfinder.setGoal(null);
         } finally {
             clearTimeout(timer);
+            cap.stop();
         }
     }
     let new_pos = bot.entity.position;
@@ -2840,7 +3026,15 @@ export async function moveAway(bot, distance, timeLimitMs = 30000) {
         log(bot, `Moved away from ${pos.floored()} to ${new_pos.floored()}.`);
         return true;
     }
-    log(bot, `Could only get ${moved.toFixed(1)} of ${distance} blocks away from ${pos.floored()} (on foot, or digging but never down); you are at ${new_pos.floored()}.`);
+    let digNote = '';
+    if (capped) {
+        const { done, left } = capped;
+        const parts = [];
+        if (done.breaks + done.places) parts.push(`it ${workWords(done, ['broke', 'placed'])}`);
+        if (left.breaks + left.places) parts.push(`the rest of the way would ${workWords(left, ['break', 'place'])}`);
+        digNote = ` Digging stopped: ${parts.join(', and ')}, and moving away never breaks or places more than ${DIG_OUT_MAX} blocks.`;
+    }
+    log(bot, `Could only get ${moved.toFixed(1)} of ${distance} blocks away from ${pos.floored()} (on foot, or digging at most ${DIG_OUT_MAX} blocks and never down); you are at ${new_pos.floored()}.${digNote}`);
     return false;
 }
 

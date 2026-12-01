@@ -445,7 +445,11 @@ export const actionsList = [
                     // and he was in the overworld 6 s later without knowing it.
                     skills.log(bot, `Not walking back to ${fmt(start_loc)}: it is inside a ${portal}, and standing in one for 4 seconds takes you through it.`);
                 else {
-                    try { await skills.goToPosition(bot, start_loc.x, start_loc.y, start_loc.z, 0); } catch (err) { /* stay here */ }
+                    // On foot only, as the steps away: live on 1 Dec at 16:17:57 the walk back had no way on
+                    // foot, dug 14 netherrack instead, and those read as "13 of the 178 netherrack came back".
+                    const ok = await skills.walkToGoal(bot, new pf.goals.GoalNear(start_loc.x, start_loc.y, start_loc.z, 1), 20000);
+                    if (bot.interrupt_code) return;
+                    if (!ok) skills.log(bot, `Did not walk back to ${fmt(start_loc)}; you are at ${fmt(bot.entity.position)}. The walk back from a discard goes on foot only and never digs.`);
                     back = count() - (had - tossed);
                 }
             }
