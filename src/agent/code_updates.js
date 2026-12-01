@@ -37,6 +37,27 @@ export const FAIL_WORDS = new RegExp(`${FAILS.source}|${WORKAROUND.source}`, 'i'
 const CLAIM_NOISE = new Set(['fail', 'failure', 'crash', 'broken', 'buggy', 'bug', 'error', 'throw', 'work', 'miss', 'keep',
     'time', 'timed', 'unreliable', 'avoid', 'instead', 'hand', 'manual', 'manually', 'cannot', 'use', 'break', 'never']);
 
+// Short notes on what changed in what his commands do or say, an entry per change that ships
+// ({ id, at, changes: [...] }), written with the change. He is told the ones he hasn't been told,
+// once, at start (takeNewChanges, changesNote), and they go in his log on the TOOLS UPDATED line,
+// so his look-back can retire lessons and memory notes learned from what a command did or said
+// before. Live on 1 Dec at 13:49 a lesson from the "not on that spot" line ("closeness 1 can stop
+// 1.5 blocks short ... Use closeness 2") and a memory note from the "inside the ground
+// (oak_fence_gate)" line ("Don't goto fence/solid tile") would have outlived both lines: nothing
+// in them says a tool fails, so the notes above never flag them.
+export const CHANGES_FILE = path.join(here, 'tool_changes.json');
+export const CHANGES_MAX = 16;
+const CHANGE_CHARS = 400;
+export function readToolChanges(file = CHANGES_FILE) {
+    try {
+        const list = JSON.parse(readFileSync(file, 'utf8'));
+        return Array.isArray(list) ? list.filter(e => e && typeof e.id === 'string' && Array.isArray(e.changes)) : [];
+    } catch (e) {
+        if (existsSync(file)) console.warn(`[updates] could not read ${file}: ${e.message}`);
+        return [];
+    }
+}
+
 export function fingerprint(root = REPO_ROOT, paths = TOOL_PATHS) {
     const files = [];
     const walk = (rel) => {
@@ -178,6 +199,50 @@ export class CodeUpdates {
         } catch (e) {
             console.warn(`[updates] could not save ${this.fp}: ${e.message}`);
         }
+    }
+
+    // The change notes he hasn't been told yet (readToolChanges), now marked told: their changes,
+    // oldest first, at most CHANGES_MAX. A new bot (the first record of all) is told none: nothing he
+    // knows is from before them.
+    takeNewChanges(entries = readToolChanges(), now = Date.now()) {
+        const told = new Set(this.data.told_changes || []);
+        const fresh = entries.filter(e => !told.has(e.id));
+        if (!fresh.length) return [];
+        this.data.told_changes = [...told, ...fresh.map(e => e.id)].slice(-200);
+        if (this.data.current.first && !(this.data.previous || []).length) { this._save(); return []; }
+        const changes = fresh.flatMap(e => e.changes.map(c => clip(c, CHANGE_CHARS))).filter(Boolean).slice(-CHANGES_MAX);
+        // Kept with this build for his look-backs, for his first hours of play from now (changesText):
+        // a change to what a command says can come without new code in the fingerprinted folders, so
+        // the window is its own, not the build's. Notes whose window is over make room.
+        const cur = this.data.current;
+        cur.changes = [...(this._changesShown() ? cur.changes || [] : []), ...changes].slice(-CHANGES_MAX);
+        cur.changes_from = cur.played_ms || 0;
+        cur.changes_at = new Date(now).toISOString();
+        this._save();
+        console.log(`[updates] what changed in his tools since he last played: ${fresh.map(e => e.id).join(', ')} (${changes.length} changes)`);
+        return changes;
+    }
+
+    // What he is told once, at start.
+    changesNote(changes) {
+        return `Your tools were updated since you last played. What changed: ${changes.map((c, i) => `(${i + 1}) ${c}`).join(' ')} `
+            + 'Where a lesson of yours or your memory says otherwise, the change wins.';
+    }
+
+    // For his look-backs (reflection.js), in his first hours of play on this build: what changed, so
+    // lessons and memory notes learned from what a command did or said before can be retired, a
+    // few at each look-back. '' when nothing is listed or the hours are over.
+    changesText() {
+        if (!this._changesShown()) return '';
+        const cur = this.data.current;
+        return `WHAT CHANGED IN HIS TOOLS at ${dayAndTime(Date.parse(cur.changes_at) || this.since)} (notes that came with the update; his lessons and memory notes from before may be learned from what these replaced):\n`
+            + cur.changes.map((c, i) => `${i + 1}. ${c}`).join('\n');
+    }
+
+    // Whether the change notes are still shown: for his first FLAG_PLAY_MS of play since they came.
+    _changesShown() {
+        const cur = this.data.current;
+        return !!cur.changes?.length && (cur.played_ms || 0) - (cur.changes_from || 0) < FLAG_PLAY_MS;
     }
 
     get build() { return this.data.current.hash; }

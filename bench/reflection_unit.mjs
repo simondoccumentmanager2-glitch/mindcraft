@@ -39,6 +39,27 @@ ok(note2 && note2.includes('removed from your memory notes because they were wro
 const r3 = Object.create(Reflection.prototype);
 r3.agent = { learning: { lessons: [{ text: 'l1' }], skills: {}, skillNames() { return []; } }, history: { memory: 'Peaceful server.' } };
 ok(r3.buildPrompt([{ t: '2026-11-30T12:00:00Z', kind: 'player', from: 'simon', text: 'hi' }]).includes('MEMORY NOTES:\nPeaceful server.'), 'the look-back sees the memory notes');
+// The notes that came with an update reach the look-back while his older notes are flagged, so a lesson
+// or memory note learned from what a command did before (live 1 Dec: "inside the ground" for a gate's
+// tile, fixed in 0b04f46) can be retired with the change as its evidence.
+{
+    const { describe } = await import('../src/agent/reflection.js');
+    const changed = 'WHAT CHANGED IN HIS TOOLS at 13:47 UTC on 1 Dec (notes that came with the update; ...):\n1. A gate or door tile is a place to stand.';
+    r3.agent.updates = { changesText: () => changed };
+    const withNotes = r3.buildPrompt([{ t: '2026-12-01T14:00:00Z', kind: 'player', from: 'simon', text: 'hi' }]);
+    ok(withNotes.startsWith(changed + '\n\nCURRENT LESSONS:'), 'the look-back sees what changed in his tools first, while it is flagged');
+    r3.agent.updates = { changesText: () => '' };
+    ok(r3.buildPrompt([{ t: '2026-12-01T14:00:00Z', kind: 'player', from: 'simon', text: 'hi' }]).startsWith('CURRENT LESSONS:'), 'with no notes (or after the window), the prompt is as before');
+    r3.agent.updates = { changesText: () => { throw new Error('bad file'); } };
+    ok(r3.buildPrompt([{ t: '2026-12-01T14:00:00Z', kind: 'player', from: 'simon', text: 'hi' }]).startsWith('CURRENT LESSONS:'), 'a broken notes file never stops a look-back');
+    delete r3.agent.updates;
+    const { readFileSync } = await import('fs');
+    const src = readFileSync(new URL('../src/agent/reflection.js', import.meta.url), 'utf8');
+    ok((src.match(/a change listed under WHAT CHANGED IN HIS TOOLS replaced/g) || []).length === 2, 'wrong lessons and wrong memory both may name a listed change as their evidence');
+    const line = describe({ t: '2026-12-01T13:50:00Z', kind: 'tools_updated', build: 'b', changes: ['gates are opened and left open', 'x'.repeat(200)] });
+    ok(line.includes('TOOLS UPDATED') && line.includes('2 changes: gates are opened and left open | ') && line.length < 400, 'the log line names the changes, each cut short: ' + line.slice(0, 160));
+    ok(describe({ t: '2026-12-01T13:50:00Z', kind: 'tools_updated', build: 'b' }).includes('may be out of date (see what the log shows since)'), 'an update without notes reads as before');
+}
 
 // A long play day keeps its look-backs: 8 a day covered only 4 hours of play (live on 30 Nov the
 // 8th ran at 17:04, and the 3.5 hours after it had none). 16 cover 8 hours at the 30-minute gap.

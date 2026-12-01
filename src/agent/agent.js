@@ -71,8 +71,12 @@ export class Agent {
         this.thinker = new Thinker(this);
         this.orders = new StandingOrders(this); // what friends told him to always or never do, kept across restarts
         this.updates = new CodeUpdates(this); // when the code behind his tools changed, so old "X fails" notes get re-checked
-        if (this.updates.changed)
-            this.experience.record('tools_updated', { build: this.updates.build, previous: this.updates.data.previous?.at(-1)?.hash || null });
+        // What changed in his tools since he last played (tool_changes.json): on the TOOLS UPDATED line
+        // for his look-back, and told to him once his history is loaded.
+        this.tool_changes = this.updates.takeNewChanges();
+        if (this.updates.changed || this.tool_changes.length)
+            this.experience.record('tools_updated', { build: this.updates.build, previous: this.updates.data.previous?.at(-1)?.hash || null,
+                ...(this.tool_changes.length ? { changes: this.tool_changes } : {}) });
         this.practice = new Practice(this);
         this.coder = new Coder(this);
         this.npc = new NPCContoller(this);
@@ -105,6 +109,7 @@ export class Agent {
         this.orders?.reviewOnce();
         // The tool names his notes are read for (code_updates.js).
         await this.updates?.loadToolNames().catch(err => console.warn('[updates]', err.message));
+        if (this.tool_changes?.length) this.history.add('system', this.updates.changesNote(this.tool_changes));
 
         console.log(this.name, 'logging into minecraft...');
         this.bot = initBot(this.name);

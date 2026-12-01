@@ -455,6 +455,23 @@ try {
         check(GL.last_dropped?.text === GATE_PLACE, 'with no goal the oldest least used goes, as before');
     }
     {
+        // Live on 1 Dec at 13:49:22, 41 s into a practice drill, the lesson the drill rehearses went.
+        const TREE = 'A gather job that times out on path-finding in a tree canopy (collectBlocks oak_log) needs a change. Collect fewer logs per call, from trunks you can reach from the ground.';
+        const drillGoal = 'collect 10 oak_log from ground-reachable trunks in batches of 4, craft planks, and check the inventory counts match';
+        const prompt = `Practise on your own (nobody asked for this): ${drillGoal}. First go to your practice spot with !goToCoordinates(10, 64, 10, 2). It is away from your base and your builds: practise only there, and never place or break blocks near your base, your farm or a protected area. Keep it small and use cheap blocks such as dirt or cobblestone.`;
+        ({ agent } = makeAgent());
+        agent.self_prompter = { isStopped: () => false, prompt, origins: [] };
+        agent.practice = { current: { goal: drillGoal, prompt } };
+        const BASE = 'Never break blocks near your base or the farm when a protected area is close; use cheap dirt for practice builds.';
+        const PL = new Learning(agent);
+        PL.lessons = [TREE, BASE, ...Array.from({ length: 28 }, (_, i) => distinct(i))]
+            .map((text, i) => ({ text, confirmed: 1, created: `2026-12-01T12:${String(i).padStart(2, '0')}:00Z` }));
+        const log0 = console.log; console.log = () => {};
+        try { PL.addLesson('When you ask for closeness 1, the walk can stop short; use closeness 2 or more for hops.'); } finally { console.log = log0; }
+        check(PL.lessons.some(l => l.text === TREE) && PL.last_dropped?.text === BASE,
+            `a running drill counts as the goal, by its own words: the lesson it rehearses stays, and one that only shares the practice rules' words goes (${PL.last_dropped?.text?.slice(0, 50)})`);
+    }
+    {
         // Near twins: one goes into the other before a lesson nothing else says, with its counts.
         const T1 = 'Craft beside a placed crafting table; place one first if none is near.';
         const T2 = 'Before crafting tools, place a crafting table nearby first, then craft.';

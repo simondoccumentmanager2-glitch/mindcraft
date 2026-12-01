@@ -8,7 +8,7 @@ import path from 'path';
 // Runs from the repo (Learning keeps its files in ./bots/<name>); test bots live in bots/_unit_*.
 const repo = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 process.chdir(repo);
-const { CodeUpdates, toolClaims, toolsIn, fingerprint, subjectText, FLAG_PLAY_MS } = await import(path.join(repo, 'src/agent/code_updates.js'));
+const { CodeUpdates, toolClaims, toolsIn, fingerprint, subjectText, FLAG_PLAY_MS, readToolChanges, CHANGES_FILE, CHANGES_MAX } = await import(path.join(repo, 'src/agent/code_updates.js'));
 const { StandingOrders, readFriendLines, BACKFILL_MS } = await import(path.join(repo, 'src/agent/standing_orders.js'));
 const { Learning } = await import(path.join(repo, 'src/agent/learning.js'));
 const { describe } = await import(path.join(repo, 'src/agent/reflection.js'));
@@ -376,6 +376,63 @@ ok(describe({ t: '2026-12-01T08:11:40Z', kind: 'tools_updated', build: 'aaaa' })
     }
     const pp2 = (await import(path.join(repo, 'src/models/prompter.js'))).Prompter.prototype;
     ok(typeof pp2.turnNotes === 'function', 'his goal turns read originText (prompter.turnNotes)');
+}
+
+// ---------- notes on what changed in his tools ----------
+// Live on 1 Dec at 13:49 a lesson from the "not on that spot" line ("closeness 1 can stop 1.5 blocks
+// short ... Use closeness 2") and a memory note from the "inside the ground (oak_fence_gate)" line
+// would have outlived both lines: nothing in them says a tool fails.
+{
+    const shipped = readToolChanges();
+    ok(shipped.length >= 3 && shipped.every(e => typeof e.id === 'string' && !isNaN(Date.parse(e.at)) && e.changes.length && e.changes.every(c => typeof c === 'string' && c.length > 20 && c.length <= 400)),
+        `the notes shipped with the code read, each with an id, a time and its changes (${CHANGES_FILE.split('/').slice(-3).join('/')}: ${shipped.map(e => e.id).join(', ')})`);
+    ok(shipped.some(e => e.changes.some(c => c.includes('within the closeness asked'))) && shipped.some(e => e.changes.some(c => c.includes('inside the ground'))),
+        'they say what replaced the two lines the live lesson and memory note came from');
+    const entries = [{ id: 'aaa1', at: '2026-12-01T13:31:03Z', changes: ['Walk distances are measured from the middle of the block; a walk within the closeness asked says so.'] },
+        { id: 'bbb2', at: '2026-12-01T13:47:11Z', changes: ["A fence gate's tile is a place to stand: a walk to it no longer says the spot is inside the ground."] }];
+    const agent = agentWith({ lessons: [{ text: 'When you ask for closeness 1, the walk can stop about 1.5 blocks short and count as not arrived. Use closeness 2 or more.', created: OLD }] });
+    writeFileSync(path.join(agent.folder, 'tool_builds.json'), JSON.stringify({ current: { hash: 'old1', since: OLD, played_ms: 0, runs: {} }, previous: [] }));
+    const u = await quiet(() => new CodeUpdates(agent, { dir: agent.folder, hash: 'new1', now: T0 }));
+    const told = await quiet(() => u.takeNewChanges(entries));
+    ok(told.length === 2 && told[0].startsWith('Walk distances') && told[1].startsWith("A fence gate's tile"), 'the changes he has not been told, oldest first');
+    const note = u.changesNote(told);
+    ok(note.startsWith('Your tools were updated since you last played. What changed: (1) Walk distances are measured') && note.includes('(2) A fence gate') && note.endsWith('Where a lesson of yours or your memory says otherwise, the change wins.'),
+        'he is told once, in his conversation: ' + note.slice(0, 90));
+    const text = u.changesText();
+    ok(text.startsWith('WHAT CHANGED IN HIS TOOLS at ') && text.includes('\n1. Walk distances') && text.includes('\n2. A fence gate'), 'his look-backs get them while notes from before are flagged');
+    ok((await quiet(() => u.takeNewChanges(entries))).length === 0, 'each is told once');
+    const again = await quiet(() => new CodeUpdates(agent, { dir: agent.folder, hash: 'new1', now: T0 + 60000 }));
+    ok((await quiet(() => again.takeNewChanges(entries))).length === 0 && again.changesText().includes('2. A fence gate'), 'a restart on the same build tells none again, and its look-backs still get them');
+    again.data.current.played_ms = FLAG_PLAY_MS;
+    ok(again.changesText() === '', 'after his first hours on the build, the look-backs no longer get them');
+    const next = await quiet(() => new CodeUpdates(agent, { dir: agent.folder, hash: 'new2', now: T0 + 7200000 }));
+    ok(next.changesText() === '' && (await quiet(() => next.takeNewChanges([...entries, { id: 'ccc3', at: '2026-12-01T15:00:00Z', changes: ['!useOn puts back what he held.'] }]))).join() === '!useOn puts back what he held.',
+        'a new build lists only what is new since');
+    // A change to what a command says can ship without new code in the fingerprinted folders (the
+    // "You now hold X" line is in the agent's own code): notes that come on a build he has played
+    // for hours still get their first hours in his look-backs, and the old ones make room.
+    {
+        const stale = agentWith({ lessons: [] });
+        writeFileSync(path.join(stale.folder, 'tool_builds.json'), JSON.stringify({ current: { hash: 'same', since: OLD, played_ms: FLAG_PLAY_MS + 3600000, runs: {}, changes: ['an old note'], changes_from: 0 }, previous: [{ hash: 'older', since: OLD, until: OLD }], told_changes: ['old0'] }));
+        const s = await quiet(() => new CodeUpdates(stale, { dir: stale.folder, hash: 'same', now: T0 }));
+        ok(!s.changed && s.changesText() === '', 'notes from before, past their hours, are not shown');
+        const got = await quiet(() => s.takeNewChanges([{ id: 'old0', at: OLD, changes: ['an old note'] }, { id: 'hand1', at: '2026-12-01T13:47:11Z', changes: ['Results say when an action changed what is in his hand.'] }], T0));
+        const t2 = s.changesText();
+        ok(got.length === 1 && t2.includes('\n1. Results say when an action changed what is in his hand.') && !t2.includes('an old note'), 'new notes on the same build are shown, without the old ones: ' + t2.split('\n')[1]);
+        s.data.current.played_ms += FLAG_PLAY_MS - 60000;
+        ok(s.changesText().includes('Results say'), 'for his first hours of play from when they came');
+        s.data.current.played_ms += 60000;
+        ok(s.changesText() === '', 'and no longer after');
+    }
+    const many = Array.from({ length: 30 }, (_, i) => ({ id: `m${i}`, at: OLD, changes: [`Change number ${i} to what a command says.`] }));
+    ok((await quiet(() => next.takeNewChanges(many))).length === CHANGES_MAX && next.data.current.changes.length === CHANGES_MAX, `at most ${CHANGES_MAX}, the newest`);
+    const fresh = agentWith({ lessons: [] });
+    const nu = await quiet(() => new CodeUpdates(fresh, { dir: fresh.folder, hash: 'zzz9', now: T0 }));
+    ok((await quiet(() => nu.takeNewChanges(entries))).length === 0 && nu.changesText() === '' && (nu.data.told_changes || []).length === 2,
+        'a new bot (the first record of all) is told none, and they count as told');
+    ok(describe({ t: '2026-12-01T14:00:05.000Z', kind: 'tools_updated', build: 'new1', changes: told }).includes('TOOLS UPDATED: the code behind his commands changed here (2 changes: Walk distances are measured')
+        && describe({ t: '2026-12-01T14:00:05.000Z', kind: 'tools_updated', build: 'new1', changes: told }).includes('or that was learned from what a command did or said that changed, may be out of date'),
+        'his log line says how many changed and what, shortly');
 }
 
 console.log(bad ? `\n${bad} problem(s)` : '\nAll update and first-start checks passed');

@@ -1121,7 +1121,13 @@ or nothing general can be learned, end with LESSON: NONE.`;
     // the oldest that hadn't come up yet: at 3 new lessons a look-back, an unused lesson lived an hour.
     _makeRoom(lesson) {
         const sp = this.agent?.self_prompter;
-        const goal = sp && !sp.isStopped?.() ? [sp.prompt, ...(sp.origins || []).map(o => o.said)].join(' ') : '';
+        // A practice drill is a goal too: its own words, not the rules about where to practise (live
+        // on 1 Dec at 13:49:22, 41 s into a drill to "collect 10 oak_log from ground-reachable
+        // trunks in batches of 4", the lesson it rehearses was the one that went).
+        const drill = this.agent?.practice?.current;
+        const goal = !sp || sp.isStopped?.() ? ''
+            : drill && sp.prompt === drill.prompt ? String(drill.goal || '')
+            : [sp.prompt, ...(sp.origins || []).map(o => o.said)].join(' ');
         const keep = goal ? goalLessons(this.lessons.map(l => l.text), goal) : new Set();
         let pool = this.lessons.map((_, i) => i).filter(i => !keep.has(i));
         if (!pool.length) pool = this.lessons.map((_, i) => i);

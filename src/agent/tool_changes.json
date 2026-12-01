@@ -1,0 +1,34 @@
+[
+  {
+    "id": "09886a7",
+    "at": "2026-12-01T13:31:03Z",
+    "changes": [
+      "Walk distances are measured from the middle of the block. A walk that ends within the closeness asked says \"You are 1.1 blocks from (...), within the closeness asked (1)\"; before, a hop often said \"Stopped 1.6 blocks from (...), not on that spot\" though it was close enough.",
+      "A walk to a spot in or over water 2 or more blocks deep goes to the nearest dry ground within 8 blocks and says so. A walk never ends with his head under water and never waits for a follower in water.",
+      "goToSurface says \"Reached open ground\" only once he is up on it.",
+      "Creatures he worked with are known again after a restart or a chunk reload. A creature that follows the food in his hand counts as following him, whether he fed it or not.",
+      "The CREATURES line says \"kept up\" or \"was following you and fell behind\" only for creatures that were following him when he set off; one that wasn't says once that it was not following him when he set off.",
+      "A search for a kind of creature he was leading, while it is out of view, says where it was last seen, and the first search doesn't walk him to a different one.",
+      "A walk that fails inside another action (picking up, breaking, placing, tilling, activating, going to a player) says \"Could not get to X: why\" instead of \"!!Code threw exception!!\", and \"Took to long to decide path\" reads \"no way there was found in time\".",
+      "!collectBlocks stops when told to, and gives up on a block after 60 s.",
+      "!whereSeen for blocks it doesn't keep track of (grass_block, stone, dirt...) says so, instead of saying he has not seen any.",
+      "getOut counts bobbing just above the water as being in water."
+    ]
+  },
+  {
+    "id": "3f5eb8b",
+    "at": "2026-12-01T13:41:17Z",
+    "changes": [
+      "!think can be used again once he has run as many commands as his plan has steps (or each command its steps name), not only 5 minutes after the last one; a refusal names the steps not run yet."
+    ]
+  },
+  {
+    "id": "0b04f46",
+    "at": "2026-12-01T13:47:11Z",
+    "changes": [
+      "A fence gate's or door's tile is a place to stand: a walk to it no longer says the spot is \"inside the ground\", and a closed gate or door on the way is opened, left open, and the result says so.",
+      "!useOn puts back what he held before it.",
+      "The INVENTORY CHANGES line says \"You now hold X in your hand (you held Y when this action began)\" when an action changed what is in his hand."
+    ]
+  }
+]
