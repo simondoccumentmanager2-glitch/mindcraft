@@ -71,14 +71,16 @@ function inView(bot, target) {
     return len === 0 || !bot.world.raycast(eye, d.scaled(1 / len), len);
 }
 
-function spotForTempBlock(bot, distance) {
+export function spotForTempBlock(bot, distance) {
     // The nearest free spot on solid ground. Preferred: one outside the protected areas that Yosi
     // can use from where he stands, so that he doesn't walk to put it down, craft or take it back
     // (placeBlock steps away from a spot closer than 1.1, and the others walk beyond 4).
     // Otherwise the nearest free spot, as before.
+    // A spot at the level of his feet first: its drop lands where he can walk to it. Live on 1 Dec at
+    // 14:02 the table went on a pit's rim above him, and when it was broken he couldn't get to it.
     const feet = bot.entity.position;
     const spots = bot.findBlocks({ matching: b => b && b.name === 'air', maxDistance: distance, count: 1000 });
-    let nearest = null;
+    let nearest = null, usable = null;
     for (const spot of spots) {
         const below = bot.blockAt(spot.offset(0, -1, 0));
         if (!below || below.boundingBox !== 'block' || !below.diggable || below.drops.length === 0
@@ -89,9 +91,10 @@ function spotForTempBlock(bot, distance) {
         if (protectedAreaAt(spot) || d > 4 || d < 1.1 || spot.distanceTo(feet.offset(0, 1, 0)) < 1.1
                 || !inView(bot, spot.offset(0.5, 0.05, 0.5)))
             continue;
-        return spot;
+        if (spot.y === Math.floor(feet.y + 0.2)) return spot;
+        if (!usable) usable = spot;
     }
-    return nearest;
+    return usable ?? nearest;
 }
 
 async function putDownTempBlock(bot, name, distance, job) {
@@ -149,7 +152,7 @@ async function pickUpDropsAt(bot, pos, known, name, before) {
     return gotIt();
 }
 
-async function takeBackTempBlock(bot, pos, name) {
+export async function takeBackTempBlock(bot, pos, name) {
     // Breaks the block put down at pos and picks it up. Returns true if it is back in the inventory.
     const where = `(${pos.x}, ${pos.y}, ${pos.z})`;
     const stillThere = (why) => {
@@ -164,9 +167,20 @@ async function takeBackTempBlock(bot, pos, name) {
         return false;
     }
     // With no room for it, breaking it would leave it on the ground, where items vanish after 5 minutes.
-    if (bot.game.gameMode !== 'creative' && !bot.modes.isOn('cheat') && bot.inventory.emptySlotCount() === 0
-            && !bot.inventory.items().some(it => it.name === name && it.count < it.stackSize))
-        return stillThere('My inventory is full, so I left it standing.');
+    // One free slot is no room either with other items lying near it: walking there picks them up
+    // first. Live on 1 Dec at 14:02 a table was broken and left on the ground, and he spent turns
+    // chasing it. Left standing it is no failure, so no FAILED line: it is there to take back.
+    if (bot.game.gameMode !== 'creative' && !bot.modes.isOn('cheat')
+            && !bot.inventory.items().some(it => it.name === name && it.count < it.stackSize)) {
+        const free = bot.inventory.emptySlotCount();
+        const center = pos.offset(0.5, 0.5, 0.5);
+        const litter = Object.values(bot.entities || {}).filter(e => e?.name === 'item' && e.position?.distanceTo(center) <= 4).length;
+        if (free === 0 || (free === 1 && litter > 0)) {
+            log(bot, `Left the ${name} I put down standing at ${where}: ${free === 0 ? 'your inventory is full'
+                : `your inventory has 1 free slot, and ${litter} other item${litter === 1 ? ' lies' : 's lie'} on the ground near it, which walking there would pick up first`}, so breaking it now would leave it on the ground. It stays there to take back when you have room.`);
+            return false;
+        }
+    }
     const before = world.getInventoryCounts(bot)[name] || 0;
     const known = new Set(Object.values(bot.entities).filter(e => e.name === 'item').map(e => e.id));
     try {
@@ -1135,7 +1149,9 @@ async function placeBlockRaw(bot, blockType, x, y, z, placeOn='bottom', dontChea
         log(bot, `${blockType} already at ${targetBlock.position}.`);
         return false;
     }
-    const empty_blocks = ['air', 'water', 'lava', 'grass', 'short_grass', 'tall_grass', 'snow', 'dead_bush', 'fern'];
+    // Air, liquids, and the game's replaceable blocks (grass, leaf litter, snow layers...): a placed
+    // block goes into their spot, so they are no block in the way and nothing to place against.
+    const empty_blocks = { includes: (name) => ledger.isEmptyBlock(name) };
     if (!empty_blocks.includes(targetBlock.name)) {
         log(bot, `${targetBlock.name} in the way at ${targetBlock.position}.`);
         const removed = await breakBlockAt(bot, x, y, z);
@@ -1169,16 +1185,21 @@ async function placeBlockRaw(bot, blockType, x, y, z, placeOn='bottom', dontChea
     }
     dirs.push(...Object.values(dir_map).filter(d => !dirs.includes(d)));
 
+    let soft = null; // a replaceable block next to the spot: placing against it would put the block in its place
     for (let d of dirs) {
         const block = bot.blockAt(target_dest.plus(d));
+        if (!block) continue;
         if (!empty_blocks.includes(block.name)) {
             buildOffBlock = block;
             faceVec = new Vec3(-d.x, -d.y, -d.z); // invert
             break;
         }
+        if (!soft && ledger.isSoftBlock(block.name)) soft = block;
     }
     if (!buildOffBlock) {
-        log(bot, `Cannot place ${blockType} at ${targetBlock.position}: nothing to place on.`);
+        const p = soft?.position;
+        log(bot, `Cannot place ${blockType} at ${targetBlock.position}: nothing to place on` + (soft
+            ? ` (the ${soft.name} at (${p.x}, ${p.y}, ${p.z}) holds nothing up: a block placed against it goes into its spot).` : '.'));
         return false;
     }
 
@@ -3089,9 +3110,19 @@ async function useToolOnce(bot, toolName, targetName) {
         if (targetName === 'water' || targetName === 'lava') {
             // we want to get liquid source blocks, not flowing blocks
             // so search for blocks with metadata 0 (not flowing)
-            let blocks = world.getNearestBlocksWhere(bot, block => block.name === targetName && block.metadata === 0, 64, 1);
+            // A bucket taking one leaves protected areas alone, as collecting does. Live on 1 Dec at
+            // 13:58 he scooped the only water of the garden he had protected at 13:56.
+            const taking = toolName === 'bucket';
+            let blocks = world.getNearestBlocksWhere(bot, block => block.name === targetName && block.metadata === 0, 64, taking ? 64 : 1);
+            const passed = taking ? blocks.filter(b => protectedAreaAt(b.position)) : [];
+            if (passed.length) {
+                blocks = blocks.filter(b => !protectedAreaAt(b.position));
+                const me = bot.entity.position, q = passed[0].position;
+                if (!blocks.length || q.distanceTo(me) < blocks[0].position.distanceTo(me))
+                    log(bot, `Passed over the ${targetName} at (${q.x}, ${q.y}, ${q.z}) inside the protected area ${protectedAreaAt(q).name}: a bucket doesn't take it from there.`);
+            }
             if (blocks.length === 0) {
-                log(bot, `Could not find any source ${targetName}.`);
+                log(bot, `Could not find any source ${targetName}${passed.length ? ' outside protected areas' : ''}.`);
                 return false;
             }
             block = blocks[0];
@@ -3167,6 +3198,8 @@ async function useToolOnce(bot, toolName, targetName) {
         log(bot, `Could not equip ${toolName}.`);
         return false;
     }
+    const area = toolName === 'bucket' ? protectedAreaAt(block.position) : null;
+    if (area) log(bot, `The ${block.name} at (${block.position.x}, ${block.position.y}, ${block.position.z}) is inside the protected area ${area.name}: taking it takes it out of that area.`);
     if (toolName.includes('bucket')) {
         await bot.activateItem();
     }
@@ -3266,9 +3299,7 @@ export async function breakBlockAt(bot, x, y, z) {
         const pos = new Vec3(Math.floor(x), Math.floor(y), Math.floor(z));
         const before = bot.blockAt(pos)?.name;
         const what = `break ${before ?? 'block'}`;
-        if (before && ledger.isEmptyBlock(before) && before !== 'grass' && before !== 'short_grass'
-                && before !== 'tall_grass' && before !== 'snow' && before !== 'dead_bush'
-                && before !== 'fern' && before !== 'large_fern') {
+        if (before && ledger.isEmptyBlock(before) && !ledger.isSoftBlock(before)) {
             await breakBlockAtRaw(bot, x, y, z); // keeps its "Skipping" message
             if (top) ledger.record(bot, 'already', what, pos);
             return false;
@@ -3843,8 +3874,11 @@ export async function buildPlan(bot, plan, timeLimitSeconds=600, onlyEmpty=false
         (Object.keys(missing).length ? ` Short of: ${Object.entries(missing).map(([i, n]) => `${n} ${i}`).join(', ')}.` : ''));
 
     if (all.length === 0) {
-        check(bot, 'nothing to fill: every spot already has a block', true, `${kept.length} kept`);
-        return { done: true, total: 0, left: [], missing, kept };
+        // Every spot holds another block: none got what was asked for, so this is no pass. Live on
+        // 1 Dec at 13:55 "GOAL CHECK PASS: nothing to fill" came with no fence placed.
+        if (kept.length) check(bot, `none of the ${kept.length} spots got ${[...new Set(kept.map(k => k.block))].join(', ')}: each already holds another block, and this fill only fills empty spots`, false, `${kept.length} kept`);
+        else check(bot, 'nothing to fill: the plan has no spots', true, '0 spots');
+        return { done: kept.length === 0, total: 0, left: [], missing, kept };
     }
     const deadline = Date.now() + timeLimitSeconds * 1000;
     const lastReason = new Map();

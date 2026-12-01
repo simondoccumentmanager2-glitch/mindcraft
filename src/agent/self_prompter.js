@@ -240,11 +240,12 @@ export class SelfPrompter {
         }
     }
 
-    async stopLoop() {
+    async stopLoop(why = '') {
         // you can call this without await if you don't need to wait for it to finish
         if (this.interrupt)
             return;
-        console.log('stopping self-prompt loop')
+        console.log('stopping self-prompt loop' + (why ? `: ${why}` : ''))
+        this.stop_why = why; // said when a reply's command is dropped because of it (Agent.interruptWhy)
         this.interrupt = true;
         while (this.loop_active) {
             await new Promise(r => setTimeout(r, 500));
@@ -253,6 +254,7 @@ export class SelfPrompter {
     }
 
     async stop(stop_action=true) {
+        if (!this.interrupt) this.stop_why = 'your goal was stopped';
         this.interrupt = true;
         if (stop_action)
             await this.agent.actions.stop();
@@ -261,6 +263,7 @@ export class SelfPrompter {
     }
 
     async pause() {
+        if (!this.interrupt) this.stop_why = 'your goal was paused';
         this.interrupt = true;
         await this.agent.actions.stop();
         this.stopLoop();
@@ -274,7 +277,7 @@ export class SelfPrompter {
     handleUserPromptedCmd(is_self_prompt, is_action) {
         // if a user messages and the bot responds with an action, stop the self-prompt loop
         if (!is_self_prompt && is_action) {
-            this.stopLoop();
+            this.stopLoop('a friend\'s message came in, and you ran a command for it');
             // this stops it from responding from the handlemessage loop and the self-prompt loop at the same time
         }
     }

@@ -601,7 +601,13 @@ export class Agent {
                     continue;
                 }
 
-                if (checkInterrupt()) break;
+                if (checkInterrupt()) {
+                    // The command is in his history above, but it never ran: say so, and why. Live on
+                    // 1 Dec at 13:54:29 a !fillBox was dropped when the item_collecting mode took over,
+                    // nothing told him, and he went on as if it had run.
+                    this.history.add('system', `${command_name} did not run: ${this.interruptWhy(self_prompt, source)}. Nothing was done; send it again if you still want it.`);
+                    break;
+                }
                 this.self_prompter.handleUserPromptedCmd(self_prompt, isAction(command_name));
 
                 if (settings.show_command_syntax === "full") {
@@ -650,6 +656,14 @@ export class Agent {
         }
 
         return used_command;
+    }
+
+    // Why a reply's command was dropped before it ran (see checkInterrupt in handleMessage).
+    interruptWhy(self_prompt, source) {
+        if (this.self_prompter.shouldInterrupt(self_prompt)) return this.self_prompter.stop_why || 'your goal loop was stopped';
+        if (this.shut_up) return 'you were told to be quiet';
+        if (convoManager.responseScheduledFor(source)) return `a new message from ${source} came in, and you answer that one instead`;
+        return 'it was cut off';
     }
 
     async routeResponse(to_player, message) {

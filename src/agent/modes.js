@@ -375,7 +375,7 @@ export function modeReport(bot, start) {
 
 async function execute(mode, agent, func, timeout=-1) {
     if (agent.self_prompter.isActive())
-        agent.self_prompter.stopLoop();
+        agent.self_prompter.stopLoop(`the ${mode.name} mode took over`);
     let interrupted_action = agent.actions.currentActionLabel;
     mode.active = true;
     const start = agent.bot.entity.position.clone();

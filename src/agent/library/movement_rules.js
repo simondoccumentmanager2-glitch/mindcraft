@@ -16,6 +16,7 @@ const KEEP_OFF_FARM = 10; // walking on farmland still possible when there is no
 // jumping it: on 1 Dec three farmland blocks beside the hole at (-642,63,-777) turned to dirt
 // during a harvest, and parkour jumps had cost no more than a step (they missed KEEP_OFF_FARM).
 const TRAMPLE = 50;
+const OWN_BLOCK = 40;      // digging through a block he put there: the last choice short of forbidden
 const UNDER_WATER = 4;    // per block of a path with water over it, so a path through deep water is the last choice
 const WATERY = new Set(['water', 'bubble_column', 'seagrass', 'tall_seagrass', 'kelp', 'kelp_plant']);
 
@@ -65,6 +66,11 @@ export function safeMovements(bot, { breakCrops = false } = {}) {
         const above = bot.blockAt(b.position.offset(0, 1, 0));
         return above && PLACED.test(above.name) ? FORBIDDEN : 0;
     });
+    // Blocks that appeared around him during his own earlier actions (what he built) cost more to
+    // dig through, so a path or a climb out goes another way when there is one. Live on 1 Dec at
+    // 13:58 getOut broke a plank of the well ring he had just built.
+    m.exclusionAreasBreak.push((b) => (b?.position
+        && bot.placed_by_me?.get(`${b.position.x},${b.position.y},${b.position.z}`) === b.name) ? OWN_BLOCK : 0);
     m.exclusionAreasPlace.push((b) => {
         if (!b || !b.position) return 0;
         if (protectedAreaAt(b.position) || FARM.has(b.name)) return FORBIDDEN;

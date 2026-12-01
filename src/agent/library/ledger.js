@@ -1,5 +1,6 @@
 import { Vec3 } from 'vec3';
 import * as creatures from './creatures.js';
+import { protectedAreaAt } from './protected_areas.js';
 
 // The result ledger: every world-changing skill (place, break, till, collect, craft, smelt, move)
 // records whether the world really changed, checked with bot.blockAt / the inventory afterwards,
@@ -7,12 +8,25 @@ import * as creatures from './creatures.js';
 // action's output, so Yosi and the code loop see the truth even when generated code ignores the
 // return values. Goal checks written with skills.check() land here too.
 
-const EMPTY = new Set(['air', 'cave_air', 'void_air', 'water', 'lava', 'grass', 'short_grass', 'tall_grass',
-    'snow', 'dead_bush', 'fern', 'large_fern']);
+// Air, liquids and the like: nothing there to break or to build on.
+const NOTHING = new Set(['air', 'cave_air', 'void_air', 'water', 'lava', 'bubble_column', 'light', 'structure_void']);
+// The game's replaceable blocks (its "replaceable" block tag): a block placed into one's spot replaces
+// it, and a block placed against one goes into its spot, so they hold nothing up. Fills count them as
+// empty. Live on 1 Dec at 13:55 a fill took leaf litter for blocks ("every spot already has a block")
+// and passed with no fence placed; at 13:56 a fence placed on leaf litter went into it, a block lower.
+const SOFT = new Set(['grass', 'short_grass', 'tall_grass', 'fern', 'large_fern', 'dead_bush', 'bush',
+    'short_dry_grass', 'tall_dry_grass', 'seagrass', 'tall_seagrass', 'vine', 'glow_lichen', 'resin_clump',
+    'snow', 'leaf_litter', 'crimson_roots', 'warped_roots', 'nether_sprouts', 'hanging_roots', 'fire', 'soul_fire']);
+const EMPTY = new Set([...NOTHING, ...SOFT]);
 const MAX_LISTED = 6;
 
 export function isEmptyBlock(name) {
     return EMPTY.has(name);
+}
+
+// A replaceable plant, snow layer or fire: empty for building, but there is something to break.
+export function isSoftBlock(name) {
+    return SOFT.has(name);
 }
 
 function entries(bot) {
@@ -102,10 +116,22 @@ function watchChanges(bot) {
     });
 }
 
+// A water or lava source: a bucket that takes one or puts one down changes the world; water that
+// spreads or dries up around it does not. Live on 1 Dec at 13:58 he scooped the only water of the
+// garden he had protected, and no WORLD CHANGES line showed it go.
+function isSource(b) {
+    if (b?.name !== 'water' && b?.name !== 'lava') return false;
+    let level = null;
+    try { level = b.getProperties?.()?.level; } catch { /* no properties */ }
+    if (level == null) level = b.metadata;
+    return Number(level) === 0;
+}
+
 export function noteChange(bot, oldBlock, newBlock) {
     if (!oldBlock || !newBlock?.position || !bot._changes || !bot.entity?.position) return;
     const from = oldBlock.name, to = newBlock.name;
-    if (from === to || (FLOWING.has(from) && FLOWING.has(to))) return; // growth, door states, flowing water
+    if (from === to) return; // growth, door states
+    if (FLOWING.has(from) && FLOWING.has(to) && !isSource(oldBlock) && !isSource(newBlock)) return; // flowing water
     const p = newBlock.position;
     if (bot.entity.position.distanceTo(new Vec3(p.x + 0.5, p.y + 0.5, p.z + 0.5)) > CHANGE_REACH) return;
     const key = `${p.x},${p.y},${p.z}`;
@@ -130,7 +156,9 @@ export function changesText(bot) {
     const add = (label, c) => { if (!groups.has(label)) groups.set(label, []); groups.get(label).push(c); };
     const mine = new Map();
     for (const c of ch) {
-        if (empty(c.from)) add(`new|${c.to}`, c);
+        // A block put where there was air, or into a plant's spot, is new; a block or a plant
+        // that goes is gone (a plant gone used to read "new air").
+        if (AIRISH.has(c.from) || (empty(c.from) && !empty(c.to))) add(`new|${c.to}`, c);
         else if (empty(c.to)) add(`gone|${c.from}`, c);
         else add(`changed|${c.from} to ${c.to}`, c);
         const key = `${c.x},${c.y},${c.z}`;
@@ -159,12 +187,35 @@ export function changesText(bot) {
     let body = render(MAX_LISTED);
     if (body.length > 500) body = render(2);
     let out = `\nWORLD CHANGES within ${CHANGE_REACH} blocks of you during this action (from the server): ${body}.`;
+    out += protectedText(ch, empty);
     if (mine.size) {
         const n = [...mine.values()].reduce((a, l) => a + l.length, 0);
         out += `\n${n} of the blocks that are gone or changed had appeared during your own earlier actions: `
             + [...mine.entries()].map(([name, list]) => `${list.length} ${name} ${at(list, MAX_LISTED)}`).join('; ') + '.';
     }
     return out;
+}
+
+const AIRISH = new Set(['air', 'cave_air', 'void_air']);
+
+// Blocks gone or changed inside his protected areas, whatever did it (a bucket, a clear, a fill
+// with air, a climb out): on the WORLD CHANGES line, so he sees what it undid. Live on 1 Dec at
+// 13:58 a bucket took the protected garden's only water and nothing said so.
+function protectedText(ch, empty) {
+    const byArea = new Map();
+    let n = 0;
+    for (const c of ch) {
+        const liquid = c.from === 'water' || c.from === 'lava'; // a source (others aren't recorded)
+        if (AIRISH.has(c.from) || (empty(c.from) && !liquid)) continue; // building in it, or a plant
+        const area = protectedAreaAt(c);
+        if (!area) continue;
+        n++;
+        if (!byArea.has(area.name)) byArea.set(area.name, []);
+        byArea.get(area.name).push(`${c.from} ${empty(c.to) ? 'gone' : `now ${c.to}`} at (${c.x},${c.y},${c.z})`);
+    }
+    if (!n) return '';
+    const parts = [...byArea].map(([name, l]) => `${name}: ${l.slice(0, 4).join(', ')}${l.length > 4 ? ` and ${l.length - 4} more` : ''}`);
+    return ` ${n} of these ${n === 1 ? 'is' : 'are'} inside areas you protected to keep as they are (${parts.join('; ')}).`;
 }
 
 function fmtPos(pos) {
