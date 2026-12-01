@@ -48,5 +48,16 @@
     "changes": [
       "When a friend's standing order asks for something to be done after an action (like replanting after chopping a tree), the result of each such action now ends with that order and asks for it to be done before the next job."
     ]
+  },
+  {
+    "id": "97952fe",
+    "at": "2026-12-01T15:05:00Z",
+    "changes": [
+      "New !lookAtArea(x1,y1,z1,x2,y2,z2,question): real pictures of an area from outside, from the north-west, north-east, south-west and south-east, above it, and an answer to your question about how it looks. You don't have to walk there. About half a cent a look, 40 looks a day.",
+      "New !viewArea(x1,y1,z1,x2,y2,z2): free text views of an area up to 40 across and 32 high: from above (with the height of each top block) and from the north, south, east and west, each cell the nearest block from that side. !scan still shows every block level by level.",
+      "!lookAtPosition and !lookAtPlayer now work: they take a real picture from your own eyes and describe it (about half a cent each, counted in the same 40 a day).",
+      "A block name can say its state the way the game writes it: \"oak_stairs[facing=east,half=top]\", \"spruce_log[axis=x]\", \"oak_slab[type=top]\". placeBlock and buildPlan place it that way and pass only when the world shows that state. If a block type comes out turned wrong, he takes it down, places it again, and remembers how that block turns.",
+      "New world.comparePlan(bot, plan) for code: checks a design against the world without changing anything, and lists the spots right, missing, wrong (another block, or the right block in the wrong state), and solid blocks inside the design's box that the design doesn't have."
+    ]
   }
 ]
