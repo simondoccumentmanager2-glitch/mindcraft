@@ -26,9 +26,20 @@
     "id": "0b04f46",
     "at": "2026-12-01T13:47:11Z",
     "changes": [
-      "A fence gate's or door's tile is a place to stand: a walk to it no longer says the spot is \"inside the ground\", and a closed gate or door on the way is opened, left open, and the result says so.",
+      "A fence gate's or door's tile is a place to stand: a walk to it no longer says the spot is \"inside the ground\". A walk to a closed one opens it, leaves it open, and says so.",
       "!useOn puts back what he held before it.",
       "The INVENTORY CHANGES line says \"You now hold X in your hand (you held Y when this action began)\" when an action changed what is in his hand."
+    ]
+  },
+  {
+    "id": "6af23bc",
+    "at": "2026-12-01T14:18:12Z",
+    "changes": [
+      "Leaf litter, short grass, snow layers, vines and the game's other replaceable blocks count as empty spots for fills and placing: a block placed there replaces them, and they are never placed against. A fill whose every spot already holds another block is a FAIL that says so, not a PASS.",
+      "A bucket takes the nearest water or lava outside protected areas and says which one it passed over. Water and lava sources taken or put down show on the WORLD CHANGES line, and that line names any change inside a protected area.",
+      "Walks, getOut and unstuck dig through blocks he placed himself only when there is no other way.",
+      "A crafting table put down for a craft goes at his feet level when it can, and is left standing, with no FAILED line, when there is no room to take it back.",
+      "A command in his reply that was dropped before it ran (a mode took over, or a new message came in) is followed by \"!X did not run: why\"."
     ]
   }
 ]
