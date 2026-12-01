@@ -6,6 +6,25 @@ export const DONE_MS = 3 * 60 * 60 * 1000; // a friend's praise is shown as a fi
 const DONE_MAX = 4;
 const ORIGINS_MAX = 3;           // a friend's messages that gave or changed the goal, kept with it
 const ORIGIN_DRIFT_MS = 2 * 60 * 1000; // a goal he rewrote this long after a friend's words shows those words
+// Words in a friend's ask that only the friend can judge: their taste, or a job left open to him. Live
+// on 1 Dec Backcraft_ asked at 13:54 to "build a lot of stuff. you decide. you have to make sure i love
+// it"; at 14:05:50 he ended the goal himself, "all six builds done, each scanned and protected",
+// without showing him or asking, and Simon found the builds awful.
+export const TASTE_WORDS = /\b(?:love[sd]?|like[sd]? it|enjoy|happy with|impress\w*|beautiful|pretty|nice|cool|awesome|amazing|epic|good[- ]looking|look(?:s|ing)? (?:good|great|nice)|make it good|fancy|cozy|cosy|you decide|whatever you want|your choice|up to you|surprise me|a lot of|lots of|as (?:many|much) as you)\b/gi;
+// After he is told to show a friend and ask, !endGoal is held again while they haven't answered, at
+// most this often and for this long: then he may end it (they may be away) and tell them it's ready.
+const TASTE_AGAIN_MS = 60 * 1000;
+const TASTE_WAIT_MS = 5 * 60 * 1000;
+
+// The words in text that only the friend who said them can judge, each once.
+export function tasteWords(text) {
+    const out = [];
+    for (const m of String(text || '').matchAll(TASTE_WORDS)) {
+        const w = m[0].toLowerCase();
+        if (!out.includes(w)) out.push(w);
+    }
+    return out;
+}
 export class SelfPrompter {
     constructor(agent) {
         this.agent = agent;
@@ -119,16 +138,34 @@ export class SelfPrompter {
 
     // Before !endGoal: the friends' words for the goal, to check each part is done. Once per goal.
     // Returns the note (the command is held, like a lesson check), or null.
-    endNote() {
+    // A goal whose words ask for what only the friend can judge (tasteWords) is held again while
+    // they haven't answered since, every TASTE_AGAIN_MS for TASTE_WAIT_MS at most.
+    endNote(now = Date.now()) {
         if (this.state === STOPPED || !this.origins.length) return null;
         const key = `${this.prompt}|${this.origins.map(o => o.at).join(',')}`;
-        if (this.end_checked === key) return null;
+        const taste = tasteWords(this.origins.map(o => o.said).join(' '));
+        if (this.end_checked === key) {
+            const t = this.taste_check;
+            if (!t || t.key !== key) return null;
+            const heard = (this.agent?.last_player_message?.time || 0) > t.since;
+            if (heard || now - t.since > TASTE_WAIT_MS || now - t.last < TASTE_AGAIN_MS) return null;
+            t.last = now;
+            const mins = Math.max(1, Math.round((now - t.since) / 60000));
+            console.log(`[goal] held !endGoal again: no friend has answered in ${mins} min, and the goal asks for their judgement (${taste.join(', ')})`);
+            return `Goal end check (your command has not run yet): your friend hasn't answered since you were told, ${mins} min ago, to show them what you made and ask what they think. `
+                + `Only they can judge "${taste.join('", "')}". Keep the goal for now: if you haven't shown and asked them yet, do it; otherwise make the weakest part better while you wait. `
+                + `If they still haven't answered after ${TASTE_WAIT_MS / 60000} minutes, you may end it and tell them it's ready for a look. To end it now anyway, reply with just SAME. Don't mention this check.`;
+        }
         this.end_checked = key;
-        console.log(`[goal] held !endGoal to check the goal against the friends' words: ${this._originsText().slice(0, 160)}`);
+        if (taste.length) this.taste_check = { key, since: now, last: now };
+        console.log(`[goal] held !endGoal to check the goal against the friends' words: ${this._originsText().slice(0, 160)}${taste.length ? ` (only they can judge: ${taste.join(', ')})` : ''}`);
         return `Goal end check (your command has not run yet, and your friend has not seen your message): before you end this goal, check it against your friends' own words for it: ${this._originsText()}. `
             + 'Go through each part they asked for: is it done, by what you saw (a check, a scan, a result) and not by what you remember? '
             + 'If a part is not done, go on with it instead, and put it back in your goal with !goal if your goal text lost it. '
-            + 'If every part is done, or a friend told you to stop, reply with just SAME and your message goes out as it was. Don\'t mention this check.';
+            + (taste.length
+                ? `Their words also ask for what only they can judge ("${taste.join('", "')}"), and no check or scan of yours shows that. Don't end the goal yet: show them what you made (where it is and what each part is), ask what they think and what they would change, and work on their answer. A job left to you or "a lot" is done when they are happy with it, not when your own list is. `
+                    + 'If they have already told you they are happy with it, or told you to stop, reply with just SAME and your message goes out as it was. Don\'t mention this check.'
+                : 'If every part is done, or a friend told you to stop, reply with just SAME and your message goes out as it was. Don\'t mention this check.');
     }
 
     isActive() {

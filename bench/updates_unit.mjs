@@ -377,6 +377,42 @@ ok(describe({ t: '2026-12-01T08:11:40Z', kind: 'tools_updated', build: 'aaaa' })
     const pp2 = (await import(path.join(repo, 'src/models/prompter.js'))).Prompter.prototype;
     ok(typeof pp2.turnNotes === 'function', 'his goal turns read originText (prompter.turnNotes)');
 }
+// Live on 1 Dec Backcraft_ asked at 13:54 to "build a lot of stuff. you decide. you have to make sure i
+// love it"; at 14:05:50 he ended the goal himself ("all six builds done, each scanned and protected")
+// without showing him or asking, and Simon found the builds awful.
+{
+    const { SelfPrompter, tasteWords } = await import(path.join(repo, 'src/agent/self_prompter.js'));
+    const ask = 'i want you to build in the area of the cottage. whatever you want. but not one building or one structure. build a lot of stuff. you decide. you have to make sure i love it.';
+    ok(tasteWords(ask).join() === 'whatever you want,a lot of,you decide,love', 'the words only the friend can judge: ' + tasteWords(ask).join(', '));
+    ok(tasteWords('GOAL: fix the orientation of the fence gate in the cow pen. get cows into the cow pen using your wheat. and breed the cows as much as possible.').length === 0
+        && tasteWords('build a 2 block wide bridge to the pen').length === 0, 'a job with a measure he can check has none');
+    const agent = { actions: { stop: async () => {} }, last_player_message: null };
+    const sp = new SelfPrompter(agent);
+    sp.startLoop = () => {};
+    const t0 = Date.parse('2026-12-01T13:54:00Z');
+    sp.noteOrigin('Backcraft_', ask, t0);
+    const realNow = Date.now;
+    try {
+        Date.now = () => t0 + 1000;
+        sp.start('Build a village around the cottage: lamp posts, a well, a small barn, a dock pavilion, a plank path. Scan and protect each.');
+        const T = Date.parse('2026-12-01T14:05:50Z');
+        const n1 = await quiet(() => sp.endNote(T));
+        ok(n1 && n1.includes('Their words also ask for what only they can judge ("whatever you want", "a lot of", "you decide", "love")') && n1.includes("Don't end the goal yet: show them what you made")
+            && n1.includes('ask what they think and what they would change') && n1.includes('done when they are happy with it, not when your own list is'),
+            'the 14:05:50 !endGoal is held: show the friend, ask, and keep the goal until they are happy');
+        ok(await quiet(() => sp.endNote(T + 30 * 1000)) === null, 'not held again within a minute');
+        const n2 = await quiet(() => sp.endNote(T + 2 * 60 * 1000));
+        ok(n2 && n2.includes("your friend hasn't answered since you were told, 2 min ago") && n2.includes('make the weakest part better while you wait'),
+            'held again while the friend hasn\'t answered: ' + (n2 || '').slice(0, 100));
+        ok(await quiet(() => sp.endNote(T + 6 * 60 * 1000)) === null, 'after 5 minutes without an answer he may end it (the friend may be away)');
+        sp.end_checked = null; sp.taste_check = null;
+        await quiet(() => sp.endNote(T));
+        agent.last_player_message = { text: 'wow that barn is ugly', time: T + 90 * 1000, from: 'Backcraft_' };
+        ok(await quiet(() => sp.endNote(T + 3 * 60 * 1000)) === null, 'once the friend has answered, the check is theirs to steer, not held again');
+    } finally {
+        Date.now = realNow;
+    }
+}
 
 // ---------- notes on what changed in his tools ----------
 // Live on 1 Dec at 13:49 a lesson from the "not on that spot" line ("closeness 1 can stop 1.5 blocks

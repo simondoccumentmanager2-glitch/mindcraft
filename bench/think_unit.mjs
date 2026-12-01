@@ -193,6 +193,19 @@ ok(out.startsWith('Not now: you stepped back 0 min ago and have run 0 commands s
         const companion = JSON.parse(readFileSync(new URL('../profiles/companion.json', import.meta.url), 'utf8'));
         ok(companion.conversing.split('$CACHE_SPLIT')[0].includes("Don't undo what you already finished: before you take from or change something for the next step"),
             'his chat prompt has the habit, in its part that never changes');
+        // Live on 1 Dec from 13:54 to 14:05 he built six things for "make sure i love it" with one
+        // remark on looks ("it looks narrow"), and Simon found them awful.
+        ok(companion.conversing.split('$CACHE_SPLIT')[0].includes("When you make something for a friend (a build, a farm, a pen, a path), first say in a line what the finished thing should look like and why they'd like it; after each piece, look at it")
+            && companion.conversing.includes('when it\'s done, show them and ask what they would change.'),
+            'his chat prompt: plan the look, look at each piece and fix the worst, then show the friend and ask');
+    }
+    ok(tl.calls[1].system.includes('For something made for a friend (a build, a farm, a pen, a path), say in KNOW how the finished thing should look and why they would like it')
+        && tl.calls[1].system.includes('the last step shows it to the friend and asks what they would change'),
+        "a plan for something made for a friend has its look, a look at each piece, and the friend's verdict");
+    {
+        const src = readFileSync(new URL('../src/agent/reflection.js', import.meta.url), 'utf8');
+        ok(src.includes('When a player judges something the bot made (how a build looks, whether they like it), learn about its method of making things'),
+            "the look-back learns a method from a friend's verdict, not a rule about blocks");
     }
     const tg = thinkAgent([{ text: PLAN }], { goal: 'Backcraft_ said: build straight bridges across the lake so I can lead this cow to the pen.' });
     tg.sp.origins = [{ from: 'Backcraft_', said: "you should build straight bridges like the one you did before. this time to get to the cottage, you'd probably need 2 bridges", at: Date.parse('2026-12-01T13:14:07Z') }];
