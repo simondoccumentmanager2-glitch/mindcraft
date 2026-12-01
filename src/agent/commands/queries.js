@@ -1,6 +1,7 @@
 import * as world from '../library/world.js';
 import * as mc from '../../utils/mcdata.js';
 import * as sightings from '../library/sightings.js';
+import * as creatures from '../library/creatures.js';
 import { getProtectedAreas } from '../library/protected_areas.js';
 import { getCommandDocs } from './index.js';
 import convoManager from '../conversation.js';
@@ -193,7 +194,7 @@ export const queryList = [
     },
     {
         name: "!entities",
-        description: "Get the nearby players and entities.",
+        description: "Get the nearby players, creatures and dropped items (within 32 blocks): distance, direction, position, and whether a creature is on your lead or following you.",
         perform: function (agent) {
             let bot = agent.bot;
             let res = 'NEARBY_ENTITIES';
@@ -202,57 +203,24 @@ export const queryList = [
             players = players.filter(p => !bots.includes(p));
 
             for (const player of players) {
-                res += `\n- Human player: ${player}`;
+                const pe = bot.players?.[player]?.entity, me = bot.entity?.position;
+                const where = pe?.position && me ? ` ${Math.round(pe.position.distanceTo(me))} blocks ${creatures.compass(pe.position.x - me.x, pe.position.z - me.z)}` : '';
+                res += `\n- Human player: ${player}${where}`;
             }
             for (const bot of bots) {
                 res += `\n- Bot player: ${bot}`;
             }
 
-            let nearbyEntities = world.getNearbyEntities(bot);
-            let entityCounts = {};
-            let villagerIds = [];
-            let babyVillagerIds = [];
-            let villagerDetails = []; // Store detailed villager info including profession
-            
-            for (const entity of nearbyEntities) {
-                if (entity.type === 'player' || entity.name === 'item')
-                    continue;
-                    
-                if (!entityCounts[entity.name]) {
-                    entityCounts[entity.name] = 0;
-                }
-                entityCounts[entity.name]++;
-                
-                if (entity.name === 'villager') {
-                    if (entity.metadata && entity.metadata[16] === 1) {
-                        babyVillagerIds.push(entity.id);
-                    } else {
-                        const profession = world.getVillagerProfession(entity);
-                        villagerIds.push(entity.id);
-                        villagerDetails.push({
-                            id: entity.id,
-                            profession: profession
-                        });
-                    }
-                }
-            }
-            
-            for (const [entityType, count] of Object.entries(entityCounts)) {
-                if (entityType === 'villager') {
-                    let villagerInfo = `${count} ${entityType}(s)`;
-                    if (villagerDetails.length > 0) {
-                        const detailStrings = villagerDetails.map(v => `(${v.id}:${v.profession})`);
-                        villagerInfo += ` - Adults: ${detailStrings.join(', ')}`;
-                    }
-                    if (babyVillagerIds.length > 0) {
-                        villagerInfo += ` - Baby IDs: ${babyVillagerIds.join(', ')} (babies cannot trade)`;
-                    }
-                    res += `\n- entities: ${villagerInfo}`;
-                } else {
-                    res += `\n- entities: ${count} ${entityType}(s)`;
-                }
-            }
-            
+            // One line per creature and dropped item, nearest first, with distance, direction, position
+            // and state (on your lead, following you, baby), the rest as counts, and the creatures he
+            // worked with that went out of view (creatures.js). It said only "1 cow(s)" before.
+            const lines = creatures.radarLines(bot, { players: false, extra: (e) => {
+                if (e.name !== 'villager') return null;
+                if (e.metadata && (e.metadata[16] === 1 || e.metadata[16] === true)) return `id ${e.id}, a baby (cannot trade)`;
+                return `id ${e.id}, ${world.getVillagerProfession(e)}`;
+            } });
+            for (const line of lines) res += `\n- ${line}`;
+
             if (res == 'NEARBY_ENTITIES') {
                 res += ': none';
             }

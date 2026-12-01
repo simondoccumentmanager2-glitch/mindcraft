@@ -5,6 +5,7 @@ import * as mc from "../../utils/mcdata.js";
 import * as world from "./world.js";
 import * as ledger from "./ledger.js";
 import * as sightings from "./sightings.js";
+import * as creatures from "./creatures.js";
 import pf from 'mineflayer-pathfinder';
 import { safeMovements, nearlyBroken } from './movement_rules.js';
 import Vec3 from 'vec3';
@@ -1537,6 +1538,13 @@ export async function goToGoal(bot, goal) {
     // Walks dug through hills and bridged dips with dirt whenever that was a little shorter, even
     // after he was told many times to go around (2026-11-30). Digging now needs a reason: no way out.
     const onFoot = walkingMovements(bot);
+    // A creature following him (on his lead, or after the food in his hand) is walked at its pace: no
+    // sprinting, and the walk waits when it falls behind. Live on 1 Dec he walked 330 blocks with a cow
+    // on a lead that broke on the way, and twice more lost a cow by going too fast ("you're going too
+    // fast again").
+    const tow = creatures.followers(bot, { near: 6 });
+    if (tow.length) onFoot.allowSprinting = false;
+    let behind = null, waits = 0, towWatch = null, pitRetries = 0;
     const doorCheckInterval = startDoorInterval(bot);
     let watch = null;
     try {
@@ -1546,6 +1554,7 @@ export async function goToGoal(bot, goal) {
             let movements = onFoot;
             if (found?.status === 'noPath') {
                 movements = digOutMovements(bot);
+                if (tow.length) movements.allowSprinting = false;
                 log(bot, `No way on foot from here: ${found.visitedNodes > 1 ? `all ${found.visitedNodes} spots you can walk to were searched, and none leads there` : 'there is nowhere to walk from this spot'}. Digging or placing blocks only to get out, then walking again.`);
                 watch = watchForWayOnFoot(bot, goal, onFoot);
             }
@@ -1554,15 +1563,29 @@ export async function goToGoal(bot, goal) {
                 else log(bot, `No whole way on foot found in 1.5 s; walking the best part found, still without digging or building, and looking further on the way.`);
             }
             bot.pathfinder.setMovements(movements);
+            if (tow.length) towWatch = creatures.watchFollowers(bot, tow, (b) => { behind = b; });
             try {
                 await bot.pathfinder.goto(goal);
                 return true;
             } catch (err) {
                 // A stop ends the walk with the pathfinder's "goal was changed" or "path was stopped".
                 if (bot.interrupt_code) throw new Error('you were told to stop');
+                if (behind) {
+                    const b = behind;
+                    behind = null;
+                    if (waits++ === 0) log(bot, `Waiting for the ${b.name} following you: it fell ${b.d} blocks behind.`);
+                    if (waits <= 30 && await creatures.waitForFollower(bot, b.e)) continue;
+                    if (bot.interrupt_code) throw new Error('you were told to stop');
+                    const at = bot.entities?.[b.e.id]?.position;
+                    throw new Error(`stopped at ${creatures.fmtPos(bot.entity.position)}: the ${b.name} following you fell ${b.d} blocks behind and `
+                        + (waits > 30 ? 'kept falling behind (waited for it 30 times)' : `did not catch up in ${creatures.WAIT_MS / 1000} s`)
+                        + (at ? `; it is at ${creatures.fmtPos(at)}` : '; it is out of view')
+                        + (b.leashed ? '' : b.item ? ` (it follows only while you hold ${b.item}, within 10 blocks)` : ''));
+                }
                 // A walk on foot can drop into a pit with no way out on foot: search again from there,
                 // which digs out if it must.
-                if (err?.name === 'NoPath' && movements === onFoot && attempt < 2) continue;
+                // (Counted apart from the waits for a follower, which also go round this loop.)
+                if (err?.name === 'NoPath' && movements === onFoot && pitRetries++ < 2) continue;
                 const why = ' (walks go on foot: they dig or place blocks only to get out of a closed-in spot)';
                 const closer = /came no closer \(about (\d+) blocks/.exec(err?.message || '');
                 if (closer) throw new Error(`no way closer than about ${closer[1]} blocks from the goal was found from here${why}`);
@@ -1572,6 +1595,8 @@ export async function goToGoal(bot, goal) {
             } finally {
                 watch?.stop();
                 watch = null;
+                towWatch?.stop();
+                towWatch = null;
             }
         }
     } finally {
@@ -1940,7 +1965,8 @@ export async function goToNearestEntity(bot, entityType, min_distance=2, range=6
         return false;
     }
     let distance = bot.entity.position.distanceTo(entity.position);
-    log(bot, `Found ${entityType} ${distance} blocks away.`);
+    creatures.noteInPlay(bot, entity); // the one he went for: the action's CREATURES line follows it
+    log(bot, `Found ${entityType} ${Math.round(distance)} blocks away.`);
     await goToPosition(bot, entity.position.x, entity.position.y, entity.position.z, min_distance);
     return true;
 }

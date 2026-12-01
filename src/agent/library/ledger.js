@@ -1,4 +1,5 @@
 import { Vec3 } from 'vec3';
+import * as creatures from './creatures.js';
 
 // The result ledger: every world-changing skill (place, break, till, collect, craft, smelt, move)
 // records whether the world really changed, checked with bot.blockAt / the inventory afterwards,
@@ -24,6 +25,8 @@ export function reset(bot) {
     bot._changes = new Map();
     bot._inv_start = inventorySnapshot(bot);
     watchChanges(bot);
+    creatures.watch(bot);       // what happens to the creatures he works with: the CREATURES line
+    creatures.startAction(bot);
 }
 
 // What the inventory held when the action started, so the summary can say what came and went
@@ -254,7 +257,7 @@ export function placedNameMatches(itemName, blockName) {
 export function summary(bot) {
     noteDamage(bot);
     const list = entries(bot);
-    const changes = changesText(bot) + inventoryText(bot);
+    const changes = changesText(bot) + inventoryText(bot) + creatures.actionText(bot);
     if (list.length === 0) return changes;
     const c = counts(bot);
     const actions = c.ok + c.already + c.failed;
