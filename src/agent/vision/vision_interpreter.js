@@ -9,7 +9,7 @@ import fs from 'fs';
 // (profile "vision": { "looks_per_day": 40 }).
 
 const LOOKS_PER_DAY = 40;
-const IMAGE_SYSTEM = 'You are the eyes of $NAME, a Minecraft player. You get rendered pictures of the world (game textures; the sky is always light blue, there is no lighting or weather, dropped items and mobs may be missing, blocks below y=0 are not drawn). Describe only what the pictures show. Be concrete: name blocks, shapes, sizes in blocks, which side (north, south, east, west; north is -z, east is +x), and what looks unfinished, plain, broken, floating, uneven, or out of place. When asked to judge, judge honestly like a demanding player would, and say the single most important thing to improve first. If something is hidden, blurry or not loaded, say so instead of guessing. No greetings, no filler.';
+const IMAGE_SYSTEM = 'You are the eyes of $NAME, a Minecraft player. You get rendered pictures of the world (game textures; the sky is always light blue, there is no lighting or weather, dropped items and mobs may be missing, blocks below y=0 are not drawn). Describe only what the pictures show. Be concrete: name blocks, shapes, sizes in blocks, which side (north, south, east, west; north is -z, east is +x), and what looks unfinished, plain, broken, floating, uneven, or out of place. Start your answer with one line "MOST IMPORTANT FIX: ..." naming the single thing that would improve it most (or "MOST IMPORTANT FIX: none" if nothing needs fixing), then the rest of the answer. When asked to judge, judge honestly like a demanding player would. If something is hidden, blurry or not loaded, say so instead of guessing. No greetings, no filler.';
 
 export class VisionInterpreter {
     constructor(agent, allow_vision) {
