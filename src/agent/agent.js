@@ -16,6 +16,7 @@ import * as creatures from './library/creatures.js';
 import { NPCContoller } from './npc/controller.js';
 import { MemoryBank } from './memory_bank.js';
 import { WayBack } from './way_back.js';
+import { discardNote } from './discard_check.js';
 import { SelfPrompter } from './self_prompter.js';
 import convoManager from './conversation.js';
 import { handleTranslation, handleEnglishTranslation } from '../utils/translator.js';
@@ -598,6 +599,26 @@ export class Agent {
                     this.history.add('system', skill_note);
                     if (extra_reply-- > 0) max_responses++;
                     continue;
+                }
+
+                // A discard of food, fuel or something his goal or plan needs is held once, with what it
+                // is for and what he could throw away instead (discard_check.js).
+                if (command_name === '!discard') {
+                    const parsed = parseCommandMessage(res);
+                    const sp = this.self_prompter;
+                    const goal = [...(sp && !sp.isStopped?.() ? [sp.prompt, ...(sp.origins || []).map(o => o.said)] : []), this.thinker?.plan?.text || ''].join('\n');
+                    let discard_note = null;
+                    try {
+                        discard_note = typeof parsed === 'object' ? discardNote({ reg: this.bot.registry, item: parsed.args?.[0], num: parsed.args?.[1],
+                            items: this.bot.inventory?.items?.() || [], goal, held: (this.discard_held ||= {}) }) : null;
+                    } catch (err) { console.log('[discard] check failed:', err?.message || err); }
+                    if (discard_note) {
+                        console.log('[discard] held a discard to say what it is for:', res);
+                        this.held_reply = { text: res, time: Date.now() };
+                        this.history.add('system', discard_note);
+                        if (extra_reply-- > 0) max_responses++;
+                        continue;
+                    }
                 }
 
                 // A lesson about this command is shown before it runs (each lesson once per 20 minutes).

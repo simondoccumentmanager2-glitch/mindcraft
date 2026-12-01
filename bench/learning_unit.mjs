@@ -735,6 +735,36 @@ try {
             && [23, 24, 25].every(i => !has(distinct(i))) && Array.from({ length: 10 }, (_, i) => distinct(13 + i)).every(t => has(t)),
             'the one that never came up went first, then the oldest that came up only yesterday; the ones that came up today stayed, and so did the one from 14:36 that came up once');
     }
+    // A discard of food, fuel or what his goal needs is held once, with what it is for (live 1 Dec at
+    // 15:02:14 he threw away 70 coal, and at 15:18:15 78 wheat, 26 bread's worth, at the start of a long trip).
+    {
+        const { createRequire } = await import('module');
+        const reg = createRequire(import.meta.url)('minecraft-data')('1.21.1');
+        const { discardNote, keepReasons, DISCARD_HOLD_MS } = await import(path.join(repo, 'src/agent/discard_check.js'));
+        const goal = 'upgrade all your diamond gear to netherite. at the end you must have: full netherite armor (netherite: helmet, chestplate, leggings boots) and full netherite tools (netherite: sword, pickaxe, axe, shovel) and 3 extra netherite ingots';
+        const items = [{ name: 'wheat', count: 64 }, { name: 'wheat', count: 14 }, { name: 'netherrack', count: 64 }, { name: 'netherrack', count: 30 }, { name: 'cobblestone', count: 40 },
+            { name: 'coal', count: 70 }, { name: 'gold_ingot', count: 5 }, { name: 'diamond_pickaxe', count: 1 }, { name: 'gravel', count: 12 }, { name: 'bread', count: 3 }];
+        const held = {};
+        const t = Date.parse('2026-12-01T15:18:15Z');
+        const wheat = discardNote({ reg, item: 'wheat', num: 78, items, goal, held, now: t });
+        check(wheat && wheat.startsWith('Discard check (your command has not run yet') && wheat.includes('wheat makes food: 3 make 1 bread (your 78 make 26)')
+            && wheat.includes('nothing here needs these: 94 netherrack, 40 cobblestone, 12 gravel') && wheat.includes('reply with just SAME'),
+            `the wheat is held with the bread it makes and what he could throw away instead: ${wheat}`);
+        check(discardNote({ reg, item: 'wheat', num: 78, items, goal, held, now: t + 60000 }) === null && discardNote({ reg, item: 'wheat', num: 78, items, goal, held, now: t + DISCARD_HOLD_MS + 1 }) !== null,
+            'once: sent again (SAME) it is thrown away, and after 20 minutes it is held again');
+        check((discardNote({ reg, item: 'coal', num: 70, items, goal, held, now: t }) || '').includes('coal is fuel: each one smelts 8 items (your 70 smelt 560)'), 'coal is held as fuel');
+        check(discardNote({ reg, item: 'netherrack', num: 64, items, goal, held, now: t }) === null && discardNote({ reg, item: 'gravel', num: 12, items, goal: '', held, now: t }) === null
+            && keepReasons(reg, 'rotten_flesh', 4, '').length === 0, 'junk, and food that hurts, go without a word');
+        check(keepReasons(reg, 'gold_ingot', 5, goal).join() === 'your goal or plan needs netherite_ingot, which is made from gold_ingot'
+            && keepReasons(reg, 'netherite_scrap', 4, goal).join() === 'your goal or plan needs netherite_ingot, which is made from netherite_scrap'
+            && keepReasons(reg, 'gold_nugget', 9, goal)[0] === 'your goal or plan needs netherite_ingot, which is made from gold_nugget',
+            'what the goal\'s items are made from, two steps down, is held for the goal');
+        check(discardNote({ reg: null, item: 'wheat', num: 3, items, goal, held: {}, now: t }) === null && discardNote({ reg, item: '', num: 3, items, goal, held: {}, now: t }) === null,
+            'with no game data or no item, nothing is held');
+        const src = readFileSync(path.join(repo, 'src/agent/agent.js'), 'utf8');
+        check(src.includes("command_name === '!discard'") && src.includes('discardNote({ reg: this.bot.registry, item: parsed.args?.[0], num: parsed.args?.[1]'),
+            'the agent holds a !discard with the check before it runs');
+    }
     // An answer that isn't one short lesson with a cause is not kept (live 1 Dec 11:50:05).
     check(notALesson('The cause isn\'t shown in the output, but the second try used a different block.') && notALesson('It is unclear why the first try failed.')
         && notALesson('x'.repeat(250)) && !notALesson('Wheat must be ripe (age 7) before breaking it, or it drops only seeds.') && !notALesson(''),
