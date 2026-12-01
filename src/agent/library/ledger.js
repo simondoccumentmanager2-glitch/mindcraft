@@ -24,6 +24,7 @@ export function reset(bot) {
     bot.ledger = [];
     bot._changes = new Map();
     bot._inv_start = inventorySnapshot(bot);
+    bot._held_start = heldName(bot);
     watchChanges(bot);
     creatures.watch(bot);       // what happens to the creatures he works with: the CREATURES line
     creatures.startAction(bot);
@@ -65,9 +66,25 @@ export function inventoryText(bot) {
         const used = a.uses[n].reduce((x, y) => x + y, 0) - b.uses[n].reduce((x, y) => x + y, 0);
         if (used > 0) worn.push(`${n} used ${used} time${used === 1 ? '' : 's'} (${Math.min(...b.uses[n])} use${Math.min(...b.uses[n]) === 1 ? '' : 's'} left)`);
     }
-    if (!plus.length && !minus.length && !worn.length) return '';
+    const hand = handText(bot);
+    if (!plus.length && !minus.length && !worn.length && !hand) return '';
     return `\nINVENTORY CHANGES during this action: ${[...plus, ...minus].join(', ') || 'none'}` +
-        (worn.length ? `; tools worn: ${worn.join(', ')}` : '') + '.';
+        (worn.length ? `; tools worn: ${worn.join(', ')}` : '') + '.' + hand;
+}
+
+function heldName(bot) {
+    try { return bot.heldItem?.name || null; } catch { return null; }
+}
+
+// What is in his hand now, when the action changed it: skills equip what they need and leave it
+// there. Live on 1 Dec at 13:33 !useOn("hand", ...) emptied his hand, and he went on to say he was
+// holding the wheat the cow follows; from 13:14 to 13:18 !collectBlocks had left the axe in it, and
+// the cow he was leading stayed behind.
+function handText(bot) {
+    if (bot._held_start === undefined) return '';
+    const now = heldName(bot);
+    if (now === bot._held_start) return '';
+    return ` You now hold ${now || 'nothing'} in your hand (you held ${bot._held_start || 'nothing'} when this action began).`;
 }
 
 // World changes near Yosi during an action, read from the server's block updates. The output then

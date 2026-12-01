@@ -1881,13 +1881,26 @@ function footingNote(bot) {
     } catch { return ''; }
 }
 
+// Doors and fence gates, but not iron ones: walks go through them. An open one has nothing to bump
+// into, and a walk opens a closed one. Live on 1 Dec at 13:36 a hop to an open gate's tile said it
+// was "inside the ground (oak_fence_gate)" and went for the top of the gate, where no one can stand,
+// so the hop failed; he then saved "don't go to a gate tile" to his memory.
+function passage(b) {
+    return !!b?.name && /(_door|_fence_gate)$/.test(b.name) && !b.name.startsWith('iron_');
+}
+
+// Nothing to bump into: air, plants, an open gate (whose block is a full one in the block data).
+function noCollision(b) {
+    return !!b && (b.boundingBox === 'empty' || (Array.isArray(b.shapes) && b.shapes.length === 0));
+}
+
 function insideGroundNote(bot, x, y, z) {
     // When the spot asked for is inside solid ground, say so and where the open space above it
     // starts: walks don't dig, so they stop near it (spots guessed at y=66 were 7 blocks into a hill).
     try {
         const p = new Vec3(Math.floor(x), Math.floor(y), Math.floor(z));
         const b = bot.blockAt(p);
-        if (!b || b.boundingBox !== 'block') return '';
+        if (!b || b.boundingBox !== 'block' || noCollision(b) || passage(b)) return '';
         for (let dy = 1; dy <= 64; dy++) {
             const here = bot.blockAt(p.offset(0, dy, 0));
             if (!here) break;
@@ -3014,12 +3027,34 @@ export async function goToSurface(bot) {
 
 export async function useToolOn(bot, toolName, targetName) {
     /**
-     * Equip a tool and use it on the nearest target.
+     * Equip a tool and use it on the nearest target, then put back what was in hand before.
      * @param {MinecraftBot} bot
      * @param {string} toolName - item name of the tool to equip, or "hand" for no tool.
      * @param {string} targetName - entity type, block type, or "nothing" for no target
      * @returns {Promise<boolean>} true if action succeeded
      */
+    // A use is one use: what he held goes back in his hand. Live on 1 Dec at 13:33
+    // !useOn("hand", "oak_fence_gate") emptied his hand; the wheat the cow he was leading follows was
+    // out of it, so the cow stopped following, and the other cow walked out of the open gate.
+    const held = bot.heldItem?.name || null;
+    try {
+        return await useToolOnce(bot, toolName, targetName);
+    } finally {
+        await putBackInHand(bot, held);
+    }
+}
+
+async function putBackInHand(bot, name) {
+    if (!name || bot.heldItem?.name === name) return;
+    const item = bot.inventory.items().find(i => i.name === name);
+    if (!item) { log(bot, `You have no ${name} left to put back in your hand; you hold ${bot.heldItem?.name || 'nothing'}.`); return; }
+    try {
+        await bot.equip(item, 'hand');
+        log(bot, `Put the ${name} back in your hand.`);
+    } catch (err) { log(bot, `Could not put the ${name} back in your hand: ${err.message}.`); }
+}
+
+async function useToolOnce(bot, toolName, targetName) {
     if (!bot.inventory.slots.find(slot => slot && slot.name === toolName) && !bot.game.gameMode === 'creative') {
         log(bot, `You do not have any ${toolName} to use.`);
         return false;
@@ -3497,10 +3532,18 @@ export function standingSpot(bot, x, y, z, closeness = 2) {
     const at = (yy) => bot.blockAt(new Vec3(fx, yy, fz));
     const feet = at(fy);
     if (!feet) return null;
-    const solid = (b) => b && b.boundingBox === 'block';
-    const open = (b) => b && b.boundingBox === 'empty' && !['water', 'lava', 'bubble_column'].includes(b.name);
+    const solid = (b) => b && b.boundingBox === 'block' && !noCollision(b) && !passage(b);
+    const open = (b) => b && (noCollision(b) || passage(b)) && !['water', 'lava', 'bubble_column'].includes(b.name);
     const tree = (b) => b && /(_leaves|_log|_wood|_stem|_hyphae|mangrove_roots)$/.test(b.name);
     const here = `(${fx}, ${fy}, ${fz})`;
+    // A door or a gate: its own tile, where one stands in the doorway (a door's lower half). A walk
+    // opens a closed one to get in, and leaves it open, which matters for a pen.
+    if (passage(feet)) {
+        const yy = /_door$/.test(feet.name) && passage(at(fy - 1)) ? fy - 1 : fy;
+        const b = at(yy);
+        return { y: yy, note: world.blockStateWords(b) === 'closed'
+            ? `(${fx}, ${yy}, ${fz}) is a closed ${b.name}: the walk opens it to get there, and it stays open.` : '' };
+    }
     // In or over water: the nearest dry ground instead. Live on 1 Dec at 13:00 a hop to a spot over a
     // lake took him to the lake floor under it until his air was down to 5 of 20.
     // Water a block deep is waded through, head out: left alone.
