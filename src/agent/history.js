@@ -66,6 +66,57 @@ function plainFacts(s) {
     return facts;
 }
 
+// Whether standing orders keep all of a fact, so it is safe to drop (History.factNotes). orders:
+// { said, text } flattened, and words, the key words of each. One order has most of its words, or
+// every quote in it is in an order and those orders have most of its other words too. One quote in
+// an order is not enough: live on 1 Dec at 13:01:23, 'Backcraft_: "Shouts when upset; come when
+// called; stop instantly when told; ..." "i only said dont dig inside the cottage..."; "remember to
+// replant trees".' was marked kept, as the last two quotes are in orders, and the AI dropped it
+// first with the wishes no order keeps. At 13:12:05 "you also need to enchant your diamond stuff..."
+// went the same way, beside "it's not for me, it's for you", which an order keeps.
+export function keptByOrders(fact, quotes, orders) {
+    const most = (words, sets) => words.filter(w => sets.some(s => s.has(w))).length / words.length >= 0.7;
+    const words = [...keyWords(fact)];
+    if (words.length >= 3 && orders.some(o => most(words, [o.words]))) return true;
+    if (!quotes.length) return false;
+    const keepers = new Set();
+    for (const q of quotes) {
+        const f = flat(q);
+        const these = orders.filter(o => o.said.includes(f) || o.text.includes(f));
+        if (!these.length) return false;
+        these.forEach(o => keepers.add(o));
+    }
+    const rest = [...keyWords(quotes.reduce((t, q) => t.split(q).join(' '), String(fact)))];
+    return rest.length < 3 || most(rest, [...keepers].map(o => o.words));
+}
+
+// The lines after the ones a memory save summarizes, which stay in the conversation until the next
+// save: a friend's words and his own, short, the newest that fit (command results are left out: they
+// are long). The save sees what came after the turns it cuts, so it doesn't keep what they corrected.
+// Live on 1 Dec at 12:59-13:13 he worked out at 13:12:54 that the pen "is north of here", and the
+// memory saved at 13:13:03, from the turns before it, said "pen (-631,64,-733) is far to the south".
+export const NEWER_LINE_CHARS = 200;
+export const NEWER_CHARS = 1500;
+export function newerLinesText(turns) {
+    const lines = [];
+    for (const t of turns || []) {
+        if (t?.role !== 'user' && t?.role !== 'assistant') continue;
+        const text = String(t.content ?? '').replace(/\s+/g, ' ').trim();
+        if (!text) continue;
+        lines.push((t.role === 'assistant' ? 'Your output: ' : 'User input: ') + (text.length > NEWER_LINE_CHARS ? text.slice(0, NEWER_LINE_CHARS - 1) + '…' : text));
+    }
+    const out = [];
+    let len = 0;
+    for (let i = lines.length - 1; i >= 0 && len + lines[i].length + 1 <= NEWER_CHARS; i--) {
+        out.unshift(lines[i]);
+        len += lines[i].length + 1;
+    }
+    if (!out.length) return '';
+    return '\nNewer lines, still in your conversation (shortened, without command results; they are saved next time): '
+        + "don't add their facts yet, but where they show that something you are saving is wrong or out of date, leave it out or fix it.\n"
+        + out.join('\n');
+}
+
 // The fact numbers in the AI's answer to promptMemFactsToDrop, most deletable first: the first line
 // that is only numbers ("12, 4, 20"), so the numbers in a coordinate or a quoted fact don't count.
 export function factNumbers(answer, count) {
@@ -127,10 +178,11 @@ export class History {
         return JSON.parse(JSON.stringify(this.turns));
     }
 
-    // The new memory text for these turns, or null to keep the memory the bot has.
-    async newMemory(turns) {
+    // The new memory text for these turns, or null to keep the memory the bot has. newer: the turns
+    // after them, which stay in the conversation (newerLinesText).
+    async newMemory(turns, newer = []) {
         console.log("Storing memories...");
-        const summary = String(await this.agent.prompter.promptMemSaving(turns) || '').trim();
+        const summary = String(await this.agent.prompter.promptMemSaving(turns, newer) || '').trim();
         if (!summary) {
             // The AI could not answer (an API error, or a spend limit was reached): keep the
             // memory the bot has instead of replacing it with nothing.
@@ -235,13 +287,10 @@ export class History {
         const old_facts = memoryFacts(before).map(f => new Set(termsOf(f)));
         const dir = this.agent.experience?.dir || `./bots/${this.name}`;
         const chat = facts.some(f => quotesIn(f).length) ? recentChat(dir) : [];
-        const orders = (this.agent.orders?.orders || []).map(o => ({ said: flat(o.said), text: flat(o.text), words: keyWords(`${o.text} ${o.said}`) }));
+        const orders = (this.agent.orders?.orders || []).map(o => ({ said: flat(o.said), text: flat(o.text), words: keyWords(`${o.text} ${o.said} ${o.from || ''}`) }));
         return facts.map(f => {
             const quotes = quotesIn(f);
-            const words = [...keyWords(f)];
-            const in_order = orders.some(o => quotes.some(q => o.said.includes(flat(q)) || o.text.includes(flat(q)))
-                || (words.length >= 3 && words.filter(w => o.words.has(w)).length / words.length >= 0.7));
-            if (in_order) return { text: 'one of your standing orders already keeps this', keep: false };
+            if (keptByOrders(f, quotes, orders)) return { text: 'one of your standing orders already keeps this', keep: false };
             let said = null;
             for (const q of quotes) {
                 const e = whoSaid(chat, q, this.name);
@@ -308,7 +357,7 @@ export class History {
             this.saving = true;
             let memory = null;
             try {
-                memory = await this.newMemory(chunk);
+                memory = await this.newMemory(chunk, this.turns.slice(n));
             } finally {
                 this.saving = false;
             }

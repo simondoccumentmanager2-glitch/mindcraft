@@ -11,7 +11,7 @@ import { fileURLToPath } from 'url';
 import { selectAPI, createModel } from './_model_map.js';
 import { CACHE_SPLIT } from './cache_split.js';
 import { isNoReply } from '../agent/chat_safety.js';
-import { MEMORY_CHARS, memoryRoomText } from '../agent/history.js';
+import { MEMORY_CHARS, memoryRoomText, newerLinesText } from '../agent/history.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -51,9 +51,9 @@ export const SHORTENING_MEMORY = "You are a minecraft bot named $NAME. Your memo
 // answer is a few tokens, and what it picks comes out exactly.
 export const DROPPING_MEMORY_FACTS = "You are a minecraft bot named $NAME. Your memory is $LENGTH characters, over its limit of $LIMIT. "
     + "Below are its facts, numbered, each with its length in characters. Choose facts to delete that add up to at least $CUT characters. "
-    + "Delete first what the memory itself shows is no longer true and what another fact already says, and facts one of your standing orders already keeps, "
-    + "then the facts that matter least. "
-    + "Keep, most important first: what your friends want from you and how they want you to act; places and what is built where; "
+    + "Delete first what the memory itself shows is no longer true and what another fact already says, and facts marked \"one of your standing orders already keeps this\" "
+    + "(only those: you don't see the orders, so a wish that looks like one may be kept nowhere else), then the facts that matter least. "
+    + "Keep, most important first: what your friends want from you and how they want you to act, however long ago they said it; places and what is built where; "
     + "the newest facts, which are usually the last ones. Facts marked \"so it stays\" are kept whatever you answer: choose among the others. "
     + "A deleted fact is not lost: it stays in your saved log, where !recall finds it. "
     + "Name a few more than enough: they are deleted in your order, only as many as needed. "
@@ -552,10 +552,16 @@ export class Prompter {
             : this.chat_model.sendRequest([], prompt);
     }
 
-    async promptMemSaving(to_summarize) {
+    // newer: the turns after to_summarize, still in the conversation; a few of their lines follow the
+    // summarized ones (newerLinesText), so the save doesn't keep what they corrected.
+    async promptMemSaving(to_summarize, newer = []) {
         await this.checkCooldown();
         let prompt = this.profile.saving_memory;
         prompt = await this.replaceStrings(prompt, null, null, to_summarize);
+        const later = newerLinesText(newer);
+        const conv = later ? stringifyTurns(to_summarize) : '';
+        const at = conv ? prompt.lastIndexOf(conv) : -1;
+        if (at >= 0) prompt = prompt.slice(0, at + conv.length) + later + prompt.slice(at + conv.length);
         let resp = await this._memoryRequest(prompt);
         await this._saveLog(prompt, to_summarize, resp, 'memSaving');
         if (resp?.includes('</think>')) {

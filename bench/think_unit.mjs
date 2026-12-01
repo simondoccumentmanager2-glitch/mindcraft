@@ -7,7 +7,7 @@ import { findNames, factsFor, gameFactsText, briefFactsText } from '../src/agent
 import { Claude, finalText, sourcesOf } from '../src/models/claude.js';
 import { SpendTracker } from '../src/models/spend_tracker.js';
 import { Research, questionMatch } from '../src/agent/research.js';
-import { Thinker } from '../src/agent/think.js';
+import { Thinker, planSteps } from '../src/agent/think.js';
 import { looksFailed, repeatNote } from '../src/agent/learning.js';
 import { describe } from '../src/agent/reflection.js';
 await import('../src/agent/commands/index.js'); // first, as the agent loads them (actions.js and queries.js import each other through it)
@@ -154,7 +154,45 @@ ok(ta.records.some(x => x.kind === 'plan' && x.text === PLAN && x.why === 'asked
 ok(ta.T.promptText().includes('YOUR PLAN (you made it with !think at') && ta.T.promptText().includes(PLAN) && ta.T.promptText().includes('- book: 3 paper + 1 leather'), 'think: the plan and the goal\'s game data are in his prompt');
 ta.sp.prompt = 'Go fishing';
 ok(!ta.T.promptText().includes('YOUR PLAN'), 'think: a plan for another goal is not shown');
-ok((await ta.T.stepBack('again')).startsWith('Not now: you stepped back a few minutes ago'), 'think: not twice in 5 minutes when he asks');
+out = await ta.T.stepBack('again');
+ok(out.startsWith('Not now: you stepped back 0 min ago and have run 0 commands since; work on that plan first (not run yet: step 1, !lookup). !think opens again once you have run 2 since the plan or tried each step, or in 5 min.'),
+    'think: not again right away when he asks, and he is told what is left of the plan: ' + out);
+{
+    // Live on 1 Dec: the 13:11:25 plan's ways were all tried by 13:13:07, and !think was still
+    // refused at 13:13:07 and 13:14:02, though the plan says to !think again when a check fails.
+    const LIVE = 'PROBLEM: Lead the cow around the lake to the pen.\nKNOW: water north and east.\nOPTIONS: 1) west along the shore 2) !explore 3) tell Backcraft_. Chosen: 1\nPLAN:\n'
+        + '1. !scan(-590,62,-535,-556,65,-505) west. CHECK: a walkable strip\n2. Hop west with !goToCoordinates in 6-block steps. CHECK: the cow follows\n'
+        + '3. If blocked, !explore("grass", 20) once. CHECK: grass to the north\n4. Tell Backcraft_ and pick a cow north of the lake. CHECK: he answers\nIF A CHECK FAILS: 2) then 3), then !think again.';
+    const steps = planSteps(LIVE);
+    ok(steps.length === 4 && steps[0].commands.join() === '!scan' && steps[1].commands.join() === '!goToCoordinates' && steps[3].commands.length === 0,
+        'the plan\'s steps and the commands each names, not the ones in OPTIONS or IF A CHECK FAILS: ' + JSON.stringify(steps.map(x => x.commands)));
+    const t0 = Date.parse('2026-12-01T13:11:34Z');
+    const tl = thinkAgent([{ text: LIVE }, { text: PLAN }, { text: PLAN }]);
+    await tl.T.stepBack('route around the lake', {}, t0);
+    tl.T.noteCommand('!goToCoordinates');
+    tl.T.noteCommand('!think');
+    let no = await tl.T.stepBack('the lake wraps around', {}, t0 + 60 * 1000);
+    ok(no.includes('have run 1 command since') && no.includes('not run yet: step 1, !scan; step 3, !explore') && no.includes('once you have run 4 since the plan or tried each step, or in 4 min')
+        && tl.calls.length === 1, 'a step back he asks for too soon names the steps not run yet (a refused !think is not one): ' + no);
+    tl.T.noteCommand('!scan');
+    tl.T.noteCommand('!explore');
+    const again = await tl.T.stepBack('the lake wraps around', {}, t0 + 93 * 1000);
+    ok(again.includes('Your plan') && tl.calls.length === 2, 'once he has tried each step the plan names, he can step back again before 5 minutes');
+    ok(tl.T.ran.length === 0, '... and the count starts over for the new plan');
+    for (const c of ['!goToCoordinates', '!goToCoordinates']) tl.T.noteCommand(c);
+    ok((await tl.T.stepBack('x', {}, t0 + 150 * 1000)).includes('Your plan') && tl.calls.length === 3,
+        'as many commands as the plan has steps (at least 2) open it too: ' + PLAN.split('\n').length);
+    ok(tl.calls[1].system.includes('The question (WHY YOU ARE THINKING), the memory\'s other notes and an older plan are the bot\'s own words and can be wrong: a limit that only they state (a "can\'t" or "not allowed") may be the bot\'s own guess, so where the goal or a friend\'s words ask for what it rules out, the goal and the friend win.'),
+        'the planner is told his own question and notes can carry a limit no friend set (live: the 13:21:09 plan kept "I can\'t dig or build" though the goal was to build bridges)');
+    const tg = thinkAgent([{ text: PLAN }], { goal: 'Backcraft_ said: build straight bridges across the lake so I can lead this cow to the pen.' });
+    tg.sp.origins = [{ from: 'Backcraft_', said: "you should build straight bridges like the one you did before. this time to get to the cottage, you'd probably need 2 bridges", at: Date.parse('2026-12-01T13:14:07Z') }];
+    tg.sp._originsText = () => tg.sp.origins.map(o => `${o.from} at 13:14 UTC: "${o.said}"`).join('; ');
+    const ctx = await tg.T.context("I'm not allowed to dig or build. What routes are possible?");
+    ok(ctx.includes('GOAL: Backcraft_ said: build straight bridges') && ctx.includes("THE FRIENDS' OWN WORDS THAT GAVE THE GOAL: Backcraft_ at 13:14 UTC: \"you should build straight bridges"),
+        'the planner sees the friends\' own words that gave the goal');
+    await tg.T.stepBack('route', {});
+    ok(tg.T.promptText().includes("When a check fails, don't repeat the step: !think again with what you learned. Where it and your goal or a friend's words differ, theirs win."), 'his plan in the prompt gives way to his goal and his friends\' words');
+}
 const reload = new Thinker(ta.agent, ta.T.fp.replace(/\/plan\.json$/, ''));
 ok(reload.plan?.text === PLAN, 'think: the plan is kept across a restart');
 ta = thinkAgent([{ text: PLAN }], { budgetRoom: false });

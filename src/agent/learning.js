@@ -9,6 +9,7 @@ import { starterSkills } from './library/starter_skills.js';
 import { setProtectedAreas } from './library/protected_areas.js';
 import { recentCommands, changedCommandsText } from './new_commands.js';
 import { openFailedChecks } from './library/ledger.js';
+import { keyWords } from './standing_orders.js';
 
 // Yosi's long-term learning: skills he saved from code that worked, and lessons he proved by
 // retrying. Both live in ./bots/<name>/learned/, which is on the Railway volume, so they
@@ -329,6 +330,31 @@ export function isTwinLesson(a, b) {
     if (!shared) return false;
     const shorter = Math.min(x.length, y.length);
     return shared / (x.length + y.length - shared) >= 0.5 || (shorter >= 6 && shared / shorter >= 0.75);
+}
+
+// How alike two lessons are when they are near twins (looser than isTwinLesson: much the same advice
+// in other words), else 0. When the list is full, one of a pair goes before a lesson no other repeats.
+export function nearTwinScore(a, b) {
+    const x = lessonWords(a), y = lessonWords(b);
+    const shared = x.filter(w => y.includes(w)).length;
+    if (!shared) return 0;
+    const j = shared / (x.length + y.length - shared);
+    const shorter = Math.min(x.length, y.length);
+    return j >= 0.35 || (shorter >= 6 && shared / shorter >= 0.6) ? j : 0;
+}
+
+// Which lessons bear on the goal (its text and the friends' words that gave it): the ones sharing two
+// or more of its words that few lessons have ("block" or "check" is in many and says nothing about the
+// goal), at most half the list, the closest first. texts: the lessons' texts.
+export function goalLessons(texts, goal) {
+    const gw = keyWords(goal);
+    if (!gw.size || !texts.length) return new Set();
+    const words = texts.map(t => keyWords(t));
+    const df = new Map();
+    for (const ws of words) for (const w of ws) df.set(w, (df.get(w) || 0) + 1);
+    const rare = Math.max(2, Math.floor(texts.length / 5));
+    return new Set(words.map((ws, i) => ({ i, n: [...ws].filter(w => gw.has(w) && df.get(w) <= rare).length }))
+        .filter(x => x.n >= 2).sort((a, b) => b.n - a.n).slice(0, Math.floor(texts.length / 2)).map(x => x.i));
 }
 
 function headInWater(bot) {
@@ -1078,23 +1104,64 @@ or nothing general can be learned, end with LESSON: NONE.`;
             return null;
         }
         this.last_dropped = null;
-        if (this.lessons.length >= MAX_LESSONS) {
-            // Drop the oldest of the lessons that are worth least (lessonWorth: confirmed, and how often
-            // it came up before acting). The others keep their order (and numbers): sorting the list for
-            // this renumbered every lesson he had seen in !lessons.
-            let worst = 0;
-            for (let i = 1; i < this.lessons.length; i++) {
-                const a = this.lessons[i], b = this.lessons[worst];
-                const wa = lessonWorth(a), wb = lessonWorth(b);
-                if (wa < wb || (wa === wb && String(a.created || '') < String(b.created || ''))) worst = i;
-            }
-            const [dropped] = this.lessons.splice(worst, 1);
-            this.last_dropped = dropped;
-            console.log(`[learning] the lesson list is full (${MAX_LESSONS}), so the oldest of the least used was dropped: "${dropped.text}" (confirmed ${dropped.confirmed || 1}x, came up ${dropped.reminded || 0}x, learned ${String(dropped.created || '').slice(0, 16)})`);
-        }
-        this.lessons.push({ text, confirmed: 1, created: new Date().toISOString(), ...(moments.length ? { when: moments } : {}) });
+        const lesson = { text, confirmed: 1, created: new Date().toISOString(), ...(moments.length ? { when: moments } : {}) };
+        if (this.lessons.length >= MAX_LESSONS) this._makeRoom(lesson);
+        this.lessons.push(lesson);
         this._saveLessons();
         return null;
+    }
+
+    // The list is full: one lesson goes, so the new one fits. A lesson that bears on his current goal
+    // stays while another can go (goalLessons). Of the others, one that much the same advice keeps
+    // goes first, into its twin (the twin, or the new lesson, takes its counts and moments); else the
+    // oldest of those worth least (lessonWorth: confirmed, and how often it came up before acting).
+    // The others keep their order (and numbers): sorting the list renumbered every lesson he had seen
+    // in !lessons. Live on 1 Dec at 13:28:44 and 13:32:14, with the goal "...walk in through the gate,
+    // confirm with !entities, close the gate", the lessons on placing and fixing a pen gate went, as
+    // the oldest that hadn't come up yet: at 3 new lessons a look-back, an unused lesson lived an hour.
+    _makeRoom(lesson) {
+        const sp = this.agent?.self_prompter;
+        const goal = sp && !sp.isStopped?.() ? [sp.prompt, ...(sp.origins || []).map(o => o.said)].join(' ') : '';
+        const keep = goal ? goalLessons(this.lessons.map(l => l.text), goal) : new Set();
+        let pool = this.lessons.map((_, i) => i).filter(i => !keep.has(i));
+        if (!pool.length) pool = this.lessons.map((_, i) => i);
+        const older = (a, b) => String(a.created || '') < String(b.created || '');
+        // The closest near twins, the one worth less (else the older) going into the other.
+        let pair = null;
+        for (const i of pool) {
+            const others = [...this.lessons.map((l, j) => ({ l, j })).filter(x => x.j !== i), { l: lesson, j: -1 }];
+            for (const { l, j } of others) {
+                const score = nearTwinScore(this.lessons[i].text, l.text);
+                if (!score) continue;
+                // Of a pair that can both go, the one worth less goes (else the older).
+                const a = this.lessons[i];
+                const goes = j < 0 || keep.has(j) || !pool.includes(j) ? true
+                    : lessonWorth(a) < lessonWorth(l) || (lessonWorth(a) === lessonWorth(l) && older(a, l));
+                if (goes && (!pair || score > pair.score)) pair = { i, into: l, score };
+            }
+        }
+        let why;
+        let gone;
+        if (pair) {
+            [gone] = this.lessons.splice(pair.i, 1);
+            const into = pair.into;
+            into.confirmed = (into.confirmed || 1) + Math.max(0, (gone.confirmed || 1) - 1);
+            if (gone.reminded) into.reminded = (into.reminded || 0) + gone.reminded;
+            if (gone.when?.length) into.when = normalizeWhen([...(into.when || []), ...gone.when]);
+            why = `a lesson much like it stays${into === lesson ? ' (the new one)' : ''}: "${into.text}"`;
+        } else {
+            let worst = pool[0];
+            for (const i of pool.slice(1)) {
+                const a = this.lessons[i], b = this.lessons[worst];
+                const wa = lessonWorth(a), wb = lessonWorth(b);
+                if (wa < wb || (wa === wb && older(a, b))) worst = i;
+            }
+            [gone] = this.lessons.splice(worst, 1);
+            why = 'the oldest of the least used';
+        }
+        this.last_dropped = gone;
+        console.log(`[learning] the lesson list is full (${MAX_LESSONS}), so one went: "${gone.text}" (confirmed ${gone.confirmed || 1}x, came up ${gone.reminded || 0}x, learned ${String(gone.created || '').slice(0, 16)}); ${why}`
+            + (keep.size ? `. ${keep.size} that bear on the goal stayed` : ''));
     }
 
     // Sets the moments of lesson number num (1-based). An empty list clears them.

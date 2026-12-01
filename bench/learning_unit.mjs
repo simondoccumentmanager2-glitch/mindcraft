@@ -6,7 +6,7 @@ import path from 'path';
 // Runs from the repo (skill checks lint with its eslint config); test bots live in bots/_unit_*.
 const repo = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 process.chdir(repo);
-const { Learning, lessonNames, isDoneClaim, normalizeWhen, whenText, lessonApplies, isTwinLesson, repeatedFailures, repeatNote, looksFailed, lessonWorth, notALesson, failLine, SKILL_FAIL_SHOW_MS } = await import(path.join(repo, 'src/agent/learning.js'));
+const { Learning, lessonNames, isDoneClaim, normalizeWhen, whenText, lessonApplies, isTwinLesson, repeatedFailures, repeatNote, looksFailed, lessonWorth, notALesson, failLine, SKILL_FAIL_SHOW_MS, nearTwinScore, goalLessons } = await import(path.join(repo, 'src/agent/learning.js'));
 const { Reflection, parseReflection } = await import(path.join(repo, 'src/agent/reflection.js'));
 const made = [];
 process.on('exit', () => { for (const n of made) rmSync(`./bots/${n}`, { recursive: true, force: true }); });
@@ -413,17 +413,67 @@ try {
     // Live on 1 Dec it dropped the oldest once-confirmed lessons, though they had come up 3 and 4 times.
     check(lessonWorth({ confirmed: 1 }) === 0 && lessonWorth({ confirmed: 3, reminded: 1 }) === 5 && lessonWorth({ reminded: 4 }) === 4 && lessonWorth(null) === 0,
         'what a lesson is worth: 2 per time learned again, 1 per time it came up');
+    // Lessons that say different things (no two are twins or near twins).
+    const tag2 = (i) => String.fromCharCode(97 + (i % 26)) + String.fromCharCode(97 + Math.floor(i / 26));
+    const distinct = (i) => `Keep the fo${tag2(i)} near the ba${tag2(i)} and the qu${tag2(i)}.`;
     {
         ({ agent } = makeAgent());
         const FL = new Learning(agent);
-        FL.lessons = Array.from({ length: 30 }, (_, i) => ({ text: `Lesson number ${i} about thing ${i} and its quirks.`, confirmed: 1, created: `2026-12-01T10:${String(i).padStart(2, '0')}:00Z`,
+        FL.lessons = Array.from({ length: 30 }, (_, i) => ({ text: distinct(i), confirmed: 1, created: `2026-12-01T10:${String(i).padStart(2, '0')}:00Z`,
             ...(i < 3 ? { reminded: 4 - i } : {}) }));
         FL.addLesson('A brand new lesson about crafting tables needed first.');
-        check(FL.last_dropped?.text === 'Lesson number 3 about thing 3 and its quirks.' && FL.lessons.length === 30 && FL.lessons.slice(0, 3).every((l, i) => l.text === `Lesson number ${i} about thing ${i} and its quirks.`),
+        check(FL.last_dropped?.text === distinct(3) && FL.lessons.length === 30 && FL.lessons.slice(0, 3).every((l, i) => l.text === distinct(i)),
             `a full list keeps the oldest lessons that came up, and drops the oldest that never did (${FL.last_dropped?.text})`);
         FL.lessons[3].confirmed = 2;
         FL.addLesson('Another new lesson about discarding in open space.');
-        check(FL.last_dropped?.text === 'Lesson number 5 about thing 5 and its quirks.', `one learned twice stays too (${FL.last_dropped?.text})`);
+        check(FL.last_dropped?.text === distinct(5), `one learned twice stays too (${FL.last_dropped?.text})`);
+    }
+    // Live on 1 Dec at 13:28:44 and 13:32:14 the lessons on placing and fixing a pen gate went, as the
+    // oldest that had not come up yet, while his goal was to walk the cow in and close the gate.
+    {
+        const GATE_FIX = 'Before closing or fixing a pen gate while an animal is inside, check the gap block itself. Never put a block next to the gap, and don\'t break the gate unless the cow is already inside.';
+        const GATE_PLACE = 'Place a gate or fence at the exact gap coordinates with fillBox, not placeHere. placeHere puts the block at your feet or in front of you and can land one block off the gap.';
+        const AREA = 'When coding a job over an area (harvest, replant, clear), take the full bounds from memory notes or a fresh scan. Never use a guessed smaller box, or parts are left undone.';
+        const LEGS = 'When leading an animal, travel in short legs of about 6 blocks and check it is still close. On a longer trip of about 11 blocks it fell behind.';
+        const FOOD = 'When moving with an animal, it won\'t follow just because you walk away. Hold its food to lead it, and check its distance after moving.';
+        check(nearTwinScore(LEGS, FOOD) === 0 && nearTwinScore(GATE_FIX, GATE_PLACE) === 0, 'lessons on one topic with different advice are not near twins');
+        const goal = 'Backcraft_ said: build straight bridges across the lake like before (2 bridges, or 1 if done smart) so I can lead this cow on foot to the pen gate at (-631,64,-733). Bridge ahead of the cow, lead it across in hops of about 6 blocks holding wheat, walk in through the gate, confirm with !entities, close the gate. Never kill cows, never lead them into the pit at (-580,60,-591), and check the bridge is solid (no water or air gaps) before the cow crosses.';
+        ({ agent } = makeAgent());
+        agent.self_prompter = { isStopped: () => false, prompt: goal, origins: [{ from: 'Backcraft_', said: 'you should build straight bridges like the one you did before', at: 0 }] };
+        const GL = new Learning(agent);
+        GL.lessons = [GATE_PLACE, GATE_FIX, AREA, ...Array.from({ length: 27 }, (_, i) => distinct(i))]
+            .map((text, i) => ({ text, confirmed: 1, created: `2026-12-01T11:${String(i).padStart(2, '0')}:00Z` }));
+        const near = goalLessons(GL.lessons.map(l => l.text), goal);
+        check(near.has(0) && near.has(1) && !near.has(2), `the gate lessons bear on the goal, the area lesson doesn't (${[...near]})`);
+        const logs = []; const log0 = console.log; console.log = (m) => logs.push(String(m));
+        try { GL.addLesson(FOOD); } finally { console.log = log0; }
+        check(GL.last_dropped?.text === AREA && GL.lessons.some(l => l.text === GATE_FIX) && GL.lessons.some(l => l.text === GATE_PLACE),
+            `the gate lessons stay while his goal is to close the gate; the oldest unrelated one goes (${GL.last_dropped?.text?.slice(0, 40)})`);
+        check(logs.some(m => m.includes('the oldest of the least used. 2 that bear on the goal stayed')), 'the log says why: ' + logs.join(' | ').slice(0, 300));
+        GL.agent.self_prompter = { isStopped: () => true, prompt: '' };
+        GL.addLesson(LEGS);
+        check(GL.last_dropped?.text === GATE_PLACE, 'with no goal the oldest least used goes, as before');
+    }
+    {
+        // Near twins: one goes into the other before a lesson nothing else says, with its counts.
+        const T1 = 'Craft beside a placed crafting table; place one first if none is near.';
+        const T2 = 'Before crafting tools, place a crafting table nearby first, then craft.';
+        check(nearTwinScore(T1, T2) > 0 && !isTwinLesson(T1, T2), `much the same advice in other words: near twins, not twins (${nearTwinScore(T1, T2).toFixed(2)})`);
+        ({ agent } = makeAgent());
+        const NL2 = new Learning(agent);
+        NL2.lessons = [...Array.from({ length: 28 }, (_, i) => distinct(i)), T1, T2]
+            .map((text, i) => ({ text, confirmed: 1, created: `2026-12-01T09:${String(i).padStart(2, '0')}:00Z`, ...(text === T1 ? { reminded: 2, when: ['craftRecipe'] } : {}) }));
+        NL2.addLesson('Sleep in a bed at night so phantoms never spawn and the night passes.');
+        const kept = NL2.lessons.find(l => l.text === T1);
+        check(NL2.last_dropped?.text === T2 && kept && kept.reminded === 2 && NL2.lessons.length === 30 && NL2.lessons.some(l => l.text === distinct(0)),
+            `of two near twins the one worth less goes into the other, before the oldest lesson nothing else says (${NL2.last_dropped?.text})`);
+        NL2.lessons[NL2.lessons.indexOf(kept)].confirmed = 1;
+        const T3 = 'Put a crafting table down first and craft beside it.';
+        check(nearTwinScore(T1, T3) > 0 && !isTwinLesson(T1, T3), 'a new lesson much like an old one');
+        NL2.addLesson(T3);
+        const fresh = NL2.lessons.at(-1);
+        check(NL2.last_dropped?.text === T1 && fresh.text === T3 && fresh.reminded === 2 && fresh.when?.join() === 'craftRecipe',
+            `an old near twin of the new lesson goes into it, with its counts and moments (${NL2.last_dropped?.text})`);
     }
     // A saved skill that failed the last time it ran is shown with when and why before it runs again
     // (live 1 Dec: fixFenceGateOrientation broke a gate that was right at 12:16:45, and again at 12:20:34).

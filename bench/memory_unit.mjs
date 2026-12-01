@@ -6,7 +6,7 @@ import path from 'path';
 
 const repo = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 process.chdir(repo);
-const { History, memoryFacts, FRIEND_WORDS_KEEP_MS } = await import(path.join(repo, 'src/agent/history.js'));
+const { History, memoryFacts, keptByOrders, newerLinesText, NEWER_CHARS, FRIEND_WORDS_KEEP_MS } = await import(path.join(repo, 'src/agent/history.js'));
 const { searchLog, recallText, quotesIn, whoSaid, chatEntries, logFiles, readTail } = await import(path.join(repo, 'src/agent/saved_log.js'));
 const { recallList } = await import(path.join(repo, 'src/agent/commands/recall.js'));
 const { Prompter } = await import(path.join(repo, 'src/models/prompter.js'));
@@ -137,6 +137,80 @@ writeFileSync(path.join(logDir, 'experience.jsonl'), [
     ok(big.length > 1400 && !m2.includes('feeding it is not necessary') && m2.includes('lead snapped twice') && m2.length <= 1400, `only facts that were to stay named, and over 1400 without them: the first goes, the next stays (${big.length} to ${m2.length})`);
 }
 {
+    // Live on 1 Dec at 13:01:23 and 13:12:05: a fact with several quotes was marked kept by an order
+    // when one quote was in an order, and the AI dropped it first, with the wishes no order keeps.
+    const orders = [
+        { text: "Digging is allowed except inside the cottage or when it doesn't make sense to dig; Yosi may get XP however it wants (including mining coal or smelting) without asking first.",
+            said: 'go get XP however you want. i only said dont dig inside the cottage and dont dig when it doesnt make sense to dig', from: 'Backcraft_' },
+        { text: "Always replant trees after chopping them down, so the area doesn't get deforested and Yosi keeps a source of trees (saplings go back in for each tree cut).",
+            said: 'remember to replant trees. you dont want deforestration to ruin your source of trees here', from: 'Backcraft_' },
+        { text: "The diamond gear and items are Yosi's own to keep and use; don't hand them over to Backcraft_ (the enchanting table and diamond gear are for Yosi, not for him).",
+            said: "this stuff is for you, by the way. the enchanting table, diamond gear, and so on. it's not for me, it's for you", from: 'Backcraft_' },
+        { text: "Don't kill or hunt the cows at all until the cow pen is built; build the pen first, then get the cows into it, breed them with wheat, and only slaughter once there are a lot of cows in the pen, always leaving at least 2.",
+            said: 'THE WHOLE POINT IS FIRST PEN AND THEN COWS. dont kill them', from: 'Backcraft_' },
+        { text: 'Decide yourself; stop asking Backcraft_ what to do.', said: 'I SAID YOU DECIDE. STOP ASKING ME.', from: 'Backcraft_' },
+    ];
+    const name = '_unit_mem3_' + Math.random().toString(36).slice(2, 7);
+    const h = new History({ name, experience: { dir: logDir, record: () => {} }, orders: { orders } });
+    folders.push(path.join(repo, 'bots', name));
+    const facts = [
+        `Backcraft_: "Shouts when upset; come when called; stop instantly when told; obey 'go back up'; never toward cottage when told stay away; 'pause'=hold until 'go'; hand items only when told; 'you decide'=decide, end with next action." "i only said dont dig inside the cottage and dont dig when it doesnt make sense to dig"; "remember to replant trees". `,
+        `"it's not for me, it's for you"; "you also need to enchant your diamond stuff with the best enchants possible"; "you're independent to do it in the best way you think". `,
+        `"THE WHOLE POINT IS FIRST PEN AND THEN COWS": don't kill/hunt cows until pen built; slaughter only when many in pen, leave at least 2. `,
+        `Also Backcraft_: enchanting table, diamond gear etc. are Yosi's own, "not for me, it's for you". `,
+        `"remember to replant trees"; the sapling chest at (-571,64,-747) holds birch saplings for the farm hedge. `,
+        'Backcraft_: "I SAID YOU DECIDE." "STOP ASKING ME." ',
+    ];
+    h.memory = facts.join('');
+    const notes = h.factNotes(facts, NOW);
+    const kept = (i) => notes[i].text === 'one of your standing orders already keeps this';
+    ok(!kept(0), 'his wishes no order keeps are not marked kept because two other quotes in the fact are in orders: ' + JSON.stringify(notes[0].text));
+    ok(!kept(1), 'the enchanting goal is not marked kept because "it\'s not for me, it\'s for you" beside it is in an order');
+    ok(kept(2), 'a quote an order keeps, with the rest of the fact in that order too, is kept');
+    ok(kept(3), 'a fact in the order\'s words with its quote in the order is kept');
+    ok(!kept(4), 'a quote an order keeps beside more that no order says is not kept');
+    ok(kept(5), 'quotes that are all in an order are kept');
+    ok(keptByOrders('a farm at (1,2,3)', [], []) === false, 'no orders: nothing is kept');
+}
+{
+    // Live on 1 Dec he worked out at 13:12:54 that the pen "is north of here", and the memory saved at
+    // 13:13:03, from the turns before it, said the pen "is far to the south".
+    const newer = [
+        { role: 'system', content: 'SCAN: ' + 'water '.repeat(200) },
+        { role: 'assistant', content: 'The pen is at z-733, which is north of here (more negative z), so I head north around the lake.' },
+        { role: 'user', content: 'Backcraft_: ' + 'build a bridge across, '.repeat(20) },
+    ];
+    const nl = newerLinesText(newer);
+    ok(nl.startsWith('\nNewer lines, still in your conversation (shortened, without command results; they are saved next time): don\'t add their facts yet, but where they show that something you are saving is wrong or out of date, leave it out or fix it.\n')
+        && nl.includes('Your output: The pen is at z-733, which is north of here') && !nl.includes('SCAN') && nl.includes('User input: Backcraft_: build a bridge') && nl.endsWith('…'),
+        'the lines after the saved ones: his and his friends\' words, shortened, no command results: ' + JSON.stringify(nl.slice(-60)));
+    const many = Array.from({ length: 30 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: `line ${i} ` + 'x'.repeat(150) }));
+    const ml = newerLinesText(many);
+    ok(ml.length < NEWER_CHARS + 300 && ml.includes('line 29 ') && !ml.includes('line 0 '), `only the newest that fit in ${NEWER_CHARS} characters (${ml.length})`);
+    ok(newerLinesText([]) === '' && newerLinesText([{ role: 'system', content: 'x' }]) === '', 'none: nothing is added');
+
+    const { stringifyTurns } = await import(path.join(repo, 'src/utils/text.js'));
+    const pp = Object.create(Prompter.prototype);
+    let asked = '';
+    Object.assign(pp, { agent: { name: 'Yosi' }, profile: { saving_memory: "Old Memory: 'm'\nRecent conversation: \n$TO_SUMMARIZE\nSummarize your old memory and recent conversation into a new memory:" },
+        checkCooldown: async () => {}, _saveLog: async () => {}, replaceStrings: async (q, m, e, ts) => q.replace('$TO_SUMMARIZE', () => stringifyTurns(ts)),
+        _memoryRequest: async (q) => { asked = q; return 'new memory'; } });
+    await pp.promptMemSaving([{ role: 'assistant', content: 'The pen (-631,64,-733) is far to the south.' }], newer);
+    ok(asked.includes('Your output:\nThe pen (-631,64,-733) is far to the south.\nNewer lines, still in your conversation') && asked.indexOf('Newer lines') < asked.indexOf('Summarize your old memory'),
+        'the save sees the newer lines after the ones it summarizes, before it is asked to write');
+    await pp.promptMemSaving([{ role: 'user', content: 'Backcraft_: hi' }]);
+    ok(!asked.includes('Newer lines'), 'with no newer lines the prompt is as before');
+
+    const name = '_unit_mem4_' + Math.random().toString(36).slice(2, 7);
+    const got = [];
+    const h = new History({ name, self_prompter: { state: 0, prompt: '', isStopped: () => true }, task: {},
+        prompter: { promptMemSaving: async (turns, later) => { got.push([turns.length, later.map(t => t.content)]); return 'memory'; } } });
+    folders.push(path.join(repo, 'bots', name));
+    h.max_messages = 8; h.summary_chunk_size = 5;
+    for (let i = 0; i < 8; i++) await h.add(i % 2 ? name : 'system', 'turn ' + i);
+    ok(got.length === 1 && got[0][0] === 6 && got[0][1].join() === 'turn 6,turn 7', 'a save is given the turns after its chunk (which ends before a system turn): ' + JSON.stringify(got));
+}
+{
     const name = '_unit_mem2_' + Math.random().toString(36).slice(2, 7);
     const recorded = [];
     let pick = '';
@@ -159,6 +233,8 @@ writeFileSync(path.join(logDir, 'experience.jsonl'), [
     await pp.promptMemFactsToDrop(['Farm at (1,2,3).', 'Backcraft_: "feed it".'], 1200, 300, 1500, ['', 'Backcraft_ said this 2 min ago, so it stays']);
     ok(question.includes('1. [16] Farm at (1,2,3).\n2. [22] Backcraft_: "feed it". (Backcraft_ said this 2 min ago, so it stays)'), 'each fact\'s note follows it in the question');
     ok(question.includes('Facts marked "so it stays" are kept whatever you answer') && question.includes('!recall finds it') && question.includes('one of your standing orders already keeps'), 'the question says what the notes mean');
+    ok(question.includes('facts marked "one of your standing orders already keeps this" (only those: you don\'t see the orders') && question.includes('how they want you to act, however long ago they said it'),
+        'it drops for an order only what is marked so, and a friend\'s old wish is still among the last to go');
 }
 {
     const { readFileSync } = await import('fs');

@@ -25,7 +25,13 @@ const AUTO_GAP_MS = 10 * 60 * 1000;       // the same problem again
 // Nov the 20:25:21 step back was about finding cows; from 20:33:56 !collectBlocks failed 7 times in
 // 33 s with "No wheat nearby to collect.", and no step back could start until 20:35:21.
 const NEW_PROBLEM_GAP_MS = 3 * 60 * 1000;
-const MANUAL_GAP_MS = 5 * 60 * 1000;      // he works on a plan before asking for another
+// He works on a plan before asking for another: for 5 minutes, or until he has run as many commands
+// since it was made as it has steps (planSteps), at least 2. Live on 1 Dec the 13:11:25 plan's three
+// ways were all tried by 13:13:07 (17 commands), yet !think was refused at 13:13:07 and 13:14:02,
+// though the plan says to !think again when a check fails; with no plan left he reached for !explore,
+// which would have left the cow he was leading behind.
+const MANUAL_GAP_MS = 5 * 60 * 1000;
+const MIN_COMMANDS = 2;
 const PLAN_TTL_MS = 2 * 60 * 60 * 1000;     // a plan for a goal: until the goal changes, at most this long
 const LOOSE_PLAN_TTL_MS = 30 * 60 * 1000;   // a plan made with no goal set
 const RECENT_MS = 15 * 60 * 1000;
@@ -46,7 +52,7 @@ Think it through like an expert player and a careful engineer:
 5. The plan: numbered steps. Each step is a command from the list below (or a short job for !newAction), with a CHECK: the result that shows the step worked.
 6. What to do when a check fails: what it would mean and what to try next.
 
-Use only the commands listed. Respect everything the friends asked for or forbade: their standing orders, the memory and what they said; where they changed their mind, their newest words win, over the goal too, and a plan step that goes against them must not be in the plan. Places and counts in the memory or the goal can be out of date: where the recent results show a place used up or a fact wrong, trust the results and plan around it. Prefer few, robust steps over clever ones. If the job can't be done with what the bot has and can get, say so plainly and plan how to tell the friend.
+Use only the commands listed. Respect everything the friends asked for or forbade: their standing orders, their words quoted in the memory and what they said; where they changed their mind, their newest words win, over the goal too, and a plan step that goes against them must not be in the plan. The question (WHY YOU ARE THINKING), the memory's other notes and an older plan are the bot's own words and can be wrong: a limit that only they state (a "can't" or "not allowed") may be the bot's own guess, so where the goal or a friend's words ask for what it rules out, the goal and the friend win. Places and counts in the memory or the goal can be out of date: where the recent results show a place used up or a fact wrong, trust the results and plan around it. Prefer few, robust steps over clever ones. If the job can't be done with what the bot has and can get, say so plainly and plan how to tell the friend.
 You may search the trusted sites for a fact you need and don't know for ${version}; most of the time the data below is enough.
 
 Reply in this format, plain text without markdown, under 1400 characters:
@@ -61,6 +67,17 @@ IF A CHECK FAILS: ...`;
 
 const cut = (t, n) => { t = String(t ?? ''); return t.length > n ? t.slice(0, n) + '…' : t; };
 const hhmm = (iso) => String(iso || '').slice(11, 16);
+
+// The numbered steps of a plan's PLAN part, each with the commands it names.
+export function planSteps(text) {
+    let part = String(text ?? '');
+    const at = part.search(/^PLAN:/m);
+    if (at >= 0) part = part.slice(at);
+    const end = part.search(/^IF A CHECK FAILS/m);
+    if (end > 0) part = part.slice(0, end);
+    return [...part.matchAll(/^[ \t]*(\d+)[.)][ \t]+(.+)$/gm)]
+        .map(m => ({ n: Number(m[1]), text: m[2].trim(), commands: [...new Set(m[2].match(/![a-zA-Z]+/g) || [])] }));
+}
 
 function readRecent(file, since) {
     if (!file || !existsSync(file)) return [];
@@ -88,6 +105,31 @@ export class Thinker {
         this.last_auto = 0;
         this.last_auto_key = ''; // the problem the last automatic step back was about (Learning's failureKey)
         this.last_manual = 0;
+        this.ran = []; // the commands he has run since the last plan was made (noteCommand)
+    }
+
+    // Agent.handleMessage, after each command he runs.
+    noteCommand(name) {
+        if (!name || name === '!think') return;
+        this.ran.push(name);
+        if (this.ran.length > 50) this.ran.shift();
+    }
+
+    // Why he can't ask for another plan yet, or '' once he has worked through the one he has: since
+    // it was made he ran as many commands as it has steps, or each command its steps name (and at
+    // least MIN_COMMANDS), or the gap is over.
+    notThroughText(now = Date.now()) {
+        if (now - this.last_manual >= MANUAL_GAP_MS) return '';
+        const steps = planSteps(this.plan?.text);
+        const need = Math.max(MIN_COMMANDS, steps.length);
+        const ran = new Set(this.ran);
+        const left = steps.filter(st => st.commands.length && !st.commands.some(c => ran.has(c)));
+        const tried_each = steps.some(st => st.commands.length) && !left.length;
+        if (this.ran.length >= need || (tried_each && this.ran.length >= MIN_COMMANDS)) return '';
+        const mins = Math.max(1, Math.ceil((this.last_manual + MANUAL_GAP_MS - now) / 60000));
+        return `you stepped back ${Math.round((now - this.last_manual) / 60000)} min ago and have run ${this.ran.length} command${this.ran.length === 1 ? '' : 's'} since; `
+            + `work on that plan first${left.length ? ` (not run yet: ${left.map(st => `step ${st.n}, ${st.commands.join(' or ')}`).join('; ')})` : ''}. `
+            + `!think opens again once you have run ${need} since the plan${left.length ? ' or tried each step' : ''}, or in ${mins} min`;
     }
 
     _load() {
@@ -144,7 +186,7 @@ export class Thinker {
             if (this._facts) out += this._facts + '\n';
         }
         const p = this.currentPlan(now);
-        if (p) out += `YOUR PLAN (you made it with !think at ${hhmm(p.at)}${p.goal ? ' for your current goal' : ''}): work through the steps and compare each result with its CHECK. When a check fails, don't repeat the step: !think again with what you learned.\n${p.text}\n`;
+        if (p) out += `YOUR PLAN (you made it with !think at ${hhmm(p.at)}${p.goal ? ' for your current goal' : ''}): work through the steps and compare each result with its CHECK. When a check fails, don't repeat the step: !think again with what you learned. Where it and your goal or a friend's words differ, theirs win.\n${p.text}\n`;
         return out;
     }
 
@@ -172,8 +214,9 @@ export class Thinker {
             const gap = key && key !== this.last_auto_key ? NEW_PROBLEM_GAP_MS : AUTO_GAP_MS;
             if (now - this.last_auto < gap) return `you stepped back less than ${Math.round(gap / 60000)} minutes ago`;
             if (!this.budgetRoom()) return "today's budget is used up";
-        } else if (now - this.last_manual < MANUAL_GAP_MS) {
-            return 'you stepped back a few minutes ago; work on that plan first';
+        } else {
+            const not_yet = this.notThroughText(now);
+            if (not_yet) return not_yet;
         }
         return '';
     }
@@ -213,6 +256,8 @@ export class Thinker {
         const goal = this.goal();
         const version = A?.bot?.version || 'unknown';
         const about = `${goal}\n${problem}`;
+        const sp = A?.self_prompter;
+        const origins = goal && sp?.origins?.length ? sp._originsText?.() || '' : '';
         const read = readRecent(A?.experience?.file, new Date(now - FRIENDS_MS).toISOString());
         const recent_since = new Date(now - RECENT_MS).toISOString();
         const recent = read.filter(e => e.t >= recent_since).map(describe).filter(Boolean).join('\n');
@@ -227,7 +272,7 @@ export class Thinker {
         const prev = this.currentPlan(now);
         const sections = [
             `WHY YOU ARE THINKING: ${problem}`,
-            `GOAL: ${goal || '(no goal set)'}`,
+            `GOAL: ${goal || '(no goal set)'}${origins ? `\nTHE FRIENDS' OWN WORDS THAT GAVE THE GOAL: ${origins}` : ''}`,
             A?.orders?.thinkText?.() || '',
             A?.updates?.thinkText?.() || '',
             `STATE NOW:\n${await this._state()}`,
@@ -281,6 +326,7 @@ export class Thinker {
             }
             const text = r.text.length > PLAN_MAX_CHARS ? r.text.slice(0, PLAN_MAX_CHARS) + '…' : r.text;
             this.plan = { text, at: new Date(now).toISOString(), goal: this.goal(), why, problem: cut(problem, 400), model: r.model, cost_usd: cost };
+            this.ran = [];
             this._save();
             this.agent?.experience?.record('plan', { why, problem: cut(problem, 500), text, model: r.model, cost_usd: cost });
             console.log(`[think] ${why} (${r.model}${cost != null ? `, $${cost}` : ''}): ${text.replace(/\n/g, ' | ')}`);

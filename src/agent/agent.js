@@ -620,6 +620,7 @@ export class Agent {
                 // A goal set in answer to a friend keeps their own words with it (SelfPrompter.noteOrigin).
                 if (command_name === '!goal' && !self_prompt && !from_other_bot) this.self_prompter.noteOrigin(source, message);
                 let execute_res = await executeCommand(this, res);
+                this.thinker?.noteCommand?.(command_name); // a step back waits until he has worked on his plan (Thinker.notThroughText)
 
                 // A command with nothing to hand back (!goal, or an action a !stop cut off: its own
                 // line above says what it did) printed "got: undefined", which read as a failure.

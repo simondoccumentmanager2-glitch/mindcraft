@@ -17,7 +17,10 @@ export const ORDER_WORDS = /\b(don'?t|dont|do not|never|always|from now on|remem
 export const SHOW_AGAIN_MS = 20 * 60 * 1000; // an order is shown again before the same command after this long
 export const FIT_MS = 3 * 60 * 60 * 1000; // after he answers SAME, the order isn't shown before that command (on those things) for this long
 // The rules an order was kept under. Orders kept under older ones are checked again once (reviewOnce).
-export const RULES_V = 2;
+// 3: a warning is not an order, and an order adds nothing the friend didn't say. The review of 2 at
+// the first start of 77162cf (1 Dec 12:59:18) kept "...kill the sheep carefully, targeting only
+// sheep", made at 12:19:54 from a warning, so the orders kept under 2 are checked once more.
+export const RULES_V = 3;
 // Not held: the code prompt shows the orders to the code writer, and a goal's steps are checked as they run.
 const UNHELD = new Set(['!newAction', '!goal']);
 export const FULL_AT = 25; // past this many, the check is asked to merge rather than add (none is ever dropped by itself)
@@ -161,7 +164,7 @@ export function parseReviewAnswer(text, known = []) {
     return out;
 }
 
-// What counts as an order (RULES_V 2). Live on 1 Dec the first start kept a goal ("Enchant all of
+// What counts as an order (RULES_V 3). Live on 1 Dec the first start kept a goal ("Enchant all of
 // your diamond gear..." from "remember. you also need to enchant your diamond stuff"), a threat
 // ("Every time you mess up ... Backcraft_ will kill you"), a job ("Build the cow pen in the general
 // area near x:-627 z:-745") and "Remember this location as 'the cottage'", made from the conversation

@@ -224,6 +224,22 @@ const CMDS = ['attack', 'useOn', 'collectBlocks', 'goToCoordinates', 'runSkill',
     ok(await quiet(() => again.reviewOnce()) === null, 'with all orders under the new rules, nothing is asked');
 }
 {
+    // Orders kept under rules 2 are checked once more under 3 (a warning is not an order): the
+    // review at 12:59:18 on 1 Dec kept the sheep order Simon's warning had become at 12:19:54.
+    const folder = dir();
+    const { agent, asked } = fakeAgent(['KEEP 1 FOR: attack | cows\nDROP 2: a warning about what could happen, not a rule']);
+    const o = await quiet(() => new StandingOrders(agent, { dir: folder }));
+    o.setCommands(CMDS);
+    o.apply([{ op: 'add', text: "Don't kill or hunt the cows at all until the cow pen is built.", for: { commands: ['attack'], things: ['cows'] } }], 'Backcraft_', 'THE WHOLE POINT IS FIRST PEN AND THEN COWS', 0);
+    o.apply([{ op: 'add', text: "Be careful not to kill the cow when killing the sheep that block the gate; kill the sheep carefully, targeting only sheep, so the cow isn't killed by mistake.", for: { commands: ['attack'], things: ['sheep', 'the cow', 'the gate'] } }],
+        'Backcraft_', 'the sheep are the problem. they keep blocking the gate. if you kill them wrongly, you might end up killing the cow', 0);
+    for (const x of o.orders) x.rules_v = 2;
+    ok(RULES_V === 3 && o.orders.every(x => x.rules_v < RULES_V), 'orders kept under rules 2 are older than the rules now');
+    const r = await quiet(() => o.reviewOnce());
+    ok(asked.length === 1 && asked[0].prompt.includes('a warning or advice about what could happen') && asked[0].prompt.includes('never add an action, a step or a permission'), 'they are checked once more, against the rules with the warning in them');
+    ok(r?.kept === 1 && r.dropped === 1 && o.orders.length === 1 && o.orders[0].text.startsWith("Don't kill or hunt the cows") && o.orders[0].rules_v === RULES_V, 'the cow order stays, the warning turned into a kill rule goes');
+}
+{
     const { agent } = fakeAgent([new Error('overloaded')]);
     const o = await quiet(() => new StandingOrders(agent, { dir: dir() }));
     o.apply([{ op: 'add', text: 'Never dig here.' }], 'Backcraft_', 'never dig here', 0);
