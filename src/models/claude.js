@@ -450,6 +450,7 @@ export class Claude {
         let use_advisor = turns.length > 0 && this._advisorAllowed();
         let dropped_upgrade = false, dropped_advisor = false;
         let tried_in_turn = false; // asked again with the turn's situation inside the last turn
+        let tried_low = false;     // asked again at low effort after a reply that was all thinking
         // Up to five tries: the upgrade, the advisor and the system message after the conversation can
         // each be dropped once.
         for (let attempt = 0; attempt < 5; attempt++) {
@@ -481,6 +482,15 @@ export class Claude {
                     // Mindcraft reads an empty answer as "say nothing"; never put a filler line in chat.
                     res = '';
                 } else {
+                    // All of max_tokens went on thinking: once more at low effort, which thinks far
+                    // less. Live on 1 Dec at 14:58:55 a code request for the lava tunnel thought for 2
+                    // minutes and 16,000 tokens ($0.19), wrote nothing, and the next try did the same.
+                    if (stop_reason === 'max_tokens' && !tried_low && (params?.output_config?.effort || 'high') !== 'low') {
+                        tried_low = true;
+                        console.warn(`[claude] ${model} used all ${params?.max_tokens} tokens thinking and wrote no text; asking again at low effort.`);
+                        params = { ...params, output_config: { ...(params?.output_config || {}), effort: 'low' } };
+                        continue;
+                    }
                     // No text block at all. Seen live at 13:33:55 right after "Agent stopped.": the old
                     // filler "No response from Claude." went to chat as if Yosi had said it.
                     console.warn(`[claude] The reply had no text (stop_reason ${stop_reason}); saying nothing.`);

@@ -150,6 +150,30 @@ try {
     r = await c.sendRequest([], 'save memory');
     results.push([r === 'answer from claude-sonnet-5-5' && calls.length === 1, `profile code: a utility prompt (no turns) stays on the base model (got "${r}")`]);
 
+    // 2b. Code requests think at medium effort (Sonnet 5.5's default is high), and a reply that spent
+    // all its tokens thinking is asked again once at low effort: live on 1 Dec at 14:58:55 a code
+    // request thought for 2 minutes and 16,000 tokens ($0.19) and wrote nothing, twice in a row.
+    results.push([profile.code_model.params.output_config?.effort === 'medium' && profile.model.params.output_config === undefined,
+        'profile code: medium effort for code (the chat model keeps its own settings)']);
+    const thought = (b) => ({ content: [{ type: 'thinking', thinking: '' }], stop_reason: 'max_tokens', usage: { output_tokens: b.max_tokens }, model: b.model });
+    c = new Claude(profile.code_model.model, null, profile.code_model.params);
+    calls = fakeApi(c, { 'claude-opus-5-5': (b) => b.output_config?.effort === 'low' ? { content: [{ type: 'text', text: 'code at low' }], stop_reason: 'end_turn', usage: {}, model: b.model } : thought(b) });
+    r = await c.sendRequest(turns, 'sys');
+    results.push([r === 'code at low' && calls.length === 2 && calls[0].output_config?.effort === 'medium' && calls[1].output_config?.effort === 'low' && calls[1].model === calls[0].model,
+        `a reply that was all thinking is asked again once, at low effort (${calls.map(b => b.output_config?.effort).join(', ')}: "${r}")`]);
+    results.push([c.params.output_config?.effort === 'medium', 'and the next request is at medium again']);
+    calls = fakeApi(c, { 'claude-opus-5-5': thought });
+    r = await c.sendRequest(turns, 'sys');
+    results.push([r === '' && calls.length === 2, `only once: still nothing at low effort, he says nothing (${calls.length} calls)`]);
+    c = new Claude('claude-sonnet-5-5', null, { max_tokens: 100, output_config: { effort: 'low' } });
+    calls = fakeApi(c, { 'claude-sonnet-5-5': thought });
+    r = await c.sendRequest(turns, 'sys');
+    results.push([r === '' && calls.length === 1, 'a request already at low effort is not asked again']);
+    c = new Claude('claude-sonnet-5-5', null, { max_tokens: 100 });
+    calls = fakeApi(c, { 'claude-sonnet-5-5': (b) => ({ content: [{ type: 'text', text: '   ' }], stop_reason: 'end_turn', usage: {}, model: b.model }) });
+    r = await c.sendRequest(turns, 'sys');
+    results.push([r === '' && calls.length === 1, 'a reply that chose to say nothing is not asked again']);
+
     // 3. Safety net: the deployed bug (upgrade without its own params) answers from Haiku, then stays on Haiku.
     c = new Claude('claude-haiku-5-5', null, { max_tokens: 4096, thinking: { type: 'disabled' }, budget: { monthly_usd: 80 }, upgrade: { model: 'claude-sonnet-5-5' } });
     calls = fakeApi(c);
