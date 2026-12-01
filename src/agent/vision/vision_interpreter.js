@@ -17,19 +17,24 @@ export class VisionInterpreter {
         this.allow_vision = allow_vision;
         this.fp = './bots/'+agent.name+'/screenshots/';
         this.camera = null;
-        if (allow_vision) {
-            // Loaded only when on: the renderer pulls in WebGL, which needs a display.
-            // WebGL first, before anything loads the canvas package: canvas ships an older
-            // libstdc++ of its own, and once that is loaded WebGL's native module fails to load
-            // ("GLIBCXX_3.4.29 not found"). Loaded in this order both use the system's.
-            this.camera_ready = import('gl').then(() => import('./camera.js')).then(({ Camera }) => {
-                this.camera = new Camera(agent.bot, this.fp, agent.prompter?.profile?.vision?.view_chunks ?? 4);
-                return this.camera.ready;
-            }).catch(err => {
-                this.camera_error = err?.message || String(err);
-                console.warn('[vision] could not load the camera:', this.camera_error);
-            });
-        }
+        this.camera_ready = null;
+    }
+
+    // The camera starts at the first look, not at spawn: once running it keeps the world around
+    // the bot meshed for pictures, which costs the server CPU and memory all the time.
+    _startCamera() {
+        if (this.camera_ready) return this.camera_ready;
+        // WebGL first, before anything loads the canvas package: canvas ships an older libstdc++
+        // of its own, and once that is loaded WebGL's native module fails to load ("GLIBCXX_3.4.29
+        // not found"). Loaded in this order both use the system's.
+        this.camera_ready = import('gl').then(() => import('./camera.js')).then(({ Camera }) => {
+            this.camera = new Camera(this.agent.bot, this.fp, this.agent.prompter?.profile?.vision?.view_chunks ?? 4);
+            return this.camera.ready;
+        }).catch(err => {
+            this.camera_error = err?.message || String(err);
+            console.warn('[vision] could not load the camera:', this.camera_error);
+        });
+        return this.camera_ready;
     }
 
     _model() {
@@ -41,7 +46,7 @@ export class VisionInterpreter {
         if (!this.allow_vision) return 'Vision is off (allow_vision is false). Use !viewArea for a free text view of an area instead.';
         const m = this._model();
         if (!m || (!m.sendImageRequest && !m.sendVisionRequest)) return 'Vision is off: the model can\'t read pictures. Use !viewArea instead.';
-        await this.camera_ready;
+        await this._startCamera();
         if (!this.camera?.ok) return `Vision is not working on this server (${this.camera?.error || this.camera_error || 'the camera did not start'}). Use !viewArea instead.`;
         return '';
     }
@@ -127,6 +132,9 @@ export class VisionInterpreter {
         if (why) return why;
         const views = areaViews(x1, y1, z1, x2, y2, z2, (x, y, z) => this.agent.bot.blockAt(new Vec3(x, y, z)));
         if (views.error) return views.error;
+        const me = this.agent.bot.entity.position;
+        const far = Math.hypot(views.center.x - me.x, views.center.z - me.z);
+        if (far > 56) return `That area is ${Math.round(far)} blocks away; pictures only show what is loaded around you, so go within 50 blocks of it first.`;
         const refused = this._spendLook();
         if (refused) return refused;
         let image;
