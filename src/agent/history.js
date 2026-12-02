@@ -197,7 +197,11 @@ export class History {
         // Live on 30 Nov it was 5 of 15, which saved memory every 10-20 seconds in busy play; at 10 of
         // 20 it was every 20-60 seconds, about 1 reply in 4, each re-reading 2,700-3,400 tokens at
         // write price. At 20 of 30 that halves, and the 10 extra turns are read from the cache.
+        // Live on 1 Dec 20 of 30 still saved 118 times in 4.8 hours (every 30 s in busy goal play),
+        // about a quarter of the spend: 60 of 70 (settings.js) saves a third as often.
         this.summary_chunk_size = Math.max(5, this.max_messages - 10);
+        // Said at start, so the logs show which setting is live (SETTINGS_JSON can override settings.js).
+        console.log(`[memory] keeps up to ${this.max_messages} messages and saves memory every ${this.summary_chunk_size}`);
         // chunking reduces expensive calls to promptMemSaving and appendFullHistory
         // and improves the quality of the memory summary
     }

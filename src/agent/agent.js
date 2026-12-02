@@ -8,7 +8,7 @@ import { VisionInterpreter } from './vision/vision_interpreter.js';
 import { Prompter } from '../models/prompter.js';
 import { initModes } from './modes.js';
 import { initBot } from '../utils/mcdata.js';
-import { containsCommand, commandExists, executeCommand, truncCommandMessage, isAction, blacklistCommands, actionNames, parseCommandMessage } from './commands/index.js';
+import { containsCommand, commandExists, executeCommand, truncCommandMessage, isAction, blacklistCommands, actionNames, parseCommandMessage, lookupBatch } from './commands/index.js';
 import { ActionManager } from './action_manager.js';
 import * as ledger from './library/ledger.js';
 import * as sightings from './library/sightings.js';
@@ -534,7 +534,10 @@ export class Agent {
             let command_name = containsCommand(res);
 
             if (command_name) { // contains query or command
-                res = truncCommandMessage(res); // everything after the command is ignored
+                // Everything after the command is ignored, except more look-ups right after a look-up:
+                // those all run in this turn (lookupBatch), so each needs no reply of its own.
+                const lookups = lookupBatch(res);
+                res = lookups.length > 1 ? res.substring(0, lookups[lookups.length - 1].end) : truncCommandMessage(res);
                 this.history.add(this.name, res);
                 
                 if (!commandExists(command_name)) {
@@ -672,6 +675,12 @@ export class Agent {
                 if (execute_res) {
                     const said = res.substring(0, res.indexOf(command_name)).trim().length > 0;
                     this.history.add('system', said && ACK_COMMANDS.has(command_name) ? execute_res + NO_REPEAT_NOTE : execute_res);
+                    for (const extra of lookups.slice(1)) {
+                        if (checkInterrupt()) break;
+                        const extra_res = await executeCommand(this, extra.text);
+                        console.log('Agent executed:', extra.text.match(/^!\w+/)[0], 'and got:', extra_res);
+                        if (extra_res) this.history.add('system', extra_res);
+                    }
                     // The last reply allowed ran a command that failed: one more turn to read it and say
                     // so, or set a goal, so a chain never ends on a failure nobody read. Live on 1 Dec at
                     // 14:25:49 the join greeting's last command failed in his protected well, and he went

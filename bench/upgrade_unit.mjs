@@ -688,7 +688,8 @@ for (const [ok, msg] of results) check(ok, msg);
 {
     const { History } = await import('../src/agent/history.js');
     const { setSettings } = await import('../src/agent/settings.js');
-    setSettings({ ...(await import('../settings.js')).default }); // as the agent process gets them
+    // As the agent process gets them, but counted on 30 turns (settings.js has 70 since 2 Dec: spend_cut_unit.mjs).
+    setSettings({ ...(await import('../settings.js')).default, max_messages: 30 });
     const { rmSync } = await import('fs');
     const name = '_unit_hist_' + Math.random().toString(36).slice(2, 7);
     let calls = 0, release;

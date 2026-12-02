@@ -1,3 +1,4 @@
+import { ProgressWatch } from './progress_watch.js';
 const STOPPED = 0
 const ACTIVE = 1
 const PAUSED = 2
@@ -39,6 +40,7 @@ export class SelfPrompter {
         this.set_at = 0;      // when the goal was last set: a friend's later words win over it (Prompter.turnNotes)
         this.idle_time = 0;
         this.cooldown = 2000;
+        this.progress = new ProgressWatch(); // a goal that spends without getting anywhere is paused (pauseForNoProgress)
     }
 
     start(prompt) {
@@ -54,6 +56,7 @@ export class SelfPrompter {
         this.takeOrigin();
         this.state = ACTIVE;
         this.prompt = prompt;
+        this.progress.reset();
         // A goal loop already running takes the new goal at its next turn ("already active, ignoring
         // request" read as if the new goal had been dropped).
         if (this.loop_active) console.log(`[goal] set; the goal loop already running goes on with it: ${String(prompt).replace(/\s+/g, ' ').slice(0, 120)}`);
@@ -211,6 +214,7 @@ export class SelfPrompter {
         const MAX_NO_COMMAND = 3;
         while (!this.interrupt) {
             if (this.pauseForBudget()) break;
+            if (this.pauseForNoProgress()) break;
             const msg = `You are self-prompting with the goal: '${this.prompt}'. Your next response MUST contain a command with this syntax: !commandName. Respond:`;
             
             let used_command = await this.agent.handleMessage('system', msg, -1);
@@ -255,6 +259,28 @@ export class SelfPrompter {
         this.agent.history?.add?.('system', `Your goal "${short}" is paused: this month's AI budget is used up.`);
         console.warn(`[goal] paused: this month's AI budget is used up (${short})`);
         this.state = PAUSED;
+        return true;
+    }
+
+    // The goal has spent a lot in one spot while most tries failed (progress_watch.js): it is paused,
+    // and he says so once, with the numbers, so a friend can tell him to go on or how. Checked before
+    // each goal turn. A friend's words, or his own !goal, start it again.
+    pauseForNoProgress(now = Date.now()) {
+        const pos = this.agent.bot?.entity?.position;
+        let usd;
+        try { usd = this.agent.prompter?.chat_model?.tracker?.current?.()?.total_usd; } catch { usd = undefined; }
+        this.progress.note(now, pos, usd);
+        const stuck = this.progress.check(now, this.agent.coder?.recent_runs || [], this.agent.last_player_message?.time || 0);
+        if (!stuck) return false;
+        const goal = String(this.prompt || '').replace(/\s+/g, ' ').trim();
+        const short = goal.length > 120 ? goal.slice(0, 119) + '…' : goal;
+        const numbers = `$${stuck.spent.toFixed(2)} of AI budget used in the last ${stuck.minutes} minutes, all within ${stuck.moved} blocks of one spot, and ${stuck.fails} of ${stuck.tries} tries failed`;
+        this.agent.openChat(`I'm not getting anywhere: ${numbers}. So I'm pausing my goal "${short}" to save budget. Tell me to go on, or how you want me to do it.`);
+        this.agent.history?.add?.('system', `Your goal "${short}" is paused because it was going nowhere: ${numbers}. `
+            + 'Set it again with !goal when a friend says to go on, or when you have a different way to do it.');
+        console.warn(`[goal] paused, no progress: ${numbers} (${short})`);
+        this.state = PAUSED;
+        this.progress.reset();
         return true;
     }
 

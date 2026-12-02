@@ -46,6 +46,35 @@ function findCommand(message) {
     return first;
 }
 
+// Look-up commands (queries and !recall): they only read, change nothing and cost nothing but the
+// reply that asks for them. Several in one reply all run (lookupBatch). Live on 1 Dec every look-up
+// was a reply of its own, about $0.009 each: 16:46:46-16:47:14 ten !scan replies in a row, and
+// replies came every 3 s all afternoon.
+const LOOKUPS = new Set(queryList.concat(recallList).map(c => c.name));
+export const MAX_LOOKUPS_PER_REPLY = 5;
+
+// The look-ups a reply runs together, in order, each {text, end} (end: where it ends in the reply):
+// when the command it means (findCommand) is a look-up, that one and the look-ups written after it,
+// each called the way it is called (a name in passing is skipped), at most `max`, up to the first
+// other command. [] when the reply's command is not a look-up.
+export function lookupBatch(message, max = MAX_LOOKUPS_PER_REPLY) {
+    const text = String(message ?? '');
+    const first = findCommand(text);
+    if (!first || !LOOKUPS.has('!' + first[1]) || !commandMap['!' + first[1]]) return [];
+    const out = [{ text: first[0], end: first.index + first[0].length }];
+    const re = new RegExp(commandRegex.source, 'g');
+    re.lastIndex = out[0].end;
+    for (let m; out.length < max && (m = re.exec(text));) {
+        const command = commandMap['!' + m[1]];
+        if (!command) continue;
+        if ((commandParams(command).length > 0) !== (m[2] !== undefined)) continue;
+        if (!LOOKUPS.has(command.name)) break;
+        if (out.some(o => o.text === m[0])) continue;
+        out.push({ text: m[0], end: m.index + m[0].length });
+    }
+    return out;
+}
+
 export function containsCommand(message) {
     const commandMatch = findCommand(message);
     if (commandMatch)
