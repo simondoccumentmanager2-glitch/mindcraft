@@ -8,7 +8,7 @@ import { VisionInterpreter } from './vision/vision_interpreter.js';
 import { Prompter } from '../models/prompter.js';
 import { initModes } from './modes.js';
 import { initBot } from '../utils/mcdata.js';
-import { containsCommand, commandExists, executeCommand, truncCommandMessage, isAction, blacklistCommands, actionNames, parseCommandMessage, lookupBatch } from './commands/index.js';
+import { containsCommand, commandExists, executeCommand, truncCommandMessage, isAction, blacklistCommands, actionNames, parseCommandMessage, commandChain } from './commands/index.js';
 import { ActionManager } from './action_manager.js';
 import * as ledger from './library/ledger.js';
 import * as sightings from './library/sightings.js';
@@ -47,6 +47,18 @@ const NO_REPEAT_NOTE = " You already answered in chat, so don't say it again: gi
 // A command's result that the world check found failed (see ledger.summary).
 export function failedResult(text) {
     return /RESULT CHECK[^\n]*\b[1-9]\d* FAILED\b|\nGOAL CHECK FAIL\b/.test(String(text || ''));
+}
+
+// A chain step whose result says it failed or didn't run: the steps after it are not run, since
+// they were planned on it working.
+export function chainStopped(text) {
+    const t = String(text ?? '');
+    return failedResult(t) || /NOT fully done|!!Code threw exception|does not exist|was given \d+ args|did not run|was stopped partway|Action failed|Error:/i.test(t);
+}
+
+function chainSkipNote(rest, why) {
+    if (!rest.length) return '';
+    return `CHAIN STOPPED: ${why}, so the rest of your chain did not run: ${rest.map(c => c.text).join(' ')}. Nothing of it was done. Read the result above and plan again.`;
 }
 
 export class Agent {
@@ -534,10 +546,11 @@ export class Agent {
             let command_name = containsCommand(res);
 
             if (command_name) { // contains query or command
-                // Everything after the command is ignored, except more look-ups right after a look-up:
-                // those all run in this turn (lookupBatch), so each needs no reply of its own.
-                const lookups = lookupBatch(res);
-                res = lookups.length > 1 ? res.substring(0, lookups[lookups.length - 1].end) : truncCommandMessage(res);
+                // The commands written one after another all run in this turn, in order, as a chain
+                // (commandChain): a plan of several steps needs one reply, not one per step. The chain
+                // stops at the first step that fails or is held (runChainRest).
+                const chain = commandChain(res);
+                res = chain.length > 1 ? res.substring(0, chain[chain.length - 1].end) : truncCommandMessage(res);
                 this.history.add(this.name, res);
                 
                 if (!commandExists(command_name)) {
@@ -675,11 +688,11 @@ export class Agent {
                 if (execute_res) {
                     const said = res.substring(0, res.indexOf(command_name)).trim().length > 0;
                     this.history.add('system', said && ACK_COMMANDS.has(command_name) ? execute_res + NO_REPEAT_NOTE : execute_res);
-                    for (const extra of lookups.slice(1)) {
-                        if (checkInterrupt()) break;
-                        const extra_res = await executeCommand(this, extra.text);
-                        console.log('Agent executed:', extra.text.match(/^!\w+/)[0], 'and got:', extra_res);
-                        if (extra_res) this.history.add('system', extra_res);
+                    if (chain.length > 1) {
+                        if (chainStopped(execute_res))
+                            this.history.add('system', chainSkipNote(chain.slice(1), `${command_name} did not work out`));
+                        else
+                            execute_res = (await this.runChainRest(chain.slice(1), checkInterrupt, self_prompt)) ?? execute_res;
                     }
                     // The last reply allowed ran a command that failed: one more turn to read it and say
                     // so, or set a goal, so a chain never ends on a failure nobody read. Live on 1 Dec at
@@ -704,6 +717,65 @@ export class Agent {
     }
 
     // Why a reply's command was dropped before it ran (see checkInterrupt in handleMessage).
+    // Runs the steps of a chain after the first, in order. Each action step gets the same checks as a
+    // reply's command (standing orders, lessons, a skill that failed last time, a discard of something
+    // needed): when one has something to show, the chain stops there and the note says why, and he can
+    // send the rest again. A step that fails stops the chain. Returns the last step's result.
+    async runChainRest(rest, checkInterrupt, self_prompt) {
+        let last;
+        for (let k = 0; k < rest.length; k++) {
+            const step = rest[k];
+            const later = rest.slice(k);
+            if (checkInterrupt()) {
+                this.history.add('system', chainSkipNote(later, this.interruptWhy(self_prompt)));
+                break;
+            }
+            const note = this.chainHold(step.name, step.text);
+            if (note) {
+                console.log('[chain] stopped before', step.text, 'to show a note');
+                this.history.add('system', note + '\n' + chainSkipNote(later, `a note came up before ${step.name}`));
+                break;
+            }
+            if (isAction(step.name)) this.self_prompter.handleUserPromptedCmd(self_prompt, true);
+            const r = await executeCommand(this, step.text);
+            this.thinker?.noteCommand?.(step.name);
+            console.log(`[chain] step ${k + 2}:`, step.text, 'and got:', r);
+            if (r) this.history.add('system', r);
+            last = r ?? last;
+            if (r === undefined || chainStopped(r)) {
+                this.history.add('system', chainSkipNote(rest.slice(k + 1), `${step.name} did not work out`));
+                break;
+            }
+        }
+        return last;
+    }
+
+    // The checks a reply's action gets before it runs (see handleMessage), for a later chain step: the
+    // note to show, or null.
+    chainHold(name, text) {
+        if (!isAction(name)) return null;
+        try {
+            const order = this.orders?.checkCommand(name, text);
+            if (order) return order;
+            if (name === '!runSkill') {
+                const n = this.learning.skillCheck?.(text);
+                if (n) return n;
+            }
+            if (name === '!discard') {
+                const parsed = parseCommandMessage(text);
+                const sp = this.self_prompter;
+                const goal = [...(sp && !sp.isStopped?.() ? [sp.prompt, ...(sp.origins || []).map(o => o.said)] : []), this.thinker?.plan?.text || ''].join('\n');
+                const n = typeof parsed === 'object' ? discardNote({ reg: this.bot.registry, item: parsed.args?.[0], num: parsed.args?.[1],
+                    items: this.bot.inventory?.items?.() || [], goal, held: (this.bot.discard_held ||= {}) }) : null;
+                if (n) return n;
+            }
+            return this.learning.checkCommandLessons(name, text) || null;
+        } catch (err) {
+            console.log('[chain] check failed:', err?.message || err);
+            return null;
+        }
+    }
+
     interruptWhy(self_prompt, source) {
         if (this.self_prompter.shouldInterrupt(self_prompt)) return this.self_prompter.stop_why || 'your goal loop was stopped';
         if (this.shut_up) return 'you were told to be quiet';

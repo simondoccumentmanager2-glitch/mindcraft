@@ -117,5 +117,14 @@
       "!smeltItem takes anything a furnace takes (ancient_debris, logs, sand, ores): no list of names decides. If the furnace doesn't start on an item within about 6 s, it says so and the item and fuel come back.",
       "Placing a block where you stand steps you aside without ever digging down, and says where you moved. A \"done\" message is held only for what it says is done, not for what you say you'll do next or words like built-in, and a held message names the command in it that did not run."
     ]
+  },
+  {
+    "id": "fast-play",
+    "at": "2026-12-19T10:00:00Z",
+    "changes": [
+      "Commands written one after another in one message now run in order as a chain, up to 8, actions and look-ups alike, and you hear back once at the end. The chain stops at the first step that fails or is held, and says which steps did not run. !goal, !endGoal, !stop, !think and !research end a chain.",
+      "When the unstuck mode could not move you, it doesn't step in again within 4 blocks of that spot for 5 minutes, so your own walks and blocks there aren't cut off; their results say whether they got through.",
+      "After you ask a friend something, your goal waits up to 3 minutes for their answer instead of taking turns, and goes on as soon as they speak. With no answer, you decide yourself."
+    ]
   }
 ]

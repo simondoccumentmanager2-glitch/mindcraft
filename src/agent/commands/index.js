@@ -75,6 +75,36 @@ export function lookupBatch(message, max = MAX_LOOKUPS_PER_REPLY) {
     return out;
 }
 
+// Commands that end a chain: each needs its own reply, because what comes after depends on what it
+// says (a new goal, a step back, advice) or it stops him.
+const CHAIN_ENDERS = new Set(['!goal', '!endGoal', '!stop', '!stfu', '!think', '!research', '!restart',
+    '!clearChat', '!startConversation', '!endConversation', '!forgetLesson']);
+export const MAX_CHAIN_PER_REPLY = 8;
+
+// The commands a reply runs one after another, in order, each {text, end}: the command it means
+// (findCommand) and every command written after it the way it is called, at most `max`. A chain ends
+// at a command that needs its own reply (CHAIN_ENDERS), which is not included unless it comes first.
+// Live on 1 Dec he made about 2,900 replies for about 2,000 commands in 6.5 hours: one reply per step,
+// so a plan of five steps cost five replies. Now a plan written as a chain runs to the end in one
+// reply, and the agent stops it at the first step that fails (Agent.runChain).
+export function commandChain(message, max = MAX_CHAIN_PER_REPLY) {
+    const text = String(message ?? '');
+    const first = findCommand(text);
+    if (!first || !commandMap['!' + first[1]]) return [];
+    const out = [{ text: first[0], end: first.index + first[0].length, name: '!' + first[1] }];
+    if (CHAIN_ENDERS.has(out[0].name)) return out;
+    const re = new RegExp(commandRegex.source, 'g');
+    re.lastIndex = out[0].end;
+    for (let m; out.length < max && (m = re.exec(text));) {
+        const command = commandMap['!' + m[1]];
+        if (!command) continue;
+        if ((commandParams(command).length > 0) !== (m[2] !== undefined)) continue;
+        if (CHAIN_ENDERS.has(command.name)) break;
+        out.push({ text: m[0], end: m.index + m[0].length, name: command.name });
+    }
+    return out;
+}
+
 export function containsCommand(message) {
     const commandMatch = findCommand(message);
     if (commandMatch)

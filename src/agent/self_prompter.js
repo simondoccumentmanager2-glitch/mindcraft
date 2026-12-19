@@ -16,6 +16,7 @@ export const TASTE_WORDS = /\b(?:love[sd]?|like[sd]? it|enjoy|happy with|impress
 // most this often and for this long: then he may end it (they may be away) and tell them it's ready.
 const TASTE_AGAIN_MS = 60 * 1000;
 const TASTE_WAIT_MS = 5 * 60 * 1000;
+export const ANSWER_WAIT_MS = 3 * 60 * 1000; // how long a goal waits for a friend to answer his question (waitForAnswer)
 
 // The words in text that only the friend who said them can judge, each once.
 export function tasteWords(text) {
@@ -215,6 +216,7 @@ export class SelfPrompter {
         while (!this.interrupt) {
             if (this.pauseForBudget()) break;
             if (this.pauseForNoProgress()) break;
+            if (await this.waitForAnswer()) continue;
             const msg = `You are self-prompting with the goal: '${this.prompt}'. Your next response MUST contain a command with this syntax: !commandName. Respond:`;
             
             let used_command = await this.agent.handleMessage('system', msg, -1);
@@ -241,6 +243,40 @@ export class SelfPrompter {
         console.log('self prompt loop stopped')
         this.loop_active = false;
         this.interrupt = false;
+    }
+
+    // He asked a friend something and they haven't answered: the goal loop waits for the answer (up to
+    // ANSWER_WAIT_MS) instead of taking turns. Live on 1 Dec 16:39-17:20 he asked Backcraft_ the same
+    // question about 6 times and took about 100 goal turns while waiting. Returns true when it waited
+    // (the loop then checks again before its turn), false when there is nothing to wait for.
+    async waitForAnswer(now = Date.now()) {
+        const q = this.openQuestion(now);
+        if (!q) return false;
+        console.log(`[goal] waiting up to ${Math.round((q.time + ANSWER_WAIT_MS - now) / 1000)} s for an answer to: ${q.text.slice(0, 120)}`);
+        while (!this.interrupt && Date.now() < q.time + ANSWER_WAIT_MS) {
+            if ((this.agent.last_player_message?.time || 0) > q.time) return true;
+            if (this.agent.isIdle && !this.agent.isIdle()) return false; // something started him (a friend's command, a mode): take turns again
+            await new Promise(r => setTimeout(r, 1000));
+        }
+        if (!this.interrupt && (this.agent.last_player_message?.time || 0) <= q.time) {
+            this.answer_waited = q.time;
+            this.agent.history?.add?.('system', `Nobody answered your question in ${Math.round(ANSWER_WAIT_MS / 60000)} minutes ("${q.text.slice(0, 100)}"). Don't ask it again: decide yourself what is best, within what your friends have told you, and go on.`);
+            console.log('[goal] no answer came; he decides himself.');
+        }
+        return true;
+    }
+
+    // His last chat line, when it asked a friend something within ANSWER_WAIT_MS, no player has spoken
+    // since, and he hasn't already waited on it: { text, time }, else null.
+    openQuestion(now = Date.now()) {
+        const said = (this.agent.recent_said || []).at(-1);
+        if (!said || now - said.time > ANSWER_WAIT_MS || this.answer_waited === said.time) return null;
+        if ((this.agent.last_player_message?.time || 0) > said.time) return null;
+        const text = String(said.text).replace(/![a-zA-Z]\w*(\([^)]*\))?/g, ' ');
+        if (!/\?/.test(text)) return null;
+        const names = [...new Set((this.agent.player_messages || []).map(m => m.from))].filter(Boolean);
+        const asked = /\b(you|your)\b/i.test(text) || names.some(n => text.toLowerCase().includes(String(n).toLowerCase()));
+        return asked ? { text: text.replace(/\s+/g, ' ').trim(), time: said.time } : null;
     }
 
     // The month's AI budget is used up: the goal is paused, not stopped, and he says so once. He never

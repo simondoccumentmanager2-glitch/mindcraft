@@ -169,7 +169,17 @@ const modes_list = [
                 this.stuck_time = 0;
             }
             const max_stuck_time = bot.targetDigBlock?.name === 'obsidian' ? this.max_stuck_time * 2 : this.max_stuck_time;
-            if (this.stuck_time > max_stuck_time) {
+            // Where an unstuck try already failed to move him, another one only cuts off his own way
+            // out: live on 1 Dec 16:53-17:30 in a sealed nether pocket it fired again and again (41
+            // interrupts that day), moved him 0.3 blocks each time and stopped every walk and block he
+            // placed to get out. There, for 5 minutes, his action runs on and its own result says it
+            // could not get through.
+            const failed_here = this.failed_at && Date.now() - this.failed_at.time < 5 * 60 * 1000
+                && this.failed_at.pos.distanceTo(pos) < 4;
+            if (this.stuck_time > max_stuck_time && failed_here) {
+                this.stuck_time = 0;
+            }
+            else if (this.stuck_time > max_stuck_time) {
                 say(agent, 'I\'m stuck!');
                 this.stuck_time = 0;
                 execute(this, agent, async () => {
@@ -186,7 +196,9 @@ const modes_list = [
                             await skills.getOut(bot, 10000);
                     }
                     clearTimeout(crashTimeout);
-                    say(agent, bot.entity.position.distanceTo(from) >= 2 ? 'I\'m free.' : 'Still stuck.');
+                    const freed = bot.entity.position.distanceTo(from) >= 2;
+                    this.failed_at = freed ? null : { pos: from, time: Date.now() };
+                    say(agent, freed ? 'I\'m free.' : 'Still stuck: I can\'t walk out of here.');
                 });
             }
             this.last_time = Date.now();
