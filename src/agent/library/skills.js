@@ -1952,7 +1952,7 @@ async function outOfWater(bot) {
         const why = await racePath(bot, goal, walkingMovements(bot), 15000);
         if (!why && !bot.entity.isInWater) return `you came up and walked onto dry ground at ${creatures.fmtPos(bot.entity.position)}`;
         if (headUnderWater(bot)) up = await surfaceForAir(bot);
-        return `you came up for air${up ? '' : ' (your head is still under)'}, but could not get onto dry ground (${why || 'still in water'}); you are at ${creatures.fmtPos(bot.entity.position)}`;
+        return `${up ? 'you came up for air' : 'you could not get your head above the water'}, and could not get onto dry ground (${why || 'still in water'}); you are at ${creatures.fmtPos(bot.entity.position)}`;
     }
     return up ? `you came up for air at ${creatures.fmtPos(bot.entity.position)}; there is no dry ground within 16 blocks`
         : `there is no open air straight above you at ${creatures.fmtPos(bot.entity.position)} (air ${bot.oxygenLevel ?? '?'} of 20)`;

@@ -249,7 +249,7 @@ export class PlanRunner {
         // has("netherrack", 60) held before its discards ran, and a stopped step counted as done).
         const pre_ok = step.checks.length > 0 && step.checks.every(c => readCheck(a.bot, c, findBlock).ok);
         a.last_chain_stopped = false;
-        await a.runChainRest(chain, checkInterrupt, true);
+        await a.runChainRest(chain, checkInterrupt, true, { auto: true });
         if (checkInterrupt() || this.failed?.kind === 'death') return true; // a death during the step: noteDeath said why
         if (a.last_chain_stopped) {
             this.failed = { n: step.n, why: 'its commands did not all work (see the results above)', kind: 'chain', pre_ok };

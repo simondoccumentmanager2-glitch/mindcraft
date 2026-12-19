@@ -63,6 +63,36 @@ ok(a.history.added.length === 2 && /CHAIN STOPPED.*!smeltItem\(\) !inventory\(\)
 a = fake([], { '!discard': 'That is your fuel.' });
 await runWith(a, steps('!inventory', '!discard', '!inventory'), ['INVENTORY', 'x', 'y']);
 ok(a.history.added.length === 2 && /fuel/.test(a.history.added[1]) && /CHAIN STOPPED/.test(a.history.added[1]), 'a held step stops the chain with its note');
+// The autopilot's chains: the checks know it (no lesson or failed-skill hold there, chainHold).
+{
+    const seen = [];
+    a = fake();
+    a.chainHold = (name, text, opts) => { seen.push(!!opts?.auto); return null; };
+    const orig = Agent.prototype.runChainRest.toString();
+    const fn = new Function('executeCommand', 'isAction', 'chainStopped', 'chainSkipNote', 'softFailed', 'return async function ' + orig.replace(/^async\s+/, ''));
+    const run = fn(async () => 'ok', () => true, chainStopped, () => '', softFailed);
+    const l = console.log; console.log = () => {};
+    try { await run.call(a, steps('!collectBlocks', '!smeltItem'), () => false, true, { auto: true }); } finally { console.log = l; }
+    ok(seen.length === 2 && seen.every(Boolean), 'the autopilot\'s chain tells each check it is the autopilot');
+    const b = Object.create(Agent.prototype);
+    b.orders = { checkCommand: () => null };
+    b.learning = { checkCommandLessons: () => 'Lesson check: ...', skillCheck: () => 'that skill failed' };
+    b.bot = { registry: null, inventory: { items: () => [] } };
+    ok(b.chainHold('!collectBlocks', '!collectBlocks("oak_log", 3)') === 'Lesson check: ...' && b.chainHold('!collectBlocks', '!collectBlocks("oak_log", 3)', { auto: true }) === null,
+        'a lesson holds a chat model\'s chain step, not an autopilot step');
+    b.orders = { checkCommand: () => 'Standing order: never dig under the cottage' };
+    ok(/Standing order/.test(b.chainHold('!digDown', '!digDown(3)', { auto: true })), 'a friend\'s standing order still holds an autopilot step');
+    // The discard check reads the goal and plan, but not the plan's own !discard calls (live 10:47:38:
+    // "your goal or plan names gravel" held the plan's own junk discard).
+    const { discardNote } = await import('../src/agent/discard_check.js');
+    const reg = (await import('prismarine-registry')).default('1.21.6');
+    const note = (goal) => discardNote({ reg, item: 'gravel', num: 7, items: [{ name: 'gravel', count: 7 }], goal, held: {} });
+    b.self_prompter = { isStopped: () => false, prompt: 'get netherite gear', origins: [] };
+    b.thinker = { plan: { text: '1. Free slots DO: !moveAway(10) !discard("gravel",7) CHECK: free(8)' } };
+    ok(!/gravel/.test(b.discardGoalText()) && note(b.discardGoalText()) === null, 'the plan\'s own discard is no reason to keep the item');
+    b.thinker = { plan: { text: '1. Bridge DO: !placeHere("gravel") CHECK: block(1, 64, 1, "gravel")' } };
+    ok(/names gravel/.test(note(b.discardGoalText()) || ''), 'a plan that uses the item still keeps it');
+}
 
 // 4. waitForAnswer
 const sp = Object.create(SelfPrompter.prototype);

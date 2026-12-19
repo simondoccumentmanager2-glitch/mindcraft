@@ -302,15 +302,21 @@ export class Agent {
             if (!logged_in) console.warn('[auth] The server has not confirmed a login after 20 s; carrying on.');
         }
 
+        // The hi goes out before a saved goal takes its first turn: run at the same time, the two
+        // replies raced and one was thrown away and asked again (live on 19 Dec at 10:45:41 and
+        // 10:54:28 after restarts, each a paid reply for nothing, and two near-identical greetings).
+        const greet_first = !!(save_data?.self_prompt && init_message && !save_data?.last_sender);
         if (save_data?.self_prompt) {
-            if (init_message) {
+            if (greet_first) await this.handleMessage('system', init_message, 2);
+            else if (init_message) {
                 this.history.add('system', init_message);
             }
             // The friends' words for the goal come back with it (SelfPrompter.origins).
             if (Array.isArray(save_data.self_prompt_origins)) this.self_prompter.origins = save_data.self_prompt_origins.slice(-3);
             await this.self_prompter.handleLoad(save_data.self_prompt, save_data.self_prompting_state);
         }
-        if (save_data?.last_sender) {
+        if (greet_first) { /* greeted above */ }
+        else if (save_data?.last_sender) {
             this.last_sender = save_data.last_sender;
             if (convoManager.otherAgentInGame(this.last_sender)) {
                 const msg_package = {
@@ -707,7 +713,11 @@ export class Agent {
     // reply's command (standing orders, lessons, a skill that failed last time, a discard of something
     // needed): when one has something to show, the chain stops there and the note says why, and he can
     // send the rest again. A step that fails stops the chain. Returns the last step's result.
-    async runChainRest(rest, checkInterrupt, self_prompt) {
+    // auto: the plan autopilot runs this chain. Its steps get the friends' standing orders and the
+    // discard check, but no lesson or failed-skill hold: the plan was made with the lessons in view,
+    // and a hold stops the autopilot (live on 19 Dec a reminder before a planned step handed the whole
+    // plan to the chat model).
+    async runChainRest(rest, checkInterrupt, self_prompt, { auto = false } = {}) {
         let last;
         this.last_chain_stopped = false;
         for (let k = 0; k < rest.length; k++) {
@@ -718,7 +728,7 @@ export class Agent {
                 this.last_chain_stopped = true;
                 break;
             }
-            const note = this.chainHold(step.name, step.text);
+            const note = this.chainHold(step.name, step.text, { auto });
             if (note) {
                 console.log('[chain] stopped before', step.text, 'to show a note');
                 this.history.add('system', note + '\n' + chainSkipNote(later, `a note came up before ${step.name}`));
@@ -760,7 +770,7 @@ export class Agent {
                 if (name === '!discard') {
                     const parsed = parseCommandMessage(text);
                     const sp = this.self_prompter;
-                    const goal = [...(sp && !sp.isStopped?.() ? [sp.prompt, ...(sp.origins || []).map(o => o.said)] : []), this.thinker?.plan?.text || ''].join('\n');
+                    const goal = this.discardGoalText();
                     const n = typeof parsed === 'object' ? discardNote({ reg: this.bot.registry, item: parsed.args?.[0], num: parsed.args?.[1],
                         items: this.bot.inventory?.items?.() || [], goal, held: (this.bot.discard_held ||= {}) }) : null;
                     if (n) { console.log('[discard] held a discard to say what it is for:', text); notes.push(n); }
@@ -779,24 +789,34 @@ export class Agent {
 
     // The checks a reply's action gets before it runs (see handleMessage), for a later chain step: the
     // note to show, or null.
-    chainHold(name, text) {
+    // What his goal and plan need, for the discard check: the goal, the friends' words that gave it,
+    // and the plan, without the plan's own !discard calls. Live on 19 Dec at 10:47:38 the autopilot's
+    // step "!discard("gravel",7) ..." was held because "your goal or plan names gravel": the plan
+    // named it only to throw it away, and the held step stopped the autopilot.
+    discardGoalText() {
+        const sp = this.self_prompter;
+        const plan = String(this.thinker?.plan?.text || '').replace(/!discard\((?:[^()"']|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')*\)/g, ' ');
+        return [...(sp && !sp.isStopped?.() ? [sp.prompt, ...(sp.origins || []).map(o => o.said)] : []), plan].join('\n');
+    }
+
+    chainHold(name, text, { auto = false } = {}) {
         if (!isAction(name)) return null;
         try {
             const order = this.orders?.checkCommand(name, text);
             if (order) return order;
-            if (name === '!runSkill') {
+            if (name === '!runSkill' && !auto) {
                 const n = this.learning.skillCheck?.(text);
                 if (n) return n;
             }
             if (name === '!discard') {
                 const parsed = parseCommandMessage(text);
                 const sp = this.self_prompter;
-                const goal = [...(sp && !sp.isStopped?.() ? [sp.prompt, ...(sp.origins || []).map(o => o.said)] : []), this.thinker?.plan?.text || ''].join('\n');
+                const goal = this.discardGoalText();
                 const n = typeof parsed === 'object' ? discardNote({ reg: this.bot.registry, item: parsed.args?.[0], num: parsed.args?.[1],
                     items: this.bot.inventory?.items?.() || [], goal, held: (this.bot.discard_held ||= {}) }) : null;
                 if (n) return n;
             }
-            return this.learning.checkCommandLessons(name, text) || null;
+            return auto ? null : this.learning.checkCommandLessons(name, text) || null;
         } catch (err) {
             console.log('[chain] check failed:', err?.message || err);
             return null;
