@@ -24,6 +24,12 @@ c = commandChain("Quick correction: !digDown(0) isn't what I want here.");
 ok(c.length === 0, 'a command the reply says it won\'t use is not run (live 19 Dec 11:30:51)');
 c = commandChain('Instead of !digDown(3) I will walk: !goToCoordinates(1, 64, 2, 1)');
 ok(c.length === 1 && c[0].name === '!goToCoordinates', '"instead of !x(...)" names x; the walk after it runs');
+c = commandChain("I'm boxed in, so I'll use !getOut, which climbs or digs steps to open ground.\n!getOut");
+ok(c.length === 1 && c[0].name === '!getOut', 'a command named in a sentence and written again on its own line runs once (live 19 Dec 12:13:25)');
+c = commandChain('!digDown(1)\n!digDown(1)');
+ok(c.length === 2, 'the same command on two lines of its own runs twice');
+c = commandChain('1. !inventory\n2. !inventory');
+ok(c.length === 2, 'a numbered list of the same command runs each');
 
 // 2. chainStopped
 ok(chainStopped('RESULT CHECK (read from the world): 1 action: 0 confirmed, 1 FAILED.'), 'a FAILED result check stops a chain');

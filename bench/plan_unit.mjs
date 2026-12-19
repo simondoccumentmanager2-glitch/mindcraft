@@ -259,5 +259,57 @@ ok(!r.failed && r.done.has(1), 'once the check passes, the autopilot goes on');
     }
 }
 
+// Round 9 (19 Dec): "not" before a check, at() to the middle of the block, a command the chat model
+// ran itself is not run again, and the review turn names the next step.
+{
+    const st = autoSteps(`PLAN:
+1. Store DO: !inventory CHECK: free(8) and not has("netherite_ingot", 1)`);
+    ok(st[0].checks.length === 2 && st[0].checks[1].not === true && !st[0].checks[0].not && st[0].words === '', '"not" before a check is read with it, and is no words left over');
+    ok(readCheck(bot2, { fn: 'has', args: ['netherite_ingot', '1'], not: true }).ok, 'not has(...): holds when he has none');
+    ok(!readCheck(bot2, { fn: 'has', args: ['diamond', '1'], not: true }).ok, 'not has(...): fails when he has some');
+    ok(!readCheck(bot2, { fn: 'nosuch', args: [], not: true }).ok, 'not before a check that can\'t be read does not pass');
+    const b3 = { entity: { position: new Vec3(13.4, 64, 10.5) } };
+    ok(readCheck(b3, { fn: 'at', args: ['10', '64', '10', '2.5'] }).ok, 'at() is measured to the middle of the block, as walks measure (2.9, not 3.4 to the corner)');
+}
+{
+    const VIEW = `PLAN:
+1. Look DO: !viewArea(0, 60, 0, 10, 70, 10) CHECK: the walls look finished
+2. Walk over DO: !goToCoordinates(10, 64, 10, 1) CHECK: at(10, 64, 10, 2)`;
+    a = fakeAgent(['ok'], VIEW);
+    r = new PlanRunner(a);
+    r.noteCommand('!viewArea(0,60,0,10,70,10)');
+    console.log = () => {}; await r.runNext(); console.log = l;
+    ok(a.ran.length === 0 && r.review === 1 && a.history.added.some(t => /you ran !viewArea\(0, 60, 0, 10, 70, 10\) yourself/.test(t)), 'a step the chat model ran itself is not run again; it is judged as usual');
+    ok(/^step 2 \(!goToCoordinates\(10, 64, 10, 1\)\)$/.test(r.nextAfterText(1)), `the review turn names the next step: ${r.nextAfterText(1)}`);
+    a = fakeAgent(['ok'], VIEW);
+    r = new PlanRunner(a);
+    r.noteCommand('!viewArea(0, 60, 0, 10, 70, 10)', false);
+    console.log = () => {}; await r.runNext(); console.log = l;
+    ok(a.ran.length === 1, 'one the chat model ran that failed is run by the autopilot');
+    a = fakeAgent(['ok'], VIEW);
+    r = new PlanRunner(a);
+    r.noteCommand('!viewArea(0, 60, 0, 10, 70, 10)', true, Date.now() - 11 * 60 * 1000);
+    console.log = () => {}; await r.runNext(); console.log = l;
+    ok(a.ran.length === 1, 'one it ran more than 10 minutes ago is run again');
+    const TWO = `PLAN:
+1. Logs and planks DO: !collectBlocks("oak_log", 4) !craftRecipe("oak_planks", 4) CHECK: has("oak_planks", 4)`;
+    a = fakeAgent(['ok'], TWO);
+    r = new PlanRunner(a);
+    r.noteCommand('!collectBlocks("oak_log", 4)');
+    console.log = () => {}; await r.runNext(); console.log = l;
+    ok(a.ran.length === 1 && a.ran[0] === '!craftRecipe("oak_planks", 4)', `only the rest of the step runs: ${a.ran[0]}`);
+}
+
+{
+    // A command the autopilot left out is named in the failed CHECK (live on 19 Dec at 12:28).
+    const FREE = `PLAN:
+1. Room DO: !discard("netherrack", 40) CHECK: free(40)`;
+    a = fakeAgent(['ok'], FREE);
+    a.runChainRest = async (chain) => { a.ran.push(chain.map(c => c.text).join(' ')); a.last_chain_left_out.push({ text: chain[0].text, why: 'kept by the discard check: netherrack is what you build with' }); };
+    r = new PlanRunner(a);
+    console.log = () => {}; await r.runNext(); console.log = l;
+    ok(r.failed?.kind === 'check' && /the autopilot left out !discard\("netherrack", 40\) \(kept by the discard check/.test(r.failed.why), `a failed CHECK names what the autopilot left out: ${r.failed?.why}`);
+}
+
 console.log(bad ? `${bad} BAD` : 'all ok');
 process.exit(bad ? 1 : 0);

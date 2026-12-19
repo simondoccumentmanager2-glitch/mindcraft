@@ -499,7 +499,10 @@ export class Agent {
                 const judged = source === 'system' ? this.plan_runner.verdict(res) : this.plan_runner.stripVerdict(res);
                 if (judged !== res && !String(judged).trim()) {
                     this.history.add(this.name, String(res).trim());
-                    break; // only the verdict: the autopilot goes on (or stops) from here
+                    // Only the verdict: the autopilot goes on (or stops) from here. It counts as a turn
+                    // that did something, so the goal loop doesn't take it for being stuck.
+                    used_command = true;
+                    break;
                 }
                 res = judged;
             }
@@ -682,6 +685,9 @@ export class Agent {
                 if (this.pace) this.pace.commands++;
                 let execute_res = await executeCommand(this, res);
                 this.thinker?.noteCommand?.(command_name); // a step back waits until he has worked on his plan (Thinker.notThroughText)
+                // The plan's next step is not run again when he has run it himself (PlanRunner.noteCommand).
+                this.plan_runner?.noteCommand?.(chain.length ? chain[0].text : res,
+                    !(execute_res == null || chainStopped(execute_res) || (isAction(command_name) && softFailed(execute_res))));
 
                 // A command with nothing to hand back (!goal, or an action a !stop cut off: its own
                 // line above says what it did) printed "got: undefined", which read as a failure.
@@ -752,8 +758,20 @@ export class Agent {
                 // The autopilot keeps the item and goes on: the step's CHECK says whether the plan still
                 // works without that discard. Live on 19 Dec at 11:11:41 a held !discard("egg",1) stopped
                 // the plan at step 1, and the plan stayed stopped while the chat model went on by itself.
-                console.log('[chain] kept, not discarded:', step.text, '(the autopilot goes on)');
+                console.log('[chain] kept, not discarded:', step.text, '(the autopilot goes on):', String(note).split('\n')[0].slice(0, 200));
                 this.history.add('system', `AUTOPILOT kept what ${step.text} would have thrown away, and went on with the step:\n${note}`);
+                this.last_chain_left_out?.push({ text: step.text, why: `kept by the discard check: ${String(note).split('\n')[0].slice(0, 200)}` });
+                continue;
+            }
+            if (note && auto && this.last_hold_kind === 'order') {
+                // A friend's standing order may apply: the autopilot leaves that one command out and goes
+                // on with the rest of the step; its CHECK says whether the step worked without it, and the
+                // order note is in his conversation for when he takes over. Live on 19 Dec at 12:02:25
+                // a held !putInChest("diamond", 40) stopped the plan at step 1, and the chat model then
+                // drove every step itself for 10 minutes.
+                console.log('[chain] left out, a standing order may apply:', step.text, '(the autopilot goes on)');
+                this.history.add('system', `AUTOPILOT left out ${step.text}: a friend's standing order may apply to it, so it did not run, and the step went on without it. If it keeps to the order, run it yourself; it is not held again for a while.\n${note.replace(/\nIf your command keeps to[^\n]*$/, '')}`);
+                this.last_chain_left_out?.push({ text: step.text, why: 'a friend\'s standing order may apply to it' });
                 continue;
             }
             if (note) {
@@ -767,6 +785,7 @@ export class Agent {
             if (this.pace) this.pace.commands++;
             const r = await executeCommand(this, step.text);
             this.thinker?.noteCommand?.(step.name);
+            if (!auto) this.plan_runner?.noteCommand?.(step.text, !(r == null || chainStopped(r) || (isAction(step.name) && softFailed(r))));
             console.log(`[chain] step ${k + 2}:`, step.text, 'and got:', r);
             if (r) this.history.add('system', r);
             last = r ?? last;
@@ -821,9 +840,13 @@ export class Agent {
     // and the plan, without the plan's own !discard calls. Live on 19 Dec at 10:47:38 the autopilot's
     // step "!discard("gravel",7) ..." was held because "your goal or plan names gravel": the plan
     // named it only to throw it away, and the held step stopped the autopilot.
+    // A step that discards is left out whole, its words too: live on 19 Dec at 12:28 and 12:31 the
+    // steps "make room: drop netherrack" and "... cobblestone" kept their own discards ("your goal or
+    // plan names it"), so their CHECK free(9) failed and two plans in a row stopped at step 1.
     discardGoalText() {
         const sp = this.self_prompter;
-        const plan = String(this.thinker?.plan?.text || '').replace(/!discard\((?:[^()"']|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')*\)/g, ' ');
+        const plan = String(this.thinker?.plan?.text || '').split('\n').filter(l => !/!discard\(/.test(l)).join('\n')
+            .replace(/!discard\((?:[^()"']|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')*\)/g, ' ');
         return [...(sp && !sp.isStopped?.() ? [sp.prompt, ...(sp.origins || []).map(o => o.said)] : []), plan].join('\n');
     }
 

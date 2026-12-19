@@ -174,5 +174,21 @@
       "log(bot, ...) in code now prints every argument, like console.log; before it printed only the first.",
       "When you carry two of a tool, the tools-worn line names the uses left on the one that wore down."
     ]
+  },
+  {
+    "id": "fast-play-6",
+    "at": "2026-12-19T12:42:00Z",
+    "changes": [
+      "A walk that stands still on the way it found now plans again around the step it stood still on (twice at most), then digs or builds out once, then steps off the spot (out of the water first), and only then ends. After the first 30 s still, each retry gives up after 15 s still. Its result says where its next step was and what blocks are there.",
+      "!explore: a leg you stand still on ends after 30 s, and two such legs in a row end the exploring. When it says you have already seen what you look for, sending the same !explore again within 3 minutes looks for another one farther away.",
+      "Dry ground is ground: a lily pad on the water or the leaves of a tree no longer count for !getOut or for a walk to a spot over water.",
+      "A spot whose height is a guess and that is inside a hill goes to the open ground above it, up to 24 blocks up (it was 12).",
+      "Plans: not before a check turns it round, e.g. not has(\"netherite_ingot\", 1) passes when none is left. at() is measured to the middle of the block, as walks measure.",
+      "Plans: a command of the next step that you ran yourself in the last 10 minutes and that worked is not run again by the autopilot; it runs the rest of the step. After CHECK OK you need no command: the autopilot runs the next step.",
+      "Plans: a friend's standing order that may apply to one command of a step now leaves out just that command and the autopilot goes on, and a failed CHECK names any command the autopilot left out and why. The discard check no longer keeps an item only because the plan's own discard step names it.",
+      "A command named in your sentence and written again on its own line runs once.",
+      "!whereSeen on a word that is no block, creature or biome name says so and lists your saved places with that word in their names.",
+      "A walk result says within the closeness asked only when you are; otherwise how far you are, and that the walk counts from the block you stand in."
+    ]
   }
 ]

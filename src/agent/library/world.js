@@ -896,6 +896,18 @@ export function isWet(b) {
     try { return b.getProperties?.()?.waterlogged === true; } catch (e) { return false; }
 }
 
+// A floor that is ground to stand on: not leaves (a tree's top) and not a lily pad or another thin
+// block lying on water. below: the block under the floor, when known.
+export function isGround(floor, below = null) {
+    if (!floor || floor.boundingBox !== 'block') return false;
+    if (/_leaves$/.test(floor.name) || floor.name === 'lily_pad') return false;
+    if (below && isWet(below)) {
+        const top = Math.max(0, ...(floor.shapes || []).map(sh => sh[4] ?? 0));
+        if (top > 0 && top < 0.5) return false; // a thin block (a carpet, a slab's half, a pad) on water
+    }
+    return true;
+}
+
 export function dryStandingSpots(bot, center, R, yMin, yMax, enough = Infinity) {
     // Spots within R blocks (sideways) where you can stand dry: a solid dry floor, and room for your
     // feet and head out of any water. Nearest first. Searched in rings from the center outwards, and
@@ -904,14 +916,18 @@ export function dryStandingSpots(bot, center, R, yMin, yMax, enough = Infinity) 
     const column = (dx, dz) => {
         const x = center.x + dx, z = center.z + dz;
         const col = [];
-        for (let y = yMin - 1; y <= yMax + 1; y++) col.push(bot.blockAt(new Vec3(x, y, z)));
-        for (let i = 1; i < col.length - 1; i++) {
+        for (let y = yMin - 2; y <= yMax + 1; y++) col.push(bot.blockAt(new Vec3(x, y, z)));
+        for (let i = 2; i < col.length - 1; i++) {
             const floor = col[i - 1], feet = col[i], head = col[i + 1];
             if (!floor || !feet || !head) continue;
             if (floor.boundingBox !== 'block' || isWet(floor) || floor.name === 'magma_block') continue;
+            // Ground, not a lily pad on the water or the top of a tree: live on 19 Dec at 12:21 at a swamp
+            // !getOut said "onto dry ground" on a lily pad in the lake, and named a spot in the leaves 4
+            // blocks over the water as the nearest dry ground.
+            if (!isGround(floor, col[i - 2])) continue;
             if (feet.boundingBox !== 'empty' || head.boundingBox !== 'empty' || isWet(feet) || isWet(head)) continue;
             if (/fire|lava|powder_snow|cactus|sweet_berry|campfire/.test(feet.name)) continue;
-            const y = yMin - 1 + i;
+            const y = yMin - 2 + i;
             spots.push({ x, y, z, d: Math.hypot(dx, dz) + Math.abs(y - center.y) * 0.5 });
         }
     };

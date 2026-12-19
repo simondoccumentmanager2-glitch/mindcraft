@@ -4,7 +4,7 @@
 // part near him, and the chests he opened are kept with what was in them.
 import { Vec3 } from 'vec3';
 import * as world from '../src/agent/library/world.js';
-import { __insideGroundNoteForTest as insideGroundNote } from '../src/agent/library/skills.js';
+import { __insideGroundNoteForTest as insideGroundNote, stepAvoider, nextStepNode, nextStepWords, standingSpot } from '../src/agent/library/skills.js';
 import * as containers from '../src/agent/library/containers.js';
 
 let bad = 0;
@@ -99,6 +99,64 @@ const fakeBot = (pos, dimension, blockAt) => ({
     ok(can('nether_bricks').ok && can('gilded_blackstone').ok && can('cow').ok && can('village').ok && can('diamond').ok, 'blocks, creatures, aliases and parts of names can');
     const b = can('crimson_forest');
     ok(b.ok && b.biomeDims?.length === 1 && /nether/.test(b.biomeDims[0]), `a nether biome is known as one: ${JSON.stringify(b)}`);
+}
+
+{
+    // A swamp: water down to y=56 with a lily pad on it at x=1 and oak leaves over it at x=2 (y=66),
+    // and a grass bank from x=5 (top at y=63). Live on 19 Dec at 12:21 !getOut called the lily pad and
+    // the leaves dry ground.
+    const water = (p) => ({ name: 'water', type: 26, boundingBox: 'empty', position: p, shapes: [] });
+    const swamp = (p) => {
+        const { x, y, z } = p;
+        if (x >= 5) return y <= 63 ? solid('grass_block', p) : air(p);
+        if (y <= 55) return solid('dirt', p);
+        if (y <= 62) return water(p);
+        if (x === 1 && z === 0 && y === 63) return { name: 'lily_pad', boundingBox: 'block', position: p, shapes: [[0.0625, 0, 0.0625, 0.9375, 0.09375, 0.9375]] };
+        if (x === 2 && z === 0 && y === 66) return solid('oak_leaves', p);
+        return air(p);
+    };
+    const bot = fakeBot(new Vec3(0.5, 62, 0.5), 'minecraft:overworld', swamp);
+    const spots = world.dryStandingSpots(bot, new Vec3(0, 62, 0), 8, 54, 66, 200);
+    ok(spots.length && spots[0].x === 5 && spots[0].y === 64, `the nearest dry ground is the bank, not the lily pad or the leaves: ${JSON.stringify(spots[0])}`);
+    ok(!spots.some(s => (s.x === 1 && s.z === 0 && s.y === 64) || (s.x === 2 && s.z === 0 && s.y === 67)), 'no spot on the lily pad or on the leaves');
+    ok(world.isGround(solid('stone', new Vec3(0, 0, 0)), water(new Vec3(0, -1, 0))), 'a full block over water is ground (a bridge)');
+    const spot = standingSpot(bot, 4, 62, 0, 1);
+    ok(spot && spot.x === 5 && !/here of it/.test(spot.note), `a spot over water goes to the bank, worded right: ${spot?.note}`);
+    const top = standingSpot(bot, 5, 62, 0, 1);
+    ok(top && top.y === 64 && !/0 blocks/.test(top.note), `inside the bank: the open ground above it: ${top?.note}`);
+}
+{
+    // A hill: a spot 13 blocks inside it goes to its top (live on 19 Dec at 12:23:22 it went to the stone).
+    const hill = (p) => p.y <= 82 ? solid('stone', p) : air(p);
+    const bot = fakeBot(new Vec3(30.5, 83, 30.5), 'minecraft:overworld', hill);
+    const s2 = standingSpot(bot, 0, 70, 0, 3);
+    ok(s2 && s2.y === 83 && /open ground above it at y=83/.test(s2.note), `a guessed height 13 blocks inside a hill goes to its top: ${s2?.note}`);
+}
+{
+    // Steps a walk stood still on, and what its next step was.
+    const av = stepAvoider();
+    const m = { exclusionAreasStep: [] };
+    av.on(m); av.on(m);
+    ok(m.exclusionAreasStep.length === 1, 'the avoider goes into the movements once');
+    ok(av.add({ x: 1.2, y: 63, z: -4.5 }) && !av.add({ x: 1, y: 63, z: -5 }) && av.size() === 1, 'a step is kept by its block');
+    ok(m.exclusionAreasStep[0]({ position: new Vec3(1, 63, -5) }) === 1000 && m.exclusionAreasStep[0]({ position: new Vec3(1, 64, -5) }) === 0, 'that block costs a 1000-block detour, others nothing');
+    ok(av.passes([{ x: 0, y: 63, z: 0 }, { x: 1, y: 63, z: -5 }]) && !av.passes([{ x: 0, y: 63, z: 0 }]), 'a way through it is told apart');
+    const flat = (p) => p.y <= 62 ? (p.x >= 1 ? { name: 'water', boundingBox: 'empty', position: p, shapes: [] } : solid('grass_block', p)) : (p.y === 66 ? solid('oak_leaves', p) : air(p));
+    const bot = fakeBot(new Vec3(0.5, 63, 0.5), 'minecraft:overworld', flat);
+    const path = [{ x: 0, y: 63, z: 0 }, { x: 1, y: 62, z: 0 }, { x: 2, y: 62, z: 0 }];
+    ok(JSON.stringify(nextStepNode(bot, path)) === '{"x":1,"y":62,"z":0}', 'the next step is the first one not where he stands');
+    const w = nextStepWords(bot, path);
+    ok(/^\. Its next step was to 1, 62, 0 \(1 down\): water at feet height, air at head height, water under it; over your own head is air$/.test(w), `its words say what is there: ${w}`);
+}
+{
+    // A chest the block says is single is not taken for half of a double one.
+    const bot = { username: 'TestBot', _containers: [], _containers_no_save: true, game: { dimension: 'minecraft:overworld' },
+        entity: { position: new Vec3(0, 64, 0) }, registry: { blocksByName: { chest: { id: 1 } } },
+        blockAt: (p) => ({ name: 'chest', position: p }), findBlocks: () => [] };
+    containers.noteOpened(bot, { position: new Vec3(5, 64, 5), name: 'chest', getProperties: () => ({ type: 'single' }) }, { containerItems: () => [], inventoryStart: 27 });
+    containers.noteOpened(bot, { position: new Vec3(9, 64, 9), name: 'chest', getProperties: () => ({ type: 'left' }) }, { containerItems: () => [], inventoryStart: 54 });
+    ok(!containers.openedRecord(bot, new Vec3(6, 64, 5)) && !containers.openedRecord(bot, new Vec3(4, 64, 5)), 'a single chest: the chest beside it is not counted as opened');
+    ok(bot._containers.find(c => c.x === 9)?.double === true, 'a chest whose block says left is double');
 }
 
 console.log(bad ? `${bad} BAD` : 'all ok');

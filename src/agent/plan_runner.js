@@ -18,6 +18,9 @@ import { existsSync, readFileSync, writeFileSync, renameSync, mkdirSync } from '
 //   dimension("name")     he is in that dimension (overworld, the_nether, the_end)
 //   wearing("item")       that item is worn (armor) or in his hand
 //   day() / night()       the time of day (night: a bed can be slept in)
+// "not" before a check turns it round: not has("netherite_ingot", 1) holds when he has none. Live on
+// 19 Dec at 12:02:25 the CHECK "free(8) and not has("netherite_ingot", 1)" was read as has(...), so
+// the step that stored the ingots could never pass.
 // Live on 19 Dec the first plans wrote these in words ("at least 12 free slots", "it is day", "I am
 // in the nether", "golden boots are worn"), so those steps could not be checked.
 // Several checks joined with "and" must all hold. A step with no check passes when its chain ran
@@ -28,16 +31,19 @@ import { existsSync, readFileSync, writeFileSync, renameSync, mkdirSync } from '
 // their words first; then it goes on with the plan, unless that turn changed the goal or the plan.
 
 export const MAX_AUTO_STEPS = 12;     // steps of one plan the autopilot runs at most
+export const CHAT_RAN_MS = 10 * 60 * 1000; // a command the chat model ran counts for the plan's next step this long
 // An argument: a number, a quoted name, or a bare name (models write has(diamond, 3) too).
 const ARG = String.raw`\s*(?:-?\d+(?:\.\d+)?|"[^"]*"|'[^']*'|[a-zA-Z_*][\w*:]*)\s*`;
 const CHECK_RE = new RegExp(String.raw`\b(has|at|block|near|free|dimension|wearing|day|night)\(((?:${ARG}(?:,${ARG})*)?)\)`, 'g');
 
 const unq = (s) => String(s).trim().replace(/^["']|["']$/g, '');
+// Words right before a check that turn it round ("not has(...)", "!has(...)").
+const NOT_BEFORE = /(?:\b(?:not|no)\s+|!\s*)$/i;
 
 // What a CHECK says beyond the checks the world can read: lesson citations, "(in words)" and joining
 // words left out. '' when the checks say it all.
 export function checkWords(raw) {
-    return String(raw || '').replace(new RegExp(CHECK_RE.source, 'g'), ' ')
+    return String(raw || '').replace(new RegExp(String.raw`(?:\b(?:not|no)\s+|!\s*)?` + CHECK_RE.source, 'gi'), ' ')
         .replace(/\([^)]*\blessons?\b[^)]*\)/gi, ' ').replace(/\(in words\)/gi, ' ')
         .replace(/\b(and|or|then|also|both|all)\b/gi, ' ').replace(/[^a-zA-Z]+/g, ' ').trim();
 }
@@ -59,10 +65,20 @@ export function autoSteps(text) {
         if (!commandChain(do_text).length) continue;
         const raw_check = c >= 0 ? line.slice(c + 6).trim() : '';
         const checks = [...raw_check.matchAll(new RegExp(CHECK_RE.source, 'g'))]
-            .map(k => ({ fn: k[1], args: k[2].trim() ? k[2].split(',').map(unq) : [] }));
+            .map(k => ({ fn: k[1], args: k[2].trim() ? k[2].split(',').map(unq) : [], ...(NOT_BEFORE.test(raw_check.slice(0, k.index)) ? { not: true } : {}) }));
         out.push({ n: Number(m[1]), text: line.slice(0, d).trim(), do: do_text, checks, raw_check, words: checkWords(raw_check) });
     }
     return out.slice(0, MAX_AUTO_STEPS);
+}
+
+// A command as the autopilot compares it: its name and its arguments as parsed (spaces and quotes
+// don't matter), or null.
+export function commandKey(text) {
+    const m = /^\s*!(\w+)\s*(?:\(([\s\S]*)\))?\s*$/.exec(String(text ?? ''));
+    if (!m) return null;
+    const args = ((m[2] ?? '').match(/"[^"]*"|'[^']*'|[^,]+/g) || []).map(a => a.trim()).filter(a => a !== '')
+        .map(a => /^["']/.test(a) ? a.slice(1, -1) : Number.isFinite(Number(a)) ? Number(a) : a.toLowerCase());
+    return JSON.stringify(['!' + m[1], args]);
 }
 
 const countOf = (bot, name) => {
@@ -72,8 +88,15 @@ const countOf = (bot, name) => {
     return items.filter(i => match(i.name)).reduce((s, i) => s + i.count, 0);
 };
 
-// One check read from the world: { ok, said }.
-export function readCheck(bot, { fn, args }, findBlock = null) {
+// One check read from the world: { ok, said }. A check with not holds when the reading does not.
+export function readCheck(bot, check, findBlock = null) {
+    const r = readOne(bot, check, findBlock);
+    if (!check?.not) return r;
+    const said = r.said.replace(/\s*\(wanted [^)]*\)\s*$/, '');
+    return { ok: !r.ok && !/could not be read|unknown check|not known/.test(r.said), said: `${said} (wanted not ${check.fn}(${(check.args || []).join(', ')}))` };
+}
+
+function readOne(bot, { fn, args }, findBlock = null) {
     try {
         const pos = bot.entity?.position;
         if (fn === 'has') {
@@ -82,7 +105,10 @@ export function readCheck(bot, { fn, args }, findBlock = null) {
         }
         if (fn === 'at') {
             const [x, y, z] = args.map(Number), r = Number(args[3] ?? 2);
-            const d = pos ? Math.hypot(pos.x - x, pos.y - y, pos.z - z) : Infinity;
+            // To the middle of the block, as walks measure it (skills.spotPoint). Live on 19 Dec at
+            // 12:01:45 the walk said 3.0 blocks from (-574, 64, -745) and this check 2.6 (to the corner).
+            const cx = Number.isInteger(x) ? x + 0.5 : x, cz = Number.isInteger(z) ? z + 0.5 : z;
+            const d = pos ? Math.hypot(pos.x - cx, pos.y - y, pos.z - cz) : Infinity;
             return { ok: d <= r + 0.5, said: `is ${d.toFixed(1)} blocks from (${x}, ${y}, ${z}) (wanted within ${r})` };
         }
         if (fn === 'block') {
@@ -136,6 +162,7 @@ export class PlanRunner {
         this.review = null;    // a step with a CHECK in words: the chat model's turn to judge it
         this.judging = null;   // that step while the chat model's reply is awaited (verdict)
         this.seen_said = 0;    // the friend's message the autopilot last waited a turn for
+        this.chat_ran = [];    // commands the chat model ran since the autopilot last ran a step (noteCommand)
         this.ran = 0;
         // Kept across a restart, so the plan goes on where it was instead of from step 1 (plan.json
         // keeps the plan itself, think.js).
@@ -174,6 +201,8 @@ export class PlanRunner {
         if (plan?.at !== this.plan_at) {
             this.plan_at = plan?.at ?? null;
             this.done = new Set(); this.failed = null; this.review = null; this.judging = null; this.ran = 0;
+            // What the chat model ran since the plan was made counts for it (noteCommand).
+            this.chat_ran = this.chat_ran.filter(c => c.at >= (Date.parse(plan?.at) || 0));
             this.seen_said = Math.max(this.seen_said, Date.parse(plan?.at) || 0);
             this._save();
         }
@@ -254,6 +283,42 @@ export class PlanRunner {
         return rest;
     }
 
+    // A command the chat model ran itself (Agent.handleMessage, and a chain's later steps), with
+    // whether it worked. When the plan's next step is up, the DO commands it already ran are not run
+    // again (see _runNext). Live on 19 Dec at 11:52:27 its reply to a step's review ran the next
+    // step's !lookup, and the autopilot ran it again 2 s later.
+    noteCommand(text, ok = true, now = Date.now()) {
+        const key = commandKey(text);
+        if (!key) return;
+        this.chat_ran = this.chat_ran.filter(c => now - c.at < CHAT_RAN_MS).slice(-29);
+        this.chat_ran.push({ key, text: String(text).trim().slice(0, 160), ok: !!ok, at: now });
+    }
+
+    // The DO commands of a step that the chat model ran itself and that worked (see noteCommand):
+    // { mine: [the chain's steps it ran], rest: [those still to run] }. One that failed runs again:
+    // a walk the chat model began from a worse spot, or a craft it lacked something for, may work now.
+    _chatRuns(chain, now = Date.now()) {
+        const pool = this.chat_ran.filter(c => c.ok && now - c.at < CHAT_RAN_MS);
+        const mine = [], rest = [];
+        for (const step of chain) {
+            const key = commandKey(step.text);
+            const i = key ? pool.findIndex(c => c.key === key) : -1;
+            if (i < 0) { rest.push(step); continue; }
+            pool.splice(i, 1);
+            mine.push(step);
+        }
+        return { mine, rest };
+    }
+
+    // The step after n, for the review turn's words: "step 4 (!goToCoordinates(...))", or ''.
+    nextAfterText(n) {
+        try {
+            const plan = this.agent.thinker?.currentPlan?.();
+            const s = plan && autoSteps(plan.text).find(x => x.n > n && !this.done.has(x.n));
+            return s ? `step ${s.n} (${s.do.length > 120 ? s.do.slice(0, 119) + '…' : s.do})` : '';
+        } catch { return ''; }
+    }
+
     // For the prompt: what the autopilot did with the plan.
     statusText() {
         if (!this.plan_at || (!this.done.size && !this.failed)) return '';
@@ -288,18 +353,32 @@ export class PlanRunner {
         }
         if (!step) return true;
         const chain = commandChain(step.do);
+        // What the chat model ran of it already is not run again (noteCommand): its results are in the
+        // conversation, and a craft, a chest or a discard done twice is done twice.
+        const chat = this._chatRuns(chain);
+        this.chat_ran = [];
         this.ran++;
         if (this.agent.pace) this.agent.pace.auto_steps++;
-        console.log(`[plan] autopilot step ${step.n}: ${step.do}${step.raw_check ? ` | CHECK: ${step.raw_check}` : ''}`);
-        a.history.add('system', `AUTOPILOT: running step ${step.n} of your plan: ${step.do}`);
-        // Said in chat, the way a player says what they're doing next.
-        const what = String(step.text || '').replace(/\s+/g, ' ').replace(/[.:;,\s]+$/, '').trim();
-        if (what) try { a.openChat?.(what.length > 90 ? what.slice(0, 89) + '…' : what); } catch { /* chat is best effort */ }
         // Checks already true before the step say nothing about what it did (live on 19 Dec a step's
         // has("netherrack", 60) held before its discards ran, and a stopped step counted as done).
-        const pre_ok = step.checks.length > 0 && step.checks.every(c => readCheck(a.bot, c, findBlock).ok);
+        const pre_ok = !chat.mine.length && step.checks.length > 0 && step.checks.every(c => readCheck(a.bot, c, findBlock).ok);
         a.last_chain_stopped = false;
-        await a.runChainRest(chain, checkInterrupt, true, { auto: true });
+        a.last_chain_held = null;
+        a.last_chain_left_out = []; // commands of the step it left out and went on without (Agent.runChainRest)
+        if (chat.mine.length) {
+            const ran = chat.mine.map(c => c.text).join(' ');
+            const rest = chat.rest.map(c => c.text).join(' ');
+            console.log(`[plan] step ${step.n}: you ran ${ran} yourself${rest ? `; the autopilot runs the rest: ${rest}` : ', so it is judged from the world, not run again'}`);
+            a.history.add('system', `AUTOPILOT: step ${step.n} of your plan: you ran ${ran} yourself just now, so ${rest ? `only the rest runs: ${rest}` : 'it is not run again; its CHECK is read from the world'}.`);
+        }
+        if (chat.rest.length) {
+            console.log(`[plan] autopilot step ${step.n}: ${chat.mine.length ? chat.rest.map(c => c.text).join(' ') : step.do}${step.raw_check ? ` | CHECK: ${step.raw_check}` : ''}`);
+            if (!chat.mine.length) a.history.add('system', `AUTOPILOT: running step ${step.n} of your plan: ${step.do}`);
+            // Said in chat, the way a player says what they're doing next.
+            const what = String(step.text || '').replace(/\s+/g, ' ').replace(/[.:;,\s]+$/, '').trim();
+            if (what) try { a.openChat?.(what.length > 90 ? what.slice(0, 89) + '…' : what); } catch { /* chat is best effort */ }
+            await a.runChainRest(chat.rest, checkInterrupt, true, { auto: true });
+        }
         if (this.failed?.kind === 'death') return true; // a death during the step: noteDeath said why
         if (checkInterrupt()) {
             // Cut off by self_preservation (fire, lava, a fall, drowning): not run again by itself.
@@ -325,8 +404,13 @@ export class PlanRunner {
         const reads = step.checks.map(c => readCheck(a.bot, c, findBlock));
         const bad = reads.filter(r => !r.ok);
         if (bad.length) {
-            this.failed = { n: step.n, why: `CHECK failed: ${bad.map(r => r.said).join('; ')}`, kind: 'check', pre_ok, next_ok: this._nextHolds(step.n, findBlock) };
-            a.history.add('system', `AUTOPILOT: step ${step.n} ran, but its CHECK failed (read from the world): ${bad.map(r => r.said).join('; ')}. Decide what to do.`);
+            // What it left out is part of why: live on 19 Dec at 12:28 a step's own !discard("netherrack",
+            // 40) was kept by the discard check, so its CHECK free(9) could not pass, and the failure said
+            // only "8 free inventory slots (wanted 9)".
+            const out = (a.last_chain_left_out || []).map(o => `${o.text} (${o.why})`).join('; ');
+            const left = out ? `; the autopilot left out ${out}` : '';
+            this.failed = { n: step.n, why: `CHECK failed: ${bad.map(r => r.said).join('; ')}${left}`, kind: 'check', pre_ok, next_ok: this._nextHolds(step.n, findBlock) };
+            a.history.add('system', `AUTOPILOT: step ${step.n} ran, but its CHECK failed (read from the world): ${bad.map(r => r.said).join('; ')}${left}. Decide what to do.`);
             console.log(`[plan] step ${step.n} check failed: ${bad.map(r => r.said).join('; ')}`);
             return true;
         }

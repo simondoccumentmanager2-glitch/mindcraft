@@ -1999,20 +1999,26 @@ function sunkWords(sunk) {
     return `your head was under water for ${sunk.secs} s at ${creatures.fmtPos(sunk.at)}${sunk.air != null ? ` (air ${sunk.air} of 20)` : ''}, so the walk stopped`;
 }
 
-export async function walkToGoal(bot, goal, timeoutMs = 60000) {
+export async function walkToGoal(bot, goal, timeoutMs = 60000, opts = {}) {
     /**
-     * Walk to a goal without digging or placing blocks. Gives up after timeoutMs.
+     * Walk to a goal without digging or placing blocks. Gives up after timeoutMs, or once he has
+     * stood still on the way for opts.stillMs (walkLimits.stillMs by default).
+     * opts.avoid: a stepAvoider whose steps the way goes round; the step a walk stood still on is added.
+     * opts.onStill(why): told why, when the walk ended for standing still.
      * @returns {Promise<boolean>} true if the goal was reached.
      **/
+    // It had no end but the time limit: live on 19 Dec at 12:10-12:13 and 12:14-12:17 two !explore runs
+    // at a swamp pond each stood still for the whole 180 s of their three legs ("Walked 0 blocks").
     // A creature following him (on his lead, or after the food in his hand) sets the pace here too,
     // as in goToGoal: live on 1 Dec at 12:48 an !explore of 30 blocks walked 40 in 11 s and left the
     // cow 40 blocks behind.
     const movements = walkingMovements(bot);
+    opts.avoid?.on(movements);
     const tow = creatures.followers(bot, { near: 6 });
     if (tow.length) movements.allowSprinting = false;
     bot.pathfinder.setMovements(movements);
     const t0 = Date.now();
-    let waits = 0, wetSkips = 0, sunk = null;
+    let waits = 0, wetSkips = 0, sunk = null, still = null;
     const air = watchUnderwater(bot, (x) => { sunk = x; });
     try {
         for (;;) {
@@ -2022,6 +2028,11 @@ export async function walkToGoal(bot, goal, timeoutMs = 60000) {
             }
             let timer = null, timedOut = false, behind = null;
             const towWatch = tow.length ? creatures.watchFollowers(bot, tow, (b) => { behind = b; }) : null;
+            const stillWatch = watchWalkProgress(bot, goal, (why, next) => {
+                if (still) return;
+                still = { why, next };
+                bot.pathfinder.setGoal(null);
+            }, { stillMs: opts.stillMs, noCloserMs: Infinity });
             try {
                 await Promise.race([
                     bot.pathfinder.goto(goal),
@@ -2033,6 +2044,11 @@ export async function walkToGoal(bot, goal, timeoutMs = 60000) {
                 if (timedOut) bot.pathfinder.setGoal(null);
                 if (sunk && !bot.interrupt_code) {
                     log(bot, `Stopped: ${sunkWords(sunk)}; ${await outOfWater(bot)}.`);
+                    return false;
+                }
+                if (still && !bot.interrupt_code) {
+                    opts.avoid?.add(still.next);
+                    opts.onStill?.(still.why);
                     return false;
                 }
                 if (behind && !timedOut && !bot.interrupt_code) {
@@ -2047,6 +2063,7 @@ export async function walkToGoal(bot, goal, timeoutMs = 60000) {
             } finally {
                 clearTimeout(timer);
                 towWatch?.stop();
+                stillWatch.stop();
             }
         }
     } finally {
@@ -2065,7 +2082,9 @@ export async function goToGoal(bot, goal) {
      **/
     // Walks dug through hills and bridged dips with dirt whenever that was a little shorter, even
     // after he was told many times to go around (2026-11-30). Digging now needs a reason: no way out.
-    const onFoot = walkingMovements(bot);
+    // Steps the walk stood still on, planned around for the rest of it (below).
+    const avoid = stepAvoider();
+    const onFoot = avoid.on(walkingMovements(bot));
     // A creature following him (on his lead, or after the food in his hand) is walked at its pace: no
     // sprinting, and the walk waits when it falls behind. Live on 1 Dec he walked 330 blocks with a cow
     // on a lead that broke on the way, and twice more lost a cow by going too fast ("you're going too
@@ -2074,6 +2093,8 @@ export async function goToGoal(bot, goal) {
     if (tow.length) onFoot.allowSprinting = false;
     let behind = null, waits = 0, wetSkips = 0, towWatch = null, pitRetries = 0, sunk = null, stuckWatch = null;
     let digNext = false, digTried = false; // on foot it stood still: dig or build out once (below)
+    let shook = false; // it stood still on a way it had found: step away once, then walk again (below)
+    let stillMs = walkLimits.stillMs, stuckNext = null; // shorter once it has stood still (below)
     const doorCheckInterval = startDoorInterval(bot);
     const air = watchUnderwater(bot, (x) => { sunk = x; });
     let watch = null;
@@ -2084,13 +2105,13 @@ export async function goToGoal(bot, goal) {
             if (sunk) throw new Error(`${sunkWords(sunk)}; ${await outOfWater(bot)}`);
             let movements = onFoot;
             if (found?.status === 'noPath' || digNext) {
-                movements = digOutMovements(bot);
+                movements = avoid.on(digOutMovements(bot));
                 if (tow.length) movements.allowSprinting = false;
                 if (digNext) log(bot, `On foot the walk got no closer (in a place this big the search runs out of time before it can tell there is no way). Digging or placing blocks only to get out, then walking again.`);
                 else log(bot, `No way on foot from here: ${found.visitedNodes > 1 ? `all ${found.visitedNodes} spots you can walk to were searched, and none leads there` : 'there is nowhere to walk from this spot'}. Digging or placing blocks only to get out, then walking again.`);
                 // After standing still on foot, only a whole way on foot ends the digging: a part of
                 // one led nowhere already.
-                watch = watchForWayOnFoot(bot, goal, onFoot, { whole: digNext });
+                watch = watchForWayOnFoot(bot, goal, onFoot, { whole: digNext, avoid });
                 digNext = false;
             }
             else if (attempt === 0) {
@@ -2100,11 +2121,12 @@ export async function goToGoal(bot, goal) {
             bot.pathfinder.setMovements(movements);
             if (tow.length) towWatch = creatures.watchFollowers(bot, tow, (b) => { behind = b; });
             let nowhere = null;
-            stuckWatch = watchWalkProgress(bot, goal, (why) => {
+            stuckWatch = watchWalkProgress(bot, goal, (why, next) => {
                 if (nowhere) return;
                 nowhere = why;
+                stuckNext = next;
                 bot.pathfinder.setGoal(null);
-            });
+            }, { stillMs });
             try {
                 await bot.pathfinder.goto(goal);
                 await endOfWalkInWater(bot, goal);
@@ -2112,6 +2134,18 @@ export async function goToGoal(bot, goal) {
             } catch (err) {
                 // A stop ends the walk with the pathfinder's "goal was changed" or "path was stopped".
                 if (bot.interrupt_code) throw new Error('you were told to stop');
+                const stood = Math.round(stillMs / 1000);
+                if (nowhere) stillMs = Math.max(walkLimits.everyMs * 2, Math.round(walkLimits.stillMs / 2));
+                // It stood still on a way it had found: plan again around the step it stood still on (it
+                // costs like a 1000-block detour, so another way is taken when there is one), at most two
+                // steps a walk. Live on 19 Dec from 12:06 to 12:17 at a swamp pond eight walks in a row found a
+                // way and stood still on it, all toward goals past the water beside him, while a walk 6 blocks
+                // west over the grass he stood on went at once.
+                if (nowhere && stuckNext && avoid.size() < 2 && avoid.add(stuckNext)) {
+                    stuckWatch?.stop?.(); stuckWatch = null;
+                    log(bot, `The walk stood still for ${stood} s on the way it found${nowhere.match(/\. Its next step was .*$/)?.[0] || ''}. Planning it again around that step.`);
+                    continue;
+                }
                 // On foot it stood still: in a big cave the 1.5 s search times out instead of finding
                 // there is no way on foot, so it never dug out. Live on 19 Dec at 11:41-11:44, 68 blocks
                 // down, three walks to the surface each stood still for 30 s. Once, dig or build out.
@@ -2119,6 +2153,29 @@ export async function goToGoal(bot, goal) {
                     digTried = true; digNext = true;
                     stuckWatch?.stop?.(); stuckWatch = null;
                     continue;
+                }
+                // It stood still on a way it had found, digging allowed or not: what holds him is where he
+                // stands (a bank out of water, a vine, a block at his head), not the way. Once, step off
+                // the spot (out of the water first) and walk again. Live on 19 Dec from 12:06 to 12:12 at
+                // a swamp pond five walks stood still there in turn, with the unstuck mode off.
+                if (nowhere && !shook && !tow.length) {
+                    shook = true;
+                    stuckWatch?.stop?.(); stuckWatch = null;
+                    const from = bot.entity.position.clone();
+                    const wet = !!bot.entity.isInWater;
+                    log(bot, `The walk had a way but you stood still on it for ${stood} s${nowhere.match(/\. Its next step was .*$/)?.[0] || ''}. Stepping off this spot first${wet ? ' (out of the water)' : ''}, then walking again.`);
+                    try {
+                        if (wet) await getOut(bot, 20000);
+                        else await moveAway(bot, 4, 10000);
+                    } catch (e) { /* said below */ }
+                    if (bot.interrupt_code) throw new Error('you were told to stop');
+                    const moved = bot.entity.position.distanceTo(from);
+                    if (moved >= 1.5) {
+                        log(bot, `Stepped ${moved.toFixed(1)} blocks off it; walking on.`);
+                        bot.pathfinder.setMovements(onFoot);
+                        continue;
+                    }
+                    log(bot, `Could not step off it either (moved ${moved.toFixed(1)} blocks).`);
                 }
                 if (nowhere) throw new Error(nowhere);
                 if (sunk) throw new Error(`${sunkWords(sunk)}; ${await outOfWater(bot)}`);
@@ -2165,14 +2222,24 @@ export async function goToGoal(bot, goal) {
 // goal. Live on 1 Dec from 14:42 to 14:45 a walk in his code jumped on one spot for 3 minutes (the
 // unstuck mode waits while code runs) until Simon asked why he was jumping up and down.
 export const walkLimits = { stillMs: 30000, noCloserMs: 90000, everyMs: 1000 };
-export function watchWalkProgress(bot, goal, onStuck) {
-    const { stillMs, noCloserMs, everyMs } = walkLimits;
+export function watchWalkProgress(bot, goal, onStuck, opts = {}) {
+    const { everyMs } = walkLimits;
+    const stillMs = opts.stillMs ?? walkLimits.stillMs, noCloserMs = opts.noCloserMs ?? walkLimits.noCloserMs;
     const away = (p) => {
         try {
             const h = goal.heuristic(p.floored());
             return Number.isFinite(h) ? h : null;
         } catch { return null; }
     };
+    // The straight distance to the goal's spot, for the words (the heuristic counts diagonals long:
+    // live on 19 Dec at 12:07:06 one result said "about 1093 blocks from the goal" and "stopped 1051
+    // blocks away").
+    const straight = (p, h) => Number.isFinite(goal?.x) && Number.isFinite(goal?.z)
+        ? Math.hypot(goal.x + 0.5 - p.x, Number.isFinite(goal.y) ? goal.y - p.y : 0, goal.z + 0.5 - p.z) : h;
+    // The path the walk is on, to say what its next step was when he stood still.
+    let path = null;
+    const onPath = (r) => { if (r?.path?.length) path = r.path; };
+    bot.on?.('path_update', onPath);
     const t0 = Date.now();
     let anchor = bot.entity.position.clone(), anchorAt = t0;
     let best = away(bot.entity.position), bestAt = t0;
@@ -2182,15 +2249,62 @@ export function watchWalkProgress(bot, goal, onStuck) {
             if (bot.targetDigBlock || p.distanceTo(anchor) >= 2) { anchor = p.clone(); anchorAt = now; }
             const h = away(p);
             if (h != null && (best == null || h <= best - 1)) { best = h; bestAt = now; }
-            const where = `(${Math.floor(anchor.x)}, ${Math.floor(anchor.y)}, ${Math.floor(anchor.z)})`;
-            const left = h != null && h > 0 ? `, about ${Math.round(h)} blocks from the goal` : '';
+            // No parentheses: the ledger's copy of the reason takes them out (live on 19 Dec at 12:08:20
+            // its RESULT CHECK said "within 2 blocks of, about 107 blocks from the goal").
+            const where = `${Math.floor(anchor.x)}, ${Math.floor(anchor.y)}, ${Math.floor(anchor.z)}`;
+            const dist = h != null ? straight(p, h) : null;
+            const left = dist != null && dist > 0 ? `, about ${Math.round(dist)} blocks from the goal` : '';
             if (now - anchorAt >= stillMs)
-                onStuck(`for ${Math.round(stillMs / 1000)} s you stayed within 2 blocks of ${where}${left}: the walk got nowhere from there, so it was ended`);
+                onStuck(`for ${Math.round(stillMs / 1000)} s you stayed within 2 blocks of ${where}${left}: the walk got nowhere from there, so it was ended${nextStepWords(bot, path)}`, nextStepNode(bot, path));
             else if (best != null && now - bestAt >= noCloserMs)
                 onStuck(`in ${Math.round(noCloserMs / 1000)} s the walk brought you no closer to the goal than about ${Math.round(best)} blocks, so it was ended`);
         } catch { /* must never break the walk */ }
     }, everyMs);
-    return { stop: () => clearInterval(timer) };
+    return { stop: () => { clearInterval(timer); bot.removeListener?.('path_update', onPath); } };
+}
+
+// What the walk's next step was, read from the world, for a walk that stood still: where it wanted
+// him to go and what is there, so he can see what holds him (a block over his head, a step up out of
+// water). Live on 19 Dec from 12:06 to 12:12 at a swamp pond, five walks in a row each "found a way
+// on foot" and stood still for 30 s, and nothing said why.
+export function nextStepNode(bot, path) {
+    try {
+        const me = bot.entity.position;
+        const n = (path || []).find(q => Math.abs(q.x + 0.5 - me.x) + Math.abs(q.z + 0.5 - me.z) >= 0.9 || Math.abs(q.y - me.y) >= 0.9);
+        return n ? { x: Math.floor(n.x), y: Math.floor(n.y), z: Math.floor(n.z) } : null;
+    } catch { return null; }
+}
+
+// Steps a walk stood still on, for the walk to plan around: each costs like a 1000-block detour (the
+// pathfinder's step exclusion), so the way goes round it whenever another way leads on.
+export function stepAvoider() {
+    const keys = new Set();
+    const key = (p) => `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`;
+    const cost = (b) => (b?.position && keys.has(key(b.position)) ? 1000 : 0);
+    return {
+        size: () => keys.size,
+        add: (p) => { if (!p || keys.has(key(p))) return false; keys.add(key(p)); return true; },
+        has: (p) => !!p && keys.has(key(p)),
+        passes: (path) => (path || []).some(n => keys.has(key(n))),
+        on: (movements) => {
+            if (movements && Array.isArray(movements.exclusionAreasStep) && !movements.exclusionAreasStep.includes(cost)) movements.exclusionAreasStep.push(cost);
+            return movements;
+        },
+    };
+}
+
+export function nextStepWords(bot, path) {
+    try {
+        const n = nextStepNode(bot, path);
+        if (!n) return '';
+        const me = bot.entity.position;
+        const at = (x, y, z) => bot.blockAt(new Vec3(Math.floor(x), Math.floor(y), Math.floor(z)))?.name || 'unloaded';
+        const feet = at(n.x, n.y, n.z), head = at(n.x, n.y + 1, n.z), under = at(n.x, n.y - 1, n.z);
+        const up = Math.floor(n.y) - Math.floor(me.y);
+        const move = up > 0 ? `${up} up` : up < 0 ? `${-up} down` : 'level';
+        const over = at(me.x, me.y + 2, me.z);
+        return `. Its next step was to ${Math.floor(n.x)}, ${Math.floor(n.y)}, ${Math.floor(n.z)} (${move}): ${feet} at feet height, ${head} at head height, ${under} under it; over your own head is ${over}${bot.entity.isInWater ? ', and you are in water' : ''}`;
+    } catch { return ''; }
 }
 
 // The protected area he is in or right beside, when a walk or a climb out finds no way: walks never
@@ -2237,16 +2351,18 @@ function digOutMovements(bot) {
     return m;
 }
 
-function watchForWayOnFoot(bot, goal, onFoot, { whole = false } = {}) {
+function watchForWayOnFoot(bot, goal, onFoot, { whole = false, avoid = null } = {}) {
     // While digging out, look every 1.5 s for a way on foot from where he is now, and walk again
-    // (no more digging or building) as soon as one opens.
+    // (no more digging or building) as soon as one opens. A way through a step a walk stood still on
+    // is not one: live on 19 Dec at 12:08-12:18 at a swamp pond, the way he had stood still on "opened"
+    // at once each time, from the same spot, and he stood still on it again.
     let stopped = false, busy = false;
     const timer = setInterval(async () => {
         if (stopped || busy || bot.targetDigBlock || !bot.entity.onGround) return;
         busy = true;
         try {
             const r = await searchPath(bot, onFoot, goal, 1500);
-            if (!stopped && r && (whole ? r.status === 'success' : r.status !== 'noPath') && !bot.interrupt_code) {
+            if (!stopped && r && (whole ? r.status === 'success' : r.status !== 'noPath') && !avoid?.passes(r.path) && !bot.interrupt_code) {
                 stopped = true;
                 clearInterval(timer);
                 log(bot, `A way on foot opened at ${bot.entity.position.floored()}; walking on from there without digging or building.`);
@@ -2471,7 +2587,10 @@ async function goToPositionRaw(bot, x, y, z, min_distance=2) {
         const at = `(${p.x.toFixed(1)}, ${p.y.toFixed(1)}, ${p.z.toFixed(1)})`;
         if (distance <= min_distance + REACH_SLACK) {
             if (distance < 1) log(bot, `You have reached ${named}.${footingNote(bot)}${wadingNote(bot)}`);
-            else log(bot, `You are ${distance.toFixed(1)} blocks from (${named}), within the closeness asked (${min_distance}), at ${at}.${footingNote(bot)}${wadingNote(bot)}`);
+            // A walk counts the closeness from the block he stands in, so the middle of him can be a
+            // little farther (live on 19 Dec at 11:56:33 "3.2 blocks ... within the closeness asked (3)").
+            else if (distance <= min_distance + 0.05) log(bot, `You are ${distance.toFixed(1)} blocks from (${named}), within the closeness asked (${min_distance}), at ${at}.${footingNote(bot)}${wadingNote(bot)}`);
+            else log(bot, `You are ${distance.toFixed(1)} blocks from (${named}), at ${at}: close enough for the closeness asked (${min_distance}), which the walk counts from the block you stand in.${footingNote(bot)}${wadingNote(bot)}`);
             return true;
         }
         if (distance <= min_distance + 1.5) {
@@ -2541,6 +2660,7 @@ function compassName(dx, dz) {
     return ['east', 'southeast', 'south', 'southwest', 'west', 'northwest', 'north', 'northeast'][Math.round(deg / 45) % 8];
 }
 
+const EXPLORE_AGAIN_MS = 3 * 60 * 1000; // the same !explore again this soon after "Not exploring": another one, farther
 export async function explore(bot, lookFor = 'anything', distance = 200) {
     /**
      * Walk out into places not seen yet, on foot only (no digging, no placing), and remember what
@@ -2572,8 +2692,19 @@ export async function explore(bot, lookFor = 'anything', distance = 200) {
         }
     }
     await sightings.catchUp(bot, 5000);
-    if (wants) {
+    // Asked again for what it said is in range: he wants another one, farther away. Live on 19 Dec at
+    // 12:32 five !explore runs in 16 s were refused, each pointing at the bastion he stood in.
+    const refused = (bot._explore_refused ||= {});
+    const again = wants && Date.now() - (refused[target] || 0) < EXPLORE_AGAIN_MS;
+    let farFrom = null, farR = 0;
+    if (again) {
+        delete refused[target];
+        farFrom = bot.entity.position.clone(); farR = Math.max(distance, 64);
+        log(bot, `Exploring for another ${target}, farther than ${farR} blocks from here, as you asked again.`);
+    }
+    if (wants && !again) {
         const range = Math.max(distance, 64);
+        const askAgain = ` To look for another one farther away, send the same !explore again within ${EXPLORE_AGAIN_MS / 60000} minutes.`;
         // Blocks and biomes stay where they were seen: one already seen within range is a fact.
         // A chest he has opened is not what he looks for when he looks for chests: live on 19 Dec at
         // 11:20:58 "Not exploring: you have already seen chest within 64 blocks" sent him back to the
@@ -2583,7 +2714,8 @@ export async function explore(bot, lookFor = 'anything', distance = 200) {
         const known = sightings.find(bot, target).filter(o => o.dist <= range && !opened(o));
         const still = known.find(o => !o.mob);
         if (still) {
-            log(bot, `Not exploring: you have already seen ${target} within ${range} blocks. Nearest: ${sightings.describeOne(still)}. (!whereSeen("${target}") lists more.)`);
+            refused[target] = Date.now();
+            log(bot, `Not exploring: you have already seen ${target} within ${range} blocks. Nearest: ${sightings.describeOne(still)}. (!whereSeen("${target}") lists more.)${askAgain}`);
             return true;
         }
         // A creature wanders off, so only one in view now is a fact; his own (creatures.isMine) are
@@ -2595,8 +2727,9 @@ export async function explore(bot, lookFor = 'anything', distance = 200) {
             .map(e => ({ e, d: e.position.distanceTo(me) })).filter(x => x.d <= range).sort((a, b) => a.d - b.d);
         if (inView.length) {
             const { e, d } = inView[0];
+            refused[target] = Date.now();
             log(bot, `Not exploring: a ${e.name} is in view now, ${Math.round(d)} blocks ${compassName(e.position.x - me.x, e.position.z - me.z)} at ${creatures.fmtPos(e.position)}`
-                + `${inView.length > 1 ? ` (${inView.length} of them in view)` : ''}. Go to it with !searchForEntity("${e.name}", ${Math.min(512, Math.ceil(d) + 8)}).`);
+                + `${inView.length > 1 ? ` (${inView.length} of them in view)` : ''}. Go to it with !searchForEntity("${e.name}", ${Math.min(512, Math.ceil(d) + 8)}).${askAgain}`);
             return true;
         }
         const recent = known.filter(o => o.mob && Date.now() - (o.t || 0) < 10 * 60000);
@@ -2611,7 +2744,12 @@ export async function explore(bot, lookFor = 'anything', distance = 200) {
     const LEG = 40;
     let walked = 0, heading = null, fails = 0, legs = 0, found = null;
     const blockedUntil = new Map();
-    while (walked < distance && fails < 3 && !bot.interrupt_code) {
+    // A leg he stands still on ends after walkLimits.stillMs, the next one (another way, round the
+    // step he stood still on) after half that, and two such legs in a row end the exploring: live on 19
+    // Dec two runs at a swamp pond stood still for all 180 s of their three legs.
+    const avoid = stepAvoider();
+    let stillLegs = 0, lastStill = null;
+    while (walked < distance && fails < 3 && stillLegs < 2 && !bot.interrupt_code) {
         const me = bot.entity.position.clone();
         let best = null;
         for (let h = 0; h < 16; h++) {
@@ -2636,7 +2774,12 @@ export async function explore(bot, lookFor = 'anything', distance = 200) {
             const ground = world.getSurfaceY(bot, tx, tz);
             if (ground && ground.name !== 'deep' && ground.name !== 'water' && ground.name !== 'lava') legGoal = new pf.goals.GoalNear(tx, ground.y + 1, tz, 3);
         }
-        await walkToGoal(bot, legGoal, 60000);
+        let legStill = null;
+        await walkToGoal(bot, legGoal, 60000, {
+            avoid, onStill: (why) => { legStill = why; },
+            stillMs: stillLegs ? Math.max(walkLimits.everyMs * 2, Math.round(walkLimits.stillMs / 2)) : undefined,
+        });
+        if (legStill) { stillLegs++; lastStill = legStill; } else stillLegs = 0;
         const moved = Math.hypot(bot.entity.position.x - me.x, bot.entity.position.z - me.z);
         // A creature following him that fell behind and didn't catch up ends the exploring.
         leftBehind = tow.map(f => ({ name: f.e.name, at: bot.entities?.[f.e.id]?.position }))
@@ -2648,7 +2791,8 @@ export async function explore(bot, lookFor = 'anything', distance = 200) {
         else { fails = 0; heading = best.h; }
         await sightings.catchUp(bot, 3000);
         if (wants) {
-            const seen = sightings.find(bot, target, { since: t0 });
+            const seen = sightings.find(bot, target, { since: t0 })
+                .filter(o => !farFrom || Math.hypot(o.x - farFrom.x, o.z - farFrom.z) > farR);
             if (seen.length) { found = seen[0]; break; }
         }
     }
@@ -2659,7 +2803,8 @@ export async function explore(bot, lookFor = 'anything', distance = 200) {
     let text = `Walked ${Math.round(walked)} blocks in ${Math.round((Date.now() - t0) / 1000)} s, from ${fmt(start)} to ${fmt(end)}`
         + (Math.hypot(dx, dz) >= 10 ? ` (${Math.round(Math.hypot(dx, dz))} blocks ${compassName(dx, dz)} of the start)` : '')
         + `; ${newChunks} new chunk${newChunks === 1 ? '' : 's'} came into view.`;
-    if (fails >= 3) text += ' It stopped because it could not walk any further from there on foot (it does not dig or place blocks).';
+    if (stillLegs >= 2) text += ` It stopped early: on its last 2 legs you stood still (the last one: ${lastStill}).`;
+    else if (fails >= 3) text += ' It stopped because it could not walk any further from there on foot (it does not dig or place blocks).';
     if (leftBehind) text += ` It stopped because the ${leftBehind.name} following you fell behind and did not catch up`
         + (leftBehind.at ? `: it is ${Math.round(leftBehind.at.distanceTo(end))} blocks away at ${creatures.fmtPos(leftBehind.at)}.` : ': it is out of view.');
     log(bot, text);
@@ -4142,7 +4287,7 @@ export async function enchantItem(bot, itemName, option) {
 export function standingSpot(bot, x, y, z, closeness = 2) {
     /**
      * Where to stand for coordinates whose height may be a guess: the spot itself when it is open and
-     * near the ground; the open ground above it when it is inside the ground (up to 12 blocks), or the
+     * near the ground; the open ground above it when it is inside the ground (up to 24 blocks), or the
      * open spot beside it (within 2 blocks) when that is nearer, as in the wall of a tunnel; the
      * ground under it when it hangs in the air higher than the closeness allows (up to 24 blocks); the
      * nearest dry ground (within 8 blocks) when it is in or over water.
@@ -4181,7 +4326,8 @@ export function standingSpot(bot, x, y, z, closeness = 2) {
             return { y: top + 1, note: `${here} is ${where} (${depth} block${depth === 1 ? '' : 's'} deep) and no dry ground is within 8 blocks of it; going to the water's surface at y=${top + 1}, so you will be swimming.` };
         const s = spots[0];
         const d = Math.round(Math.hypot(s.x - fx, s.z - fz));
-        return { x: s.x, y: s.y, z: s.z, note: `${here} is ${where} (${depth} block${depth === 1 ? '' : 's'} deep); going to the nearest dry ground instead, at (${s.x}, ${s.y}, ${s.z}), ${d} block${d === 1 ? '' : 's'} ${world.directionName16(s.x - fx, s.z - fz)} of it.` };
+        const way = d === 0 ? 'right above it' : `${d} block${d === 1 ? '' : 's'} ${world.directionName16(s.x - fx, s.z - fz)} of it`;
+        return { x: s.x, y: s.y, z: s.z, note: `${here} is ${where} (${depth} block${depth === 1 ? '' : 's'} deep); going to the nearest dry ground instead, at (${s.x}, ${s.y}, ${s.z}), ${way}.` };
     };
     if (wet(feet)) {
         let top = fy;
@@ -4198,7 +4344,10 @@ export function standingSpot(bot, x, y, z, closeness = 2) {
     }
     if (solid(feet) && !tree(feet)) {
         let up = null;
-        for (let yy = fy + 1; yy <= fy + 12; yy++) {
+        // Up to 24 blocks, as for a spot up in the air: live on 19 Dec at 12:23:22 a leg to (-975, 70,
+        // -1780) on a hill whose ground was at y=83 went to the stone 13 blocks under it, and the walk
+        // stopped 11 blocks away.
+        for (let yy = fy + 1; yy <= fy + 24; yy++) {
             const f = at(yy);
             if (!f) break;
             // A tree standing on the ground there: the ground beside it, not the top of the tree. Live on

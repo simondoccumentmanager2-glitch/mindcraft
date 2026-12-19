@@ -98,6 +98,18 @@ export const MAX_CHAIN_PER_REPLY = 8;
 // Live on 1 Dec he made about 2,900 replies for about 2,000 commands in 6.5 hours: one reply per step,
 // so a plan of five steps cost five replies. Now a plan written as a chain runs to the end in one
 // reply, and the agent stops it at the first step that fails (Agent.runChain).
+// Whether the command at index is written inside a sentence (words before or after it on its line),
+// not on a line of its own (a list mark before it is fine).
+export function inSentence(text, index, length) {
+    const lineStart = text.lastIndexOf('\n', index - 1) + 1;
+    let lineEnd = text.indexOf('\n', index + length);
+    if (lineEnd < 0) lineEnd = text.length;
+    // Other commands on the line are not words of a sentence ("!inventory !inventory").
+    const words = (t) => t.replace(commandRegexAll, ' ');
+    const before = words(text.slice(lineStart, index)).replace(/^\s*(?:[-*\u2022>]|\d+[.)])?\s*/, '');
+    return /[A-Za-z]/.test(before) || /[A-Za-z]{2}/.test(words(text.slice(index + length, lineEnd)));
+}
+
 export function commandChain(message, max = MAX_CHAIN_PER_REPLY) {
     const text = String(message ?? '');
     const first = findCommand(text);
@@ -111,6 +123,11 @@ export function commandChain(message, max = MAX_CHAIN_PER_REPLY) {
         if (!command) continue;
         if ((commandParams(command).length > 0) !== (m[2] !== undefined)) continue;
         if (namedNotCalled(text, m)) continue;
+        // The same command named in a sentence and written again on its own line is one step: live on
+        // 19 Dec at 12:13:25 "so I'll use !getOut, which climbs or digs steps to open ground." and then
+        // "!getOut" on its own line ran it twice.
+        const prev = out[out.length - 1];
+        if (prev.text === m[0] && (inSentence(text, prev.end - prev.text.length, prev.text.length) || inSentence(text, m.index, m[0].length))) continue;
         if (CHAIN_ENDERS.has(command.name)) break;
         out.push({ text: m[0], end: m.index + m[0].length, name: command.name });
     }

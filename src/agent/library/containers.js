@@ -58,10 +58,15 @@ export function noteOpened(bot, block, container, now = Date.now()) {
     try {
         const p = block.position;
         const items = container?.containerItems?.() || [];
-        const slots = container?.inventoryStart ?? container?.slots?.length ?? 27;
+        // A double chest by the block's own state (type left or right), or by a 54-slot window. The
+        // window's whole slot list counts his inventory too, so it says nothing on its own.
+        let type = null;
+        try { type = block.getProperties?.()?.type ?? null; } catch { /* older blocks have no state */ }
+        const start = Number.isFinite(container?.inventoryStart) ? container.inventoryStart : null;
+        const double = type === 'left' || type === 'right' || (type == null && start != null && start >= 54);
         const dim = bot?.game?.dimension || '';
         const all = list(bot).filter(r => !((r.dim || '') === dim && r.x === p.x && r.y === p.y && r.z === p.z));
-        all.push({ dim, x: p.x, y: p.y, z: p.z, name: block.name, at: now, items: contentsText(items), double: slots >= 54 });
+        all.push({ dim, x: p.x, y: p.y, z: p.z, name: block.name, at: now, items: contentsText(items), double });
         bot._containers = all.slice(-MAX);
         save(bot);
     } catch (err) {

@@ -174,6 +174,18 @@ export const queryList = [
             'name': { type: 'string', description: 'What to look up, such as "lava", "iron_ore", "villager", "village", "cave" or "desert".' }
         },
         perform: function (agent, name) {
+            // A name no block, creature or biome has (a structure: "bastion", "nether_fortress") can't
+            // be in what he saw: live on 19 Dec at 11:52:23 !whereSeen("bastion") said "You have not
+            // seen any bastion" after he had looted one. Saved places with the word are named instead.
+            const can = sightings.canMatch(agent.bot, name);
+            if (!can.ok) {
+                const word = String(name || '').toLowerCase().trim().replace(/\s+/g, '_');
+                const mem = agent.memory_bank?.getJson?.() || {};
+                const places = Object.entries(mem).filter(([k]) => word && k.toLowerCase().includes(word.replace(/s$/, '')))
+                    .map(([k, v]) => `"${k}" at (${v.slice(0, 3).join(', ')})${v[3] ? ` in ${String(v[3]).replace(/^minecraft:/, '')}` : ''}`);
+                return pad(`"${name}" is not the name of a block, creature or biome of this game, and only those are kept in what you have seen, so this can't tell whether you have seen one. Look it up by a block, creature or biome that is part of it.`
+                    + (places.length ? ` Saved places with that word: ${places.slice(0, 6).join('; ')}.` : ' None of your saved places has that word in its name.') + ' Your memory notes may say where one is.');
+            }
             return pad(sightings.describeFind(agent.bot, name));
         }
     },

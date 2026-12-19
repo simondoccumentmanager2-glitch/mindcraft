@@ -231,7 +231,14 @@ export class SelfPrompter {
                     continue;
                 }
             }
-            const msg = `You are self-prompting with the goal: '${this.prompt}'. Your next response MUST contain a command with this syntax: !commandName. Respond:`;
+            // A step whose CHECK is in words waits for the chat model's word on it: that turn needs no
+            // command, since the autopilot runs the next step after it (live on 19 Dec at 11:52:27 and
+            // 11:52:33 the reply that judged a step also ran the next one, which then ran twice).
+            const judging = runner?.judging;
+            const next = judging != null ? runner.nextAfterText?.(judging) : '';
+            const msg = judging != null
+                ? `You are self-prompting with the goal: '${this.prompt}'. AUTOPILOT: step ${judging} of your plan ran, and its CHECK is in words: start your reply with CHECK OK or CHECK FAILED. After CHECK OK you need no command: the autopilot runs ${next || 'the next step'} right after your reply. Respond:`
+                : `You are self-prompting with the goal: '${this.prompt}'. Your next response MUST contain a command with this syntax: !commandName. Respond:`;
             
             const turn_start = Date.now();
             // A goal turn runs reply after reply, until a reply has no command, or (handleMessage) a
