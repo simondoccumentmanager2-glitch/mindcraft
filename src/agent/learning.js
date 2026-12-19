@@ -448,7 +448,21 @@ export function repeatBlock(runs, command, here, lastPlayerAt = 0, now = Date.no
 // different lessons at most 0.17 (all 17 live lessons on 30 Nov).
 const LESSON_STOP_WORDS = new Set('a an the to of and or for in on at by with is are be it its your you that this so as from not no if when then than only one'.split(' '));
 function lessonWords(text) {
-    return [...new Set(String(text || '').toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 1 && !LESSON_STOP_WORDS.has(w)))];
+    return [...new Set(String(text || '').toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 1 && !LESSON_STOP_WORDS.has(w)).map(stemWord))];
+}
+// A word without its ending, so "walks", "stalled" and "retrying" count as "walk", "stall" and
+// "retry": live on 19 Dec "When long walks stall ... use short 30-40 block legs" (12:25) and "When a
+// long walk stalls ... continue in short legs" (13:04) scored 0.24 and were not taken for near twins.
+export function stemWord(w) {
+    if (w.length <= 3) return w;
+    if (w.endsWith('ies')) return w.slice(0, -3) + 'y';
+    if (w.endsWith('ing') && w.length >= 6) w = w.slice(0, -3);
+    else if (w.endsWith('ed') && w.length >= 5) w = w.slice(0, -2);
+    else if (w.endsWith('er') && w.length >= 6) w = w.slice(0, -2);
+    else if (/(?:s|x|z|ch|sh)es$/.test(w)) w = w.slice(0, -2);
+    else if (w.endsWith('s') && !/(?:ss|us|is)$/.test(w)) w = w.slice(0, -1);
+    if (w.length > 3 && w.endsWith('e')) w = w.slice(0, -1);
+    return w;
 }
 export function isTwinLesson(a, b) {
     if (wordOverlapScore(String(a || ''), String(b || '')) > 0.7) return true;
@@ -1273,9 +1287,19 @@ LESSON: NONE, unless the two tries show plainly why that lesson is wrong here.`;
     _makeRoom(lesson) {
         const { pool, keep } = this._roomPool();
         const older = (a, b) => String(a.created || '') < String(b.created || '');
-        // The closest near twins, the one worth less (else the older) going into the other.
+        // The new lesson's own near twin goes into it first, wherever it is in the list: one learned
+        // minutes ago (not in the pool yet) or one kept for the goal gives the same advice, so nothing
+        // is lost. Live on 19 Dec at 13:04:57 and 13:11:30 two auto lessons in other words ("when a long
+        // walk stalls, go to open ground nearby first, then continue in short legs") each pushed out a
+        // lesson nothing else said; the second was "give a block found in a structure, not its name",
+        // which bore on his bastion search.
         let pair = null;
-        for (const i of pool) {
+        this.lessons.forEach((l, i) => {
+            const score = nearTwinScore(l.text, lesson.text);
+            if (score && (!pair || score > pair.score)) pair = { i, into: lesson, score };
+        });
+        // Else the closest near twins, the one worth less (else the older) going into the other.
+        if (!pair) for (const i of pool) {
             const others = [...this.lessons.map((l, j) => ({ l, j })).filter(x => x.j !== i), { l: lesson, j: -1 }];
             for (const { l, j } of others) {
                 const score = nearTwinScore(this.lessons[i].text, l.text);

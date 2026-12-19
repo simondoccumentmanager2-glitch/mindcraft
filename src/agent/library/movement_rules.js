@@ -137,7 +137,53 @@ export function safeMovements(bot, { breakCrops = false } = {}) {
         return lavaBeside(bot, b.position) ? LAVA_EDGE : 0;
     });
     m.jumpLandCost = (floor) => floor?.name === 'farmland' ? TRAMPLE : 0; // see TRAMPLE (patched pathfinder)
+    // No sprinting with 6 food or less (the game's rule): a walk that planned sprint jumps then stood
+    // at the edge. Without sprinting the pathfinder plans no jump over more than a 1-block gap.
+    if (bot.food != null && bot.food <= 6) m.allowSprinting = false;
+    jumpRules(m);
     return m;
+}
+
+// A jump lands where the step rules look. The pathfinder's jump forward checks its step costs at head
+// height where it lands, so a step a walk avoids (stepAvoider: the step it stood still on) and the
+// farm, portal and lava-side costs of the landing spot did not count for jumps: live on 19 Dec at
+// 13:13 and 13:14 two walks planned again "around" the step they stood still on, a 4-block jump over
+// water, and got the same jump. And the longest jump (4 blocks on, over a 3-block gap, not down) needs
+// a run-up: from a one-block tongue of grass with water on three sides he stood at its edge and never
+// jumped (65 s, twice, and !moveAway got "0.0 of 4 blocks" there, as its cheapest way was that jump).
+// It is planned only with RUN_UP blocks to run along behind the spot it starts from.
+export const RUN_UP = 2;
+export function jumpRules(m) {
+    const plain = m?.getMoveParkourForward;
+    if (typeof plain !== 'function' || plain.jumpRules) return m;
+    const rules = function (node, dir, neighbors) {
+        const n0 = neighbors.length;
+        plain.call(this, node, dir, neighbors);
+        for (let i = neighbors.length - 1; i >= n0; i--) {
+            const mv = neighbors[i];
+            const far = Math.max(Math.abs(mv.x - node.x), Math.abs(mv.z - node.z));
+            if (far >= 4 && mv.y >= node.y && !hasRunUp(this, node, dir)) {
+                neighbors.splice(i, 1);
+                continue;
+            }
+            mv.cost += this.exclusionStep(this.getBlock(mv, 0, 0, 0));
+        }
+    };
+    rules.jumpRules = true;
+    m.getMoveParkourForward = rules;
+    return m;
+}
+
+// Whether there are RUN_UP blocks to walk along behind node (away from dir), on its level.
+function hasRunUp(m, node, dir) {
+    const floor0 = m.getBlock(node, 0, -1, 0);
+    for (let k = 1; k <= RUN_UP; k++) {
+        const floor = m.getBlock(node, -dir.x * k, -1, -dir.z * k);
+        const feet = m.getBlock(node, -dir.x * k, 0, -dir.z * k);
+        const head = m.getBlock(node, -dir.x * k, 1, -dir.z * k);
+        if (!floor.physical || Math.abs(floor.height - floor0.height) > 0.01 || !feet.safe || feet.liquid || !head.safe) return false;
+    }
+    return true;
 }
 const LAVA_EDGE = 3; // per block of his body next to lava: about 6 per step, so a detour of up to ~6 blocks is taken
 

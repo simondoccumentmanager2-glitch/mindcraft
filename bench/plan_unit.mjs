@@ -351,5 +351,34 @@ ok(!r.failed && r.done.has(1), 'once the check passes, the autopilot goes on');
     ok(r.done.has(2) && r.failed?.n === 3, `one alternative that holds is enough (step 2 done), and and still needs all (step 3 failed: ${r.failed?.why})`);
 }
 
+// Walk legs he has gone past (round 11). Live on 19 Dec at 13:20:49, after a restart, his greeting ran
+// step 6's walk itself and the autopilot sent him 200 blocks back to step 5's spot.
+{
+    const ROUTE = `PLAN:
+5. Leg one DO: !goToCoordinates(-650, 64, -1450, 3) CHECK: at(-650, 64, -1450, 4)
+6. Leg two DO: !goToCoordinates(-600, 64, -1250, 3) CHECK: at(-600, 64, -1250, 5)
+7. Chop DO: !collectBlocks("oak_log", 4) CHECK: has("*_log", 4)`;
+    a = fakeAgent(['ok', 'ok', 'ok'], ROUTE);
+    r = new PlanRunner(a);
+    r.noteCommand('!goToCoordinates(-600, 64, -1250, 3)', true);
+    bot.entity.position = new Vec3(-600.5, 64, -1250.5);
+    console.log = () => {}; await r.runNext(); console.log = l;
+    ok(r.done.has(5) && r.done.has(6) && a.ran.length === 0 && a.history.added.some(t => /you ran step 6 yourself, so step 5 before it \(walks only\) is passed, not walked back to/.test(t)),
+        `step 5 (walks only) is passed and step 6 is judged from the world, with no walk back (ran: ${a.ran.join(' | ') || 'nothing'})`);
+    a = fakeAgent(['ok', 'ok', 'ok'], ROUTE.replace(/^5\..*$/m, '5. Chop first DO: !collectBlocks("oak_log", 4) CHECK: has("*_log", 4)'));
+    r = new PlanRunner(a);
+    r.noteCommand('!goToCoordinates(-600, 64, -1250, 3)', true);
+    console.log = () => {}; await r.runNext(); console.log = l;
+    ok(r.done.has(5) && !r.done.has(6) && a.ran[0]?.startsWith('!collectBlocks'), 'a step that is more than walks is not passed: it runs');
+}
+// at() of a spot inside the ground reads the open ground over it, where a walk to it ends.
+{
+    const hill = { entity: { position: new Vec3(-649.5, 73, -1449.5) }, blockAt: (p) => p.y <= 72 ? { name: 'stone', boundingBox: 'block' } : { name: 'air', boundingBox: 'empty' } };
+    const rc = readCheck(hill, { fn: 'at', args: ['-650', '64', '-1450', '4'] });
+    ok(rc.ok && /the open ground over \(-650, 64, -1450\), which is inside the ground/.test(rc.said), 'at: a spot inside the ground is measured at the open ground over it: ' + rc.said);
+    const open = readCheck(hill, { fn: 'at', args: ['-650', '80', '-1450', '4'] });
+    ok(!open.ok && !/inside the ground/.test(open.said), 'at: an open spot is measured as it is');
+}
+
 console.log(bad ? `${bad} BAD` : 'all ok');
 process.exit(bad ? 1 : 0);

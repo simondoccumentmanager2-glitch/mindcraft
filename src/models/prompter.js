@@ -80,7 +80,8 @@ export const DROPPING_MEMORY_FACTS = "You are a minecraft bot named $NAME. Your 
     + "(an order that was cancelled or carried out, a complaint or question you already answered, a one-off event), and facts marked \"one of your standing orders already keeps this\" "
     + "(only those: you don't see the orders, so a wish that looks like one may be kept nowhere else), then the facts that matter least. "
     + "Keep, most important first: what your friends want from you and how they want you to act, however long ago they said it; dangers to stay away from "
-    + "(lava, water pockets, flooded pits, drops); places and what is built where; "
+    + "(lava, water pockets, flooded pits, drops); what you already tried, searched or opened and what came of it (a search that found nothing, a chest "
+    + "already emptied, a command that does not work on someone), so you don't do it again; places and what is built where; "
     + "the newest facts, which are usually the last ones. Facts marked \"so it stays\" are kept whatever you answer: choose among the others. "
     + "A deleted fact is not lost: it stays in your saved log, where !recall finds it. "
     + "Name a few more than enough: they are deleted in your order, only as many as needed. "
@@ -226,13 +227,18 @@ export class Prompter {
     // turn's notes. It is sent as it is now when the memory, the standing orders or the plan changed,
     // when the cache has run out, or when a change has waited SLOW_HOLD_MS.
     async heldSlowParts(messages, examples, now = Date.now()) {
+        if (!this._held_loaded) { this._held_loaded = true; this.loadHeld(now); }
         const live = await this.slowParts(messages, examples);
         const h = this.slow_held;
         // The cache is read by keep-warm pings too (claude.js), so it has run out only that long after
         // the last request or ping: live on 19 Dec at 13:11:23, after a 6-minute walk with a ping at
         // 13:09:40, the held part was sent fresh and the whole conversation was written again ($0.054).
         const touched = Math.max(h?.last_used || 0, Number(this.chat_model?.cache_touched_at) || 0);
-        const fresh = !h || live.memory !== h.parts.memory || live.orders !== h.parts.orders || live.plan !== h.parts.plan
+        // The plan part is held too: the plan itself is in the conversation (think.js PLAN_POINTER), and
+        // what changes here is the game facts for the goal's names, which come and go as the goal loop
+        // stops and starts. Live on 19 Dec at 13:22:40 the goal's first turn after a restart sent the
+        // middle fresh for them and wrote 19k ($0.054).
+        const fresh = !h || live.memory !== h.parts.memory || live.orders !== h.parts.orders
             || now - touched > CACHE_GONE_MS || (h.pending_since && now - h.pending_since >= SLOW_HOLD_MS);
         if (fresh) {
             if (h?.pending_since)
@@ -242,12 +248,49 @@ export class Prompter {
             return { parts: live, note: '' };
         }
         h.last_used = now;
-        const changed = ['known', 'lessons', 'examples'].filter(k => live[k] !== h.parts[k]);
+        const changed = ['known', 'lessons', 'examples', 'plan'].filter(k => live[k] !== h.parts[k]);
         if (changed.length && !h.pending_since) {
             h.pending_since = now;
             console.log(`[prompt] holding a change to the cached part of his prompt (${changed.join(', ')}) until the next memory save, at most ${SLOW_HOLD_MS / 60000} min`);
         }
-        return { parts: h.parts, note: live.known !== h.parts.known ? newerLines(h.parts.known, live.known) : '' };
+        const shown = (p) => `${p.known}\n${p.plan}`;
+        return { parts: h.parts, note: shown(live) !== shown(h.parts) ? newerLines(shown(h.parts), shown(live)) : '' };
+    }
+
+    // The held middle outlives a restart (a deploy restarts him in about 20 s), so the first reply
+    // after it reads the cache written before it. Live on 19 Dec at 13:18:54 the first reply after a
+    // restart wrote 17.3k ($0.049) of a middle and conversation the cache still had.
+    _heldPath() {
+        const name = this.profile?.name;
+        return name ? `./bots/${name}/held_prompt.json` : null;
+    }
+
+    saveHeld() {
+        const h = this.slow_held, fp = this._heldPath();
+        if (!h?.parts || !fp) return;
+        try {
+            const touched = Math.max(h.last_used || 0, Number(this.chat_model?.cache_touched_at) || 0);
+            mkdirSync(path.dirname(fp), { recursive: true });
+            writeFileSync(fp, JSON.stringify({ parts: h.parts, touched, pending_since: h.pending_since || 0 }));
+        } catch (err) {
+            console.warn('[prompt] could not save the cached part of his prompt:', err?.message || err);
+        }
+    }
+
+    loadHeld(now = Date.now()) {
+        const fp = this._heldPath();
+        if (!fp || this.slow_held) return false;
+        try {
+            const saved = JSON.parse(readFileSync(fp, 'utf8'));
+            const touched = Number(saved?.touched) || 0;
+            if (!saved?.parts || !(now - touched <= CACHE_GONE_MS)) return false;
+            this.slow_held = { parts: saved.parts, last_used: touched, pending_since: Number(saved.pending_since) || 0 };
+            if (this.chat_model) this.chat_model.cache_touched_at = Math.max(Number(this.chat_model.cache_touched_at) || 0, touched);
+            console.log(`[prompt] kept the cached part of his prompt from before the restart (last used ${Math.round((now - touched) / 1000)} s ago)`);
+            return true;
+        } catch {
+            return false;
+        }
     }
 
     // Examples and lessons picked for the recent talk, kept until the memory, the goal or the lessons

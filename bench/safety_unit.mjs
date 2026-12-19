@@ -40,6 +40,48 @@ ok(!lavaBeside(null, new Vec3(0, 64, 0), new Map()), 'no lava near: nothing');
     }
 }
 
+// Jumps (round 11): the longest jump (4 blocks on, over a 3-block gap) is planned only with a run-up,
+// and a jump's landing counts the step costs where his feet land (a step a walk avoids, say).
+{
+    const registry = (await import('prismarine-registry')).default('1.21.6');
+    const Block = (await import('prismarine-block')).default(registry);
+    const { jumpRules } = await import('../src/agent/library/movement_rules.js');
+    const { stepAvoider } = await import('../src/agent/library/skills.js');
+    const st = (name) => registry.blocksByName[name].defaultState;
+    // A one-block grass tongue at (0, 62, 0) with water along z 1..3 and grass again at z 4; run: grass behind it too.
+    const world = (run) => (p) => {
+        let s = st('air');
+        if (p.y <= 61) s = st('dirt');
+        else if (p.y === 62) s = (p.x === 0 && (p.z === 0 || p.z >= 4 || (run && p.z >= -2 && p.z < 0))) ? st('grass_block') : st('water');
+        const b = Block.fromStateId(s, 0);
+        b.position = p;
+        return b;
+    };
+    const make = (run) => {
+        const bot = { entity: { position: new Vec3(0.5, 63, 0.5), isInLava: false }, game: { dimension: 'overworld' }, version: '1.21.6', registry,
+            findBlocks: () => [], blockAt: (p) => world(run)(new Vec3(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z))), inventory: { items: () => [] }, entities: {}, food: 20 };
+        return safeMovements(bot);
+    };
+    const jumps = (m) => { const out = []; m.getMoveParkourForward({ x: 0, y: 63, z: 0, remainingBlocks: 0 }, { x: 0, z: 1 }, out); return out; };
+    let m0 = null, m1 = null;
+    try { m0 = make(false); m1 = make(true); } catch (err) { console.log('movements with a block world could not be built:', err?.message); }
+    if (m0 && m1) {
+        const plain = []; Object.getPrototypeOf(m0).getMoveParkourForward.call(m0, { x: 0, y: 63, z: 0, remainingBlocks: 0 }, { x: 0, z: 1 }, plain);
+        ok(plain.some(n => n.z === 4), 'the plain pathfinder plans the 4-block jump off the tongue (the stall of 19 Dec 13:13)');
+        ok(!jumps(m0).some(n => n.z === 4), 'with no run-up the 4-block jump is not planned');
+        ok(jumps(m1).some(n => n.z === 4), 'with two blocks to run along behind, it is');
+        const avoid = stepAvoider();
+        avoid.add(new Vec3(0, 63, 4));
+        avoid.on(m1);
+        const j = jumps(m1).find(n => n.z === 4);
+        ok(j && j.cost >= 1000, `a jump onto a step the walk avoids costs like the detour (cost ${j?.cost})`);
+        ok(jumpRules(m1) === m1 && m1.getMoveParkourForward.jumpRules, 'the rules go on once');
+        const hungry = { entity: { position: new Vec3(0.5, 63, 0.5), isInLava: false }, game: { dimension: 'overworld' }, version: '1.21.6', registry,
+            findBlocks: () => [], blockAt: () => null, inventory: { items: () => [] }, entities: {}, food: 6 };
+        ok(safeMovements(hungry).allowSprinting === false, 'with 6 food or less a walk plans no sprinting (and so no long jumps)');
+    } else ok(false, 'movements with a block world are built');
+}
+
 // Armor slots by name.
 ok(armorSlotOf('golden_boots')?.[0] === 8 && armorSlotOf('diamond_helmet')?.[0] === 5 && armorSlotOf('elytra')?.[0] === 6
     && armorSlotOf('netherite_leggings')?.[1] === 'legs' && armorSlotOf('turtle_helmet')?.[1] === 'head', 'armor slots read from the item name');

@@ -214,5 +214,17 @@
       "!viewArea lists the exact spots of the kinds it shows in 6 places or fewer, and marks the chests you opened with when and what was in them.",
       "!stay by a nether portal that took you nowhere says why: you have been in it since you came through (step out and back in), or you are not in its blocks (it says where the nearest is)."
     ]
+  },
+  {
+    "id": "fast-play-9",
+    "at": "2026-12-19T14:45:00Z",
+    "changes": [
+      "Walks: the longest jump (4 blocks on, over a 3-block gap) is planned only with 2 blocks to run along behind it, and a jump counts the step it lands on, so a walk that stood still at a jump plans around it. With 6 food or less a walk plans no sprinting, and so no long jumps.",
+      "!getOut swims for land that goes on (a dry patch of 9 blocks or more) before a sand bar or a tiny patch nearer, and says when what you got out onto is only an islet or a ledge.",
+      "A walk to a spot on dry ground that ends in the water beside it, within the closeness asked, wades out onto the dry ground there.",
+      "Plans: when you ran a later step yourself and the steps before it are only walks, they are passed instead of walked back to. at() of a spot inside the ground reads the open ground over it, where a walk to it ends.",
+      "!viewArea of an area too big views the part that fits and says which side was cut and what was left out.",
+      "A command refused before it ran (\"Not run: ...\") stops the rest of its chain, as a failed one does."
+    ]
   }
 ]

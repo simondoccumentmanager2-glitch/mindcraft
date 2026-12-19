@@ -55,7 +55,9 @@ export function failedResult(text) {
 // they were planned on it working.
 export function chainStopped(text) {
     const t = String(text ?? '');
-    return failedResult(t) || /NOT fully done|!!Code threw exception|does not exist|was given \d+ args|did not run|was stopped partway|Action failed|Error:/i.test(t);
+    // "Not run: ..." is a command refused before it ran (it failed the same way again and again, say):
+    // what was planned on it doesn't run either.
+    return failedResult(t) || /NOT fully done|!!Code threw exception|does not exist|was given \d+ args|did not run|was stopped partway|Action failed|Error:|(?:^|\n)\s*Not run: /i.test(t);
 }
 
 // An action's result that says it found nothing to work with or on, though no RESULT CHECK failed:

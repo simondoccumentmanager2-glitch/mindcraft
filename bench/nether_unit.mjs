@@ -175,7 +175,11 @@ const fakeBot = (pos, dimension, blockAt) => ({
     ok(/chest at \(3, 70, 2\) \(you opened it at 12:10 UTC: empty\)/.test(line) && /lava at \(6, 69, 4\)/.test(line) && !/netherrack at/.test(line),
         'the view names the exact spots of the rare kinds and marks the chest he opened: ' + line.slice(0, 160));
     const big = world.viewArea(bot, -62, 30, -330, -30, 70, -296);
-    ok(/^Not viewed: y 30\.\.70 is 41 blocks, over the 32 a view can show \(try y 30\.\.61, then 62\.\.70\)/.test(big), 'too big: it names the side that is over and ranges that fit');
+    ok(/^Viewed only part of the area \(33 x 41 x 35, x by y by z\): a view shows at most 40 blocks along x and z and 32 along y, so it shows y 30\.\.61 of 30\.\.70 \(y 62\.\.70 is left out\)\.\n/.test(big)
+        && /Legend/.test(big), 'too big: the part that fits is viewed, and the note names the side cut and what was left out: ' + big.split('\n')[0].slice(0, 200));
+    const wide = world.viewArea(bot, -740, 62, -1610, -700, 66, -1570);
+    ok(/shows x -740\.\.-701 of -740\.\.-700 \(x -700 is left out\) and z -1610\.\.-1571 of -1610\.\.-1570 \(z -1570 is left out\)/.test(wide),
+        'a view one block too wide on two sides is viewed, one row short on each: ' + wide.split('\n')[0].slice(0, 220));
 }
 {
     // A stay by a portal that took him nowhere says why.
@@ -229,6 +233,28 @@ const fakeBot = (pos, dimension, blockAt) => ({
     Object.assign(walkLimits, keep);
     ok(/you stayed within 2 blocks of -796, \d+, -1591/.test(bob || ''), 'bobbing up and down in one spot is standing still: ' + String(bob).slice(0, 80));
     ok(climbStuck === null, 'a pillar up toward a goal overhead is moving on');
+}
+
+// Water with a sand bar and land (round 11): getOut heads for land that goes on, and names an islet.
+{
+    const { landFirstSpots, isletNote } = await import('../src/agent/library/skills.js');
+    const lake = (p) => {
+        if (p.y <= 61) return solid('sand', p);
+        if (p.y === 62) return (p.x === 3 && p.z === 0) || p.x >= 10 ? solid(p.x >= 10 ? 'grass_block' : 'sand', p) : { name: 'water', boundingBox: 'empty', position: p, shapes: [] };
+        return air(p);
+    };
+    const bot = fakeBot(new Vec3(0.5, 62, 0.5), 'minecraft:overworld', lake);
+    ok(world.dryPatchSize(bot, new Vec3(3, 63, 0)) === 1 && world.dryPatchSize(bot, new Vec3(12, 63, 0)) === world.DRY_LAND_MIN && world.dryPatchSize(bot, new Vec3(0, 62, 0)) === 0,
+        `a sand bar is a patch of 1, the shore is land, the water is no patch (${world.dryPatchSize(bot, new Vec3(3, 63, 0))}, ${world.dryPatchSize(bot, new Vec3(12, 63, 0))})`);
+    const spots = world.dryStandingSpots(bot, new Vec3(0, 62, 0), 20, 54, 66, 400);
+    const land = landFirstSpots(spots);
+    ok(spots[0].x === 3 && land.length > 0 && land.every(s => s.x >= 10), `getOut swims for the land (${land[0]?.x}, ${land[0]?.y}, ${land[0]?.z}), not the sand bar 3 blocks off`);
+    bot.entity.position = new Vec3(3.5, 63, 0.5);
+    ok(/a patch of only 1 dry block to stand on \(an islet or a ledge\), so a walk on from here may be in the water again/.test(isletNote(bot)), 'on the sand bar the result says it is an islet: ' + isletNote(bot).trim());
+    bot.entity.position = new Vec3(12.5, 63, 0.5);
+    ok(isletNote(bot) === '', 'on the shore, nothing');
+    const sizes = world.dryPatchSizes(spots);
+    ok(sizes.get('3,63,0') === 1 && sizes.get('12,63,0') === world.DRY_LAND_MIN, 'patch sizes are read from the spots alone too');
 }
 
 console.log(bad ? `${bad} BAD` : 'all ok');

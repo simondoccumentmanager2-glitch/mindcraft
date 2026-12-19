@@ -55,6 +55,8 @@ const argv = yargs(args)
                 } catch (err) {
                     console.error('Saving before the end failed:', err?.message || err);
                 }
+                // The cached part of his prompt, so the first reply after a quick restart reads the cache.
+                try { agent.prompter?.saveHeld?.(); } catch { /* the next start writes it fresh */ }
                 process.exit(0);
             });
         }

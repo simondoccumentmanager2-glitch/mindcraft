@@ -659,11 +659,15 @@ export function viewArea(bot, x1, y1, z1, x2, y2, z2) {
     const [za, zb] = [Math.min(z1, z2), Math.max(z1, z2)].map(Math.floor);
     const dx = xb - xa + 1, dy = yb - ya + 1, dz = zb - za + 1;
     if (dx > 40 || dz > 40 || dy > 32) {
-        // Which side is over, and a range of it that fits: live on 19 Dec at 12:46:09 the area was
-        // 41 high, he took "too big" for the z side, cut z and sent 41 high again.
+        // Too big along a side: the part that fits is viewed, from the low end of each side, and the
+        // note says which side was cut and what was left out. Live on 19 Dec at 12:46:09 the area was
+        // 41 high, he took "too big" for the z side, cut z and sent 41 high again; at 13:17 a plan
+        // step's view of 41 x 5 x 41 was refused, so the step ran on without it and its CHECK in
+        // words was judged with no view.
         const over = [['x', dx, 40, xa, xb], ['y', dy, 32, ya, yb], ['z', dz, 40, za, zb]].filter(([, d, max]) => d > max);
-        return `Not viewed: ${over.map(([k, d, max, a, b]) => `${k} ${a}..${b} is ${d} blocks, over the ${max} a view can show (try ${k} ${a}..${a + max - 1}, then ${a + max}..${b})`).join('; ')}. `
-            + `The area is ${dx} x ${dy} x ${dz} (x, y, z); a view shows at most 40 along x and z and 32 along y.`;
+        const note = `Viewed only part of the area (${dx} x ${dy} x ${dz}, x by y by z): a view shows at most 40 blocks along x and z and 32 along y, so it shows `
+            + over.map(([k, d, max, a, b]) => `${k} ${a}..${a + max - 1} of ${a}..${b} (${k} ${a + max === b ? b : `${a + max}..${b}`} is left out)`).join(' and ') + '.\n';
+        return note + viewArea(bot, xa, ya, za, Math.min(xb, xa + 39), Math.min(yb, ya + 31), Math.min(zb, za + 39));
     }
     const legend = {};
     const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
@@ -949,6 +953,69 @@ export function isGround(floor, below = null) {
     return true;
 }
 
+// Whether one stands dry on floor, with feet and head in the two blocks over it (below: the block
+// under the floor). Ground, not a lily pad on the water or the top of a tree: live on 19 Dec at 12:21
+// at a swamp !getOut said "onto dry ground" on a lily pad in the lake, and named a spot in the leaves
+// 4 blocks over the water as the nearest dry ground.
+export function standsDry(floor, feet, head, below = null) {
+    if (!floor || !feet || !head) return false;
+    if (floor.boundingBox !== 'block' || isWet(floor) || floor.name === 'magma_block') return false;
+    if (!isGround(floor, below)) return false;
+    if (feet.boundingBox !== 'empty' || head.boundingBox !== 'empty' || isWet(feet) || isWet(head)) return false;
+    return !/fire|lava|powder_snow|cactus|sweet_berry|campfire/.test(feet.name);
+}
+
+// How many blocks of dry ground the patch at p (the feet block) has, counted up to cap: the spots to
+// stand dry joined to it side by side, a block up or down at a time. A sand bar in a swamp is 1 to 3,
+// and the next walk from it is back in the water. 0 when p is no spot to stand dry.
+export function dryPatchSize(bot, p, cap = DRY_LAND_MIN) {
+    const at = (x, y, z) => bot.blockAt(new Vec3(x, y, z));
+    const ok = (x, y, z) => standsDry(at(x, y - 1, z), at(x, y, z), at(x, y + 1, z), at(x, y - 2, z));
+    const x0 = Math.floor(p.x), y0 = Math.floor(p.y), z0 = Math.floor(p.z);
+    if (!ok(x0, y0, z0)) return 0;
+    const seen = new Set([`${x0},${y0},${z0}`]);
+    const queue = [[x0, y0, z0]];
+    while (queue.length && seen.size < cap) {
+        const [x, y, z] = queue.shift();
+        for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+            for (const dy of [0, 1, -1]) {
+                const k = `${x + dx},${y + dy},${z + dz}`;
+                if (seen.has(k) || !ok(x + dx, y + dy, z + dz)) continue;
+                seen.add(k);
+                queue.push([x + dx, y + dy, z + dz]);
+                break;
+            }
+            if (seen.size >= cap) break;
+        }
+    }
+    return Math.min(seen.size, cap);
+}
+// A dry patch this big is land to walk on from, not an islet (a 3 x 3 field).
+export const DRY_LAND_MIN = 9;
+
+// The size of the dry patch each spot (from dryStandingSpots) is in, counted among the spots alone
+// (no blocks read), up to cap: "x,y,z" -> size. Spots at the edge of the search can count short.
+export function dryPatchSizes(spots, cap = DRY_LAND_MIN) {
+    const by = new Map(spots.map(s => [`${s.x},${s.y},${s.z}`, s]));
+    const size = new Map();
+    for (const s of spots) {
+        const k0 = `${s.x},${s.y},${s.z}`;
+        if (size.has(k0)) continue;
+        const group = [k0];
+        const seen = new Set(group);
+        for (let i = 0; i < group.length; i++) {
+            const [x, y, z] = group[i].split(',').map(Number);
+            for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]])
+                for (const dy of [0, 1, -1]) {
+                    const k = `${x + dx},${y + dy},${z + dz}`;
+                    if (!seen.has(k) && by.has(k)) { seen.add(k); group.push(k); }
+                }
+        }
+        for (const k of group) size.set(k, Math.min(group.length, cap));
+    }
+    return size;
+}
+
 export function dryStandingSpots(bot, center, R, yMin, yMax, enough = Infinity) {
     // Spots within R blocks (sideways) where you can stand dry: a solid dry floor, and room for your
     // feet and head out of any water. Nearest first. Searched in rings from the center outwards, and
@@ -959,15 +1026,7 @@ export function dryStandingSpots(bot, center, R, yMin, yMax, enough = Infinity) 
         const col = [];
         for (let y = yMin - 2; y <= yMax + 1; y++) col.push(bot.blockAt(new Vec3(x, y, z)));
         for (let i = 2; i < col.length - 1; i++) {
-            const floor = col[i - 1], feet = col[i], head = col[i + 1];
-            if (!floor || !feet || !head) continue;
-            if (floor.boundingBox !== 'block' || isWet(floor) || floor.name === 'magma_block') continue;
-            // Ground, not a lily pad on the water or the top of a tree: live on 19 Dec at 12:21 at a swamp
-            // !getOut said "onto dry ground" on a lily pad in the lake, and named a spot in the leaves 4
-            // blocks over the water as the nearest dry ground.
-            if (!isGround(floor, col[i - 2])) continue;
-            if (feet.boundingBox !== 'empty' || head.boundingBox !== 'empty' || isWet(feet) || isWet(head)) continue;
-            if (/fire|lava|powder_snow|cactus|sweet_berry|campfire/.test(feet.name)) continue;
+            if (!standsDry(col[i - 1], col[i], col[i + 1], col[i - 2])) continue;
             const y = yMin - 2 + i;
             spots.push({ x, y, z, d: Math.hypot(dx, dz) + Math.abs(y - center.y) * 0.5 });
         }

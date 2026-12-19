@@ -424,9 +424,12 @@ try {
         results.push([mid2.includes("Memory:'mem 2'") && mid2.includes('well x-574') && mid2.includes('lesson number 2') && !end2.includes('Changed since')
             && logs.some(m => m.includes('took in the changes it held') && m.includes('with the memory save')),
             'held middle: the memory save takes in everything that waited']);
-        plan = 'YOUR PLAN (you made it with !think at 14:00): 1. scan the well';
-        const [, mid3] = await fill();
-        results.push([mid3.includes('YOUR PLAN') , 'held middle: a new plan goes in at once']);
+        // The plan part is the game facts for the goal and a pointer to the plan in the conversation
+        // (think.js PLAN_POINTER): its facts come and go as the goal stops and starts, so they wait too.
+        plan = 'Game facts for your goal: a netherite_ingot is 4 netherite_scrap and 4 gold_ingot.\nYour plan is in the conversation.';
+        const [, mid3, end3] = await fill();
+        results.push([mid3 === mid2 && end3.includes('netherite_scrap') && end3.includes('Changed since the saved part above'),
+            'held middle: a change to the plan part (the goal\'s game facts) waits too, and its new lines are shown with the turn\'s notes']);
         orders += '2. Never take water from the garden pond.\n';
         const [, mid4] = await fill();
         results.push([mid4.includes('garden pond'), 'held middle: so does a change to the standing orders']);
@@ -443,6 +446,29 @@ try {
         results.push([!mid5.includes('pavilion') && mid6.includes('pavilion'), 'held middle: when the cache has run out anyway, a change goes in at once']);
         results.push([newerLines('a\nb', 'a\nc\n') === 'Changed since the saved part above was written (these lines count over it): c' && newerLines('a', 'a') === '',
             'held middle: only the lines that changed are shown']);
+        // The held middle outlives a quick restart (round 11): saved at shutdown, kept at the next start
+        // while the cache it was written to can still be read.
+        {
+            const fsm = await import('fs');
+            const name = '_unit_held_' + Math.random().toString(36).slice(2, 7);
+            hp.profile = { name };
+            try {
+                hp.slow_held.last_used = Date.now() - 20000;
+                hp.saveHeld();
+                const hp2 = Object.create(Prompter.prototype);
+                Object.assign(hp2, { profile: { name }, chat_model: { supportsCacheSplit: true } });
+                const log0 = console.log; console.log = () => {};
+                let kept;
+                try { kept = hp2.loadHeld(); } finally { console.log = log0; }
+                results.push([kept && JSON.stringify(hp2.slow_held.parts) === JSON.stringify(hp.slow_held.parts) && hp2.chat_model.cache_touched_at >= Date.now() - 21000,
+                    'held middle: kept across a quick restart, with when the cache was last used']);
+                const hp3 = Object.create(Prompter.prototype);
+                Object.assign(hp3, { profile: { name }, chat_model: {} });
+                results.push([!hp3.loadHeld(Date.now() + CACHE_GONE_MS), 'held middle: not kept when the cache has run out since']);
+            } finally {
+                fsm.rmSync(`./bots/${name}`, { recursive: true, force: true });
+            }
+        }
         const plain = await hp.replaceStrings("M:'$MEMORY' $MEMORY_LIMIT", [], null);
         results.push([plain.startsWith("M:'mem 2' 1"), 'held middle: other prompts fill $MEMORY as before']);
     }

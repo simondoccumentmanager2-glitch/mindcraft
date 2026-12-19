@@ -2557,6 +2557,36 @@ function wadingNote(bot) {
     } catch { return ''; }
 }
 
+// A walk "near" a spot on the shore can end in the water beside it (closeness 2 or 3): live on 19 Dec
+// at 13:12-13:13 in a swamp two legs ended "1.8 blocks from (...) ... You are in water here", and each
+// cost a !getOut. When the spot itself is not in water and dry ground to stand on is within the
+// closeness of it, he wades out onto that, on foot (a few seconds at most). Returns true if he did.
+export async function wadeOutNear(bot, x, y, z, min_distance) {
+    try {
+        const here = bot.entity.position.floored();
+        if (!bot.entity.isInWater && !world.isWet(bot.blockAt(here))) return false;
+        const c = new Vec3(Math.floor(x), Math.floor(y), Math.floor(z));
+        const block = bot.blockAt(c);
+        if (!block || world.isWet(block)) return false;
+        const target = spotPoint(x, y, z);
+        const R = Math.max(1, Math.ceil(min_distance));
+        const spots = world.dryStandingSpots(bot, c, R, c.y - R - 1, c.y + R + 1)
+            .filter(s => new Vec3(s.x + 0.5, s.y, s.z + 0.5).distanceTo(target) <= min_distance + REACH_SLACK);
+        if (!spots.length) return false;
+        const keys = new Set(spots.map(s => `${s.x},${s.y},${s.z}`));
+        const goal = {
+            heuristic: (n) => {
+                let best = Infinity;
+                for (const s of spots) best = Math.min(best, Math.hypot(s.x - n.x, s.z - n.z) + Math.abs(s.y - n.y));
+                return best;
+            },
+            isEnd: (n) => keys.has(`${n.x},${n.y},${n.z}`),
+            hasChanged: () => false, isValid: () => true,
+        };
+        return !(await planAndGo(bot, goal, walkingMovements(bot), 8000));
+    } catch { return false; }
+}
+
 async function goToPositionRaw(bot, x, y, z, min_distance=2) {
     /**
      * Navigate to the given position.
@@ -2606,6 +2636,8 @@ async function goToPositionRaw(bot, x, y, z, min_distance=2) {
         clearInterval(progressInterval);
         // A walk can end in mid-air, dropping onto the spot: measure where he lands (it said "unable to reach").
         for (let i = 0; i < 20 && !bot.entity.onGround && !bot.entity.isInWater; i++) await new Promise(r => setTimeout(r, 50));
+        if (min_distance >= 1 && !bot.interrupt_code && bot.entity.position.distanceTo(spotPoint(x, y, z)) <= min_distance + 1.5)
+            await wadeOutNear(bot, x, y, z, min_distance);
         const distance = bot.entity.position.distanceTo(spotPoint(x, y, z));
         const named = spotWords(x, y, z);
         const p = bot.entity.position;
@@ -4839,12 +4871,20 @@ function breathGoal(bot) {
     };
 }
 
-function dryGoal(bot, spots) {
+function dryGoal(bot, spots, minPatch = 0) {
     // Any dry spot to stand on: a dry solid floor, feet and head out of water. Guided to the nearest
     // dry spots seen, but any dry spot on the way counts (24 nearest spots used to be the only goals,
     // and getOut "took too long" when those were up a steep bank).
     // (Feet and head blocks are passable once the path has dug them: a spot in the bank counts.)
+    // minPatch: only a spot in a dry patch at least this big (world.dryPatchSize) counts.
     const dry = (b) => !!b && !world.isWet(b) && !/lava|fire/.test(b.name);
+    const patch = new Map();
+    const bigEnough = (n) => {
+        if (!minPatch) return true;
+        const k = `${n.x},${n.y},${n.z}`;
+        if (!patch.has(k)) patch.set(k, world.dryPatchSize(bot, n, minPatch) >= minPatch);
+        return patch.get(k);
+    };
     return {
         heuristic: (n) => {
             let best = Infinity;
@@ -4854,10 +4894,31 @@ function dryGoal(bot, spots) {
         isEnd: (n) => {
             const floor = bot.blockAt(new Vec3(n.x, n.y - 1, n.z));
             return !!floor && floor.boundingBox === 'block' && !world.isWet(floor) && floor.name !== 'magma_block'
-                && dry(bot.blockAt(new Vec3(n.x, n.y, n.z))) && dry(bot.blockAt(new Vec3(n.x, n.y + 1, n.z)));
+                && dry(bot.blockAt(new Vec3(n.x, n.y, n.z))) && dry(bot.blockAt(new Vec3(n.x, n.y + 1, n.z))) && bigEnough(n);
         },
         hasChanged: () => false, isValid: () => true,
     };
+}
+
+// Land that goes on first, not an islet: live on 19 Dec at 13:12:08 in a swamp "Got out of the water
+// onto dry ground at (-740,63,-1568)" was a one-block sand bar, and at 13:12:59 another spot was a
+// tiny grass patch; both times the next leg was back in the water. A dry patch of world.DRY_LAND_MIN
+// blocks or more is swum to first, when it is at most this much farther than the nearest dry spot.
+const LAND_DETOUR = 24;
+export function landFirstSpots(spots) {
+    if (!spots.length) return [];
+    const sizes = world.dryPatchSizes(spots);
+    const land = spots.filter(s => sizes.get(`${s.x},${s.y},${s.z}`) >= world.DRY_LAND_MIN);
+    return land.length && land[0].d <= spots[0].d + LAND_DETOUR ? land : [];
+}
+
+// What he got out onto, when it is only a small patch: the next walk from there may be in water.
+export function isletNote(bot) {
+    try {
+        const n = world.dryPatchSize(bot, bot.entity.position, world.DRY_LAND_MIN);
+        if (!n || n >= world.DRY_LAND_MIN) return '';
+        return ` It is a patch of only ${n} dry block${n === 1 ? '' : 's'} to stand on (an islet or a ledge), so a walk on from here may be in the water again.`;
+    } catch { return ''; }
 }
 
 // Walk a goal: search first (so "no way" comes back in a second, not after a long timeout), then go.
@@ -4900,10 +4961,13 @@ async function outOfWaterPlanned(bot, start, left, top) {
     while (surf < fp.y + 24 && world.isWet(bot.blockAt(new Vec3(fp.x, surf + 1, fp.z)))) surf++;
     // As far as he can see: the loaded world around him (a 16-block search gave up in a lake with
     // land 35 blocks away).
-    const spots = world.dryStandingSpots(bot, fp, 64, fp.y - 8, surf + 4, 200).slice(0, 200);
+    const spots = world.dryStandingSpots(bot, fp, 64, fp.y - 8, surf + 4, 400).slice(0, 400);
     const goal = dryGoal(bot, spots);
+    const land = landFirstSpots(spots);
+    const plans = [[goal, walkingMovements(bot), 'swimming'], [goal, safeMovements(bot), 'with a block placed or dug']];
+    if (land.length) plans.unshift([dryGoal(bot, land, world.DRY_LAND_MIN), walkingMovements(bot), 'swimming']);
     let why = '', how = '';
-    for (const [m, label] of [[walkingMovements(bot), 'swimming'], [safeMovements(bot), 'with a block placed or dug']]) {
+    for (const [goal, m, label] of plans) {
         for (let tries = 0; tries < 3 && !bot.interrupt_code; tries++) {
             let sunk = null;
             const watch = watchUnderwater(bot, (x) => { sunk = x; });
@@ -4921,7 +4985,7 @@ async function outOfWaterPlanned(bot, start, left, top) {
     }
     const p = bot.entity.position;
     if (!why) {
-        log(bot, `Got out of the water onto dry ground at ${where(p)}, ${Math.round(p.distanceTo(start))} blocks from ${where(start)}${how === 'swimming' ? '' : ` (${how})`}.`);
+        log(bot, `Got out of the water onto dry ground at ${where(p)}, ${Math.round(p.distanceTo(start))} blocks from ${where(start)}${how === 'swimming' ? '' : ` (${how})`}.${isletNote(bot)}`);
         if (top) ledger.record(bot, 'ok', 'get out of the water', p.floored());
         return true;
     }

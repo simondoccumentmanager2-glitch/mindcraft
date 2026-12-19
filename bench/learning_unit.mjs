@@ -855,6 +855,28 @@ try {
     check(notALesson('The cause isn\'t shown in the output, but the second try used a different block.') && notALesson('It is unclear why the first try failed.')
         && notALesson('x'.repeat(250)) && !notALesson('Wheat must be ripe (age 7) before breaking it, or it drops only seeds.') && !notALesson(''),
         'an answer that says the cause isn\'t shown, or is far too long, is no lesson; a short one with a cause is');
+    // 19 Dec (round 11): an auto lesson in other words than one learned minutes before goes into it,
+    // instead of pushing out a lesson nothing else says (13:11:30 pushed out the bastion one).
+    {
+        const { stemWord } = await import(path.join(repo, 'src/agent/learning.js'));
+        check(stemWord('walks') === 'walk' && stemWord('stalled') === 'stall' && stemWord('retrying') === 'retry' && stemWord('legs') === 'leg'
+            && stemWord('shorter') === 'short' && stemWord('placing') === stemWord('place'), 'word endings are stripped: walks, stalled, retrying, legs, shorter, placing');
+        const A = "When long walks stall at the same spot, don't keep retrying far targets or !explore. Step onto dry grass 5-10 blocks away, then use short 30-40 block legs aimed at open ground.";
+        const B = "When a long walk stalls with no progress, don't retry the far goal; go to a nearby open-ground spot (a few blocks) first, then continue in short legs.";
+        const C = 'If a far goal is inside leaves or a tree and the walk stalls, go to an open ground cell nearby with solid ground under it, then continue in shorter hops.';
+        const D = "When exploring for a structure, give a block, creature or biome found in it (e.g. gilded_blackstone for a bastion), not the structure's own name.";
+        check(nearTwinScore(A, B) > 0 && nearTwinScore(B, C) > 0 && nearTwinScore(C, D) === 0 && !isTwinLesson(B, C),
+            `the live walk-stall lessons are near twins (${nearTwinScore(A, B).toFixed(2)}, ${nearTwinScore(B, C).toFixed(2)}), not twins; the bastion one is neither`);
+        const { agent: ta } = makeAgent();
+        const TL = new Learning(ta);
+        const now = Date.now();
+        const tools = ['torch', 'bucket', 'shovel', 'ladder', 'compass', 'saddle', 'lantern'];
+        TL.lessons = [D, ...Array.from({ length: 28 }, (_, i) => `Filler ${i}: the ${tools[i % 7]} number ${i} stays handy.`), B]
+            .map((text, i) => ({ text, confirmed: 1, created: new Date(now - (text === B ? 7 * 60000 : (40 - i) * 3600000)).toISOString() }));
+        TL.addLesson(C);
+        check(TL.last_dropped?.text === B && TL.lessons.some(l => l.text === D) && TL.lessons.at(-1).text === C && TL.lessons.length === 30,
+            `the new lesson takes its fresh near twin's place, and the oldest lesson (nothing else says it) stays (went: ${TL.last_dropped?.text?.slice(0, 40)})`);
+    }
 } finally {
     console.log = quiet;
 }

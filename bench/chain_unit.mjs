@@ -36,6 +36,8 @@ ok(chainStopped('RESULT CHECK (read from the world): 1 action: 0 confirmed, 1 FA
 ok(chainStopped('was stopped partway by the unstuck mode'), 'a cut-off action stops a chain');
 ok(!chainStopped('RESULT CHECK (read from the world): 2 actions: 2 confirmed.'), 'a confirmed result does not');
 ok(!chainStopped('INVENTORY\n- oak_log: 4'), 'a look-up does not');
+ok(chainStopped('Action output:\nNot run: !goToCoordinates has failed the same way 3 times in a row, the last time 20 s ago, and nothing has changed since.'),
+    'a command refused before it ran stops a chain (what was planned on it does not run either)');
 
 ok(softFailed('Action output:\nYou do not have any netherite_ingot to put in the chest.'), 'an action that had nothing to work with stops a chain');
 ok(softFailed('Could not find a chest nearby.') && !softFailed('Put 11 netherite_ingot in the chest.'), 'found nothing stops it; a done action does not');

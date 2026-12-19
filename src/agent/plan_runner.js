@@ -85,6 +85,13 @@ export function autoSteps(text) {
     return out.slice(0, MAX_AUTO_STEPS);
 }
 
+// Commands that only take him somewhere: a step made of these alone is a leg of a route.
+const WALK_COMMANDS = new Set(['!goToCoordinates', '!goToRememberedPlace', '!goToPlayer', '!moveAway', '!goToSurface', '!getOut']);
+export function walksOnly(step) {
+    const chain = commandChain(step?.do || '');
+    return chain.length > 0 && chain.every(c => WALK_COMMANDS.has('!' + String(c.name || '').replace(/^!/, '')));
+}
+
 // A command as the autopilot compares it: its name and its arguments as parsed (spaces and quotes
 // don't matter), or null.
 export function commandKey(text) {
@@ -93,6 +100,25 @@ export function commandKey(text) {
     const args = ((m[2] ?? '').match(/"[^"]*"|'[^']*'|[^,]+/g) || []).map(a => a.trim()).filter(a => a !== '')
         .map(a => /^["']/.test(a) ? a.slice(1, -1) : Number.isFinite(Number(a)) ? Number(a) : a.toLowerCase());
     return JSON.stringify(['!' + m[1], args]);
+}
+
+// The first open space (feet and head) over a spot inside the ground, as a walk to it goes there
+// (skills.insideGroundNote), or null when the spot is open, unread, or solid up to the nether's roof.
+export function openAbove(bot, x, y, z, pos = bot?.entity?.position) {
+    try {
+        const V = (a, b, c) => pos?.constructor ? new pos.constructor(a, b, c) : { x: a, y: b, z: c };
+        const at = (yy) => bot.blockAt?.(V(Math.floor(x), yy, Math.floor(z)));
+        const y0 = Math.floor(y);
+        const b = at(y0);
+        if (!b || b.boundingBox !== 'block' || /(_door|_fence_gate|_trapdoor)$/.test(b.name)) return null;
+        for (let yy = y0 + 1; yy <= y0 + 64; yy++) {
+            const here = at(yy);
+            if (!here || (here.name === 'bedrock' && yy >= 120)) return null;
+            const above = at(yy + 1);
+            if (here.boundingBox === 'empty' && (!above || above.boundingBox === 'empty')) return yy;
+        }
+    } catch { /* unread: measured to the spot itself */ }
+    return null;
 }
 
 const countOf = (bot, name) => {
@@ -122,8 +148,14 @@ function readOne(bot, { fn, args }, findBlock = null) {
             // To the middle of the block, as walks measure it (skills.spotPoint). Live on 19 Dec at
             // 12:01:45 the walk said 3.0 blocks from (-574, 64, -745) and this check 2.6 (to the corner).
             const cx = Number.isInteger(x) ? x + 0.5 : x, cz = Number.isInteger(z) ? z + 0.5 : z;
-            const d = pos ? Math.hypot(pos.x - cx, pos.y - y, pos.z - cz) : Infinity;
-            return { ok: d <= r + 0.5, said: `is ${d.toFixed(1)} blocks from (${x}, ${y}, ${z}) (wanted within ${r})` };
+            // A spot inside the ground is measured at the open ground over it, where a walk to it ends.
+            // Live on 19 Dec at 13:22:40 the walk to (-650, 64, -1450) went to y=73 over it and said it was
+            // within the closeness asked, and this check said "9.3 blocks from (-650, 64, -1450)": a step
+            // that was only a walk failed on height alone.
+            const ty = openAbove(bot, x, y, z, pos) ?? y;
+            const d = pos ? Math.hypot(pos.x - cx, pos.y - ty, pos.z - cz) : Infinity;
+            const where = ty !== y ? `(${x}, ${ty}, ${z}), the open ground over (${x}, ${y}, ${z}), which is inside the ground` : `(${x}, ${y}, ${z})`;
+            return { ok: d <= r + 0.5, said: `is ${d.toFixed(1)} blocks from ${where} (wanted within ${r})` };
         }
         if (fn === 'block') {
             const [x, y, z] = args.slice(0, 3).map(Number);
@@ -366,6 +398,7 @@ export class PlanRunner {
             step = this.next();
         }
         if (!step) return true;
+        step = this._pastWalks(step);
         const chain = commandChain(step.do);
         // What the chat model ran of it already is not run again (noteCommand): its results are in the
         // conversation, and a craft, a chest or a discard done twice is done twice.
@@ -445,6 +478,36 @@ export class PlanRunner {
         a.history.add('system', `AUTOPILOT: step ${step.n} done, ${said}.`);
         console.log(`[plan] step ${step.n} done: ${said}`);
         return true;
+    }
+
+    // Walk legs he has gone past: when the chat model ran a later step itself (all its DO commands
+    // worked, see noteCommand) and every step before it is walks only, those walks are passed, not
+    // walked back to; that later step is next (judged from the world, not run again). Live on 19 Dec
+    // at 13:20:49, after a restart, his greeting ran step 6's walk itself; the autopilot then sent him
+    // about 200 blocks back to step 5's spot, and step 6 would have brought him back.
+    _pastWalks(step, now = Date.now()) {
+        try {
+            const plan = this.agent.thinker?.currentPlan?.(now);
+            if (!plan || !walksOnly(step)) return step;
+            const later = autoSteps(plan.text).filter(s => s.n > step.n && !this.done.has(s.n));
+            for (let i = 0; i < later.length; i++) {
+                const t = later[i];
+                const chain = commandChain(t.do);
+                const chat = this._chatRuns(chain, now);
+                if (chain.length && !chat.rest.length) {
+                    const passed = [step, ...later.slice(0, i)];
+                    for (const s of passed) this.done.add(s.n);
+                    const ns = passed.map(s => s.n).join(', ');
+                    console.log(`[plan] step${passed.length > 1 ? 's' : ''} ${ns} passed: walks only, and you ran step ${t.n} yourself`);
+                    this.agent.history?.add?.('system', `AUTOPILOT: you ran step ${t.n} yourself, so ${passed.length > 1 ? 'steps' : 'step'} ${ns} before it (walks only) ${passed.length > 1 ? 'are' : 'is'} passed, not walked back to.`);
+                    return t;
+                }
+                if (!walksOnly(t)) break;
+            }
+        } catch (err) {
+            console.warn('[plan] could not look for walks gone past:', err?.message || err);
+        }
+        return step;
     }
 
     // He died: the plan's next steps were for where he was and what he carried, so the autopilot
