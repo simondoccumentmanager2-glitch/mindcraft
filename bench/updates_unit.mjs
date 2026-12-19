@@ -291,6 +291,12 @@ ok(describe({ t: '2026-12-01T08:11:40Z', kind: 'tools_updated', build: 'aaaa' })
     u.noteRun('collectBlocks', '!collectBlocks("wheat", 10)', false, T0 + 32 * 60000);
     ok(u.checkReply(live, T0 + 70 * 60000) === null, 'once it has run on the new code (failed or not), his words are his own');
     ok(u.checkReply('Getting the wheat now. !collectBlocks("wheat", 10)', T0) === null && u.checkReply('Hi Backcraft_!', T0) === null, 'a message that says no tool fails is not held');
+    // Live on 19 Dec at 10:46:45: the words inside the command he runs are no claim about a tool.
+    const think = 'I died in the nether. I\'ll step back and make a safer plan. !think("I keep dying/failing in the nether; collectBlocks failed there too (a plan that works around it)")';
+    const u3 = await quiet(() => new CodeUpdates(agentWith({}), { dir: dir(), hash: 'ffff', now: T0 }));
+    u3.setToolNames(NAMES);
+    ok(u3.checkReply(think, T0 + 60000) === null, 'a command\'s own text (a !think about failures) is not held as a claim');
+    ok(await quiet(() => u3.checkReply('collectBlocks failed there, so I\'ll dig by hand. !newAction("dig the ore by hand")', T0 + 60000)) !== null, '...but the same claim in his own words still is');
     const u2 = await quiet(() => new CodeUpdates(agentWith({}), { dir: dir(), hash: 'eeee', now: T0 }));
     u2.setToolNames(NAMES);
     for (let i = 0; i < FLAG_PLAY_MS / 60000; i++) u2.tick(60000, T0 + i * 60000);

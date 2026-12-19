@@ -732,7 +732,7 @@ export class Agent {
             console.log(`[chain] step ${k + 2}:`, step.text, 'and got:', r);
             if (r) this.history.add('system', r);
             last = r ?? last;
-            if (r === undefined || chainStopped(r) || (isAction(step.name) && softFailed(r))) {
+            if (r == null || chainStopped(r) || (isAction(step.name) && softFailed(r))) {
                 this.history.add('system', chainSkipNote(rest.slice(k + 1), `${step.name} did not work out`));
                 this.last_chain_stopped = true;
                 break;
@@ -903,6 +903,7 @@ export class Agent {
         });
         this.bot.on('death', () => {
             this.way_back?.noteDeath(); // his respawn is no portal trip
+            this.plan_runner?.noteDeath?.(); // the plan was for where he was: the autopilot stops until a new one
             this.actions.cancelResume();
             this.actions.stop();
         });

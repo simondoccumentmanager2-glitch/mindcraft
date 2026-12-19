@@ -210,7 +210,8 @@ export class PlanRunner {
     statusText() {
         if (!this.plan_at || (!this.done.size && !this.failed)) return '';
         let out = `PLAN PROGRESS: steps the autopilot has done: ${[...this.done].join(', ') || 'none'}.`;
-        if (this.failed) out += ` Step ${this.failed.n} stopped: ${this.failed.why}. Fix it or !think again; the autopilot runs the next steps again once that step's check passes or you make a new plan.`;
+        if (this.failed?.kind === 'death') out += ` It stopped at step ${this.failed.n}: ${this.failed.why}. Make a new plan with !think from where you are now; until then the autopilot runs nothing.`;
+        else if (this.failed) out += ` Step ${this.failed.n} stopped: ${this.failed.why}. Fix it or !think again; the autopilot runs the next steps again once that step's check passes or you make a new plan.`;
         else out += ' After your turn the autopilot goes on with the next step, unless you change the goal, make a new plan with !think, or !stop.';
         return out + '\n';
     }
@@ -249,7 +250,7 @@ export class PlanRunner {
         const pre_ok = step.checks.length > 0 && step.checks.every(c => readCheck(a.bot, c, findBlock).ok);
         a.last_chain_stopped = false;
         await a.runChainRest(chain, checkInterrupt, true);
-        if (checkInterrupt()) return true;
+        if (checkInterrupt() || this.failed?.kind === 'death') return true; // a death during the step: noteDeath said why
         if (a.last_chain_stopped) {
             this.failed = { n: step.n, why: 'its commands did not all work (see the results above)', kind: 'chain', pre_ok };
             a.history.add('system', `AUTOPILOT stopped at step ${step.n}: its commands did not all work. Read the results above and decide what to do.`);
@@ -279,9 +280,26 @@ export class PlanRunner {
         return true;
     }
 
+    // He died: the plan's next steps were for where he was and what he carried, so the autopilot
+    // stops until a new plan (!think); the chat model decides what now. Live on 19 Dec at 10:46:50,
+    // after a death in the nether and the respawn at home, the autopilot ran the plan's nether trip
+    // again from the overworld (a code run and its check, for nothing).
+    noteDeath(now = Date.now()) {
+        const plan = this.agent.thinker?.currentPlan?.(now);
+        if (!plan) return;
+        this._sync(plan);
+        const step = autoSteps(plan.text).find(s => !this.done.has(s.n));
+        if (!step) return;
+        this.failed = { n: step.n, why: 'you died, and the plan was made for where you were before', kind: 'death', pre_ok: true };
+        this.review = null;
+        this._save();
+        console.log(`[plan] he died: the autopilot stops at step ${step.n} until a new plan`);
+    }
+
     // The chat model fixed what stopped the autopilot: once that step's check passes, go on.
     recheckFailed(findBlock = null) {
         if (!this.failed) return;
+        if (this.failed.kind === 'death') return; // only a new plan goes on after a death
         // After a stopped chain, checks that already held before the step can't show the rest got done.
         if (this.failed.kind === 'chain' && this.failed.pre_ok) return;
         const plan = this.agent.thinker?.currentPlan?.();

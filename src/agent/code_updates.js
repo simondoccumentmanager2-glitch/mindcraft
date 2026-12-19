@@ -381,7 +381,10 @@ export class CodeUpdates {
     checkReply(text, now = Date.now()) {
         if (!this.flagging()) return null;
         const ran = (t) => { const r = this.data.current.runs?.[t]; return !!(r && ((r.ok || []).length || (r.failed || []).length)); };
-        const tools = [...new Set(toolClaims(text, this._allNames()).flatMap(c => c.tools))]
+        // The commands the message runs are no claim about a tool: live on 19 Dec at 10:46:45
+        // !think("I keep dying/failing in the nether ...") was held as working around !think.
+        const said = String(text || '').replace(/![A-Za-z_]\w*\((?:[^()"']|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')*\)/g, ' ');
+        const tools = [...new Set(toolClaims(said, this._allNames()).flatMap(c => c.tools))]
             .filter(t => !ran(t) && now - (this.held[t] || 0) >= HOLD_AGAIN_MS);
         if (!tools.length) return null;
         for (const t of tools) this.held[t] = now;

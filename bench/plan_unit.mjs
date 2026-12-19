@@ -165,5 +165,21 @@ ok(!r.failed && r.done.has(1), 'once the check passes, the autopilot goes on');
     ok(!new PlanRunner({ ...a, thinker: { currentPlan: () => null } }).ready(), 'no plan: not ready');
 }
 
+// A death stops the autopilot until a new plan: the plan was for where he was (live on 19 Dec at
+// 10:46:50 the nether trip ran again from the overworld after the respawn).
+{
+    a = fakeAgent(['ok', 'ok', 'ok']);
+    r = new PlanRunner(a);
+    console.log = () => {}; await r.runNext(); r.noteDeath(); console.log = l;
+    ok(r.failed?.kind === 'death' && r.failed.n === 2, 'after a death the autopilot stops at the next step');
+    console.log = () => {}; const after = await r.runNext(); const rd = r.ready(); r.recheckFailed(); console.log = l;
+    ok(!after && !rd && r.failed?.kind === 'death', 'it runs nothing and does not take the turn back, even if a check would pass');
+    ok(/Make a new plan with !think/.test(r.statusText()), 'his prompt says to make a new plan');
+    const t2 = new Date(Date.now() + 1000).toISOString();
+    a.thinker = { currentPlan: () => ({ text: PLAN, at: t2 }) };
+    console.log = () => {}; const fresh = await r.runNext(); console.log = l;
+    ok(fresh && !r.failed && r.done.has(1), 'a new plan: the autopilot goes on with it');
+}
+
 console.log(bad ? `${bad} BAD` : 'all ok');
 process.exit(bad ? 1 : 0);

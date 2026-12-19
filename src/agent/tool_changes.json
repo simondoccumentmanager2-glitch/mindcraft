@@ -139,7 +139,8 @@
       "While a goal has a plan with checked steps left, your goal turn ends after a reply whose command leaves the next step ready, and the autopilot goes on with the plan. To do something else, change the goal, make a new plan with !think, or !stop.",
       "The autopilot skips a plan step whose CHECK the world already shows, and a chain also stops when an action finds nothing to work with (\"You do not have any ...\", \"Could not find ...\").",
       "Walks now keep a block away from lava where they can: a step right beside lava costs about as much as 6 steps elsewhere, so a path takes a short detour rather than an edge along lava.",
-      "Armor you pick up or craft now goes on only where you wear nothing; a piece you put on yourself stays on. To wear a better piece in place of the one you wear, !equip it."
+      "Armor you pick up or craft now goes on only where you wear nothing; a piece you put on yourself stays on. To wear a better piece in place of the one you wear, !equip it.",
+      "When you die, the autopilot stops: the plan was made for where you were and what you carried. Make a new plan with !think from where you respawned; until then the autopilot runs nothing."
     ]
   }
 ]
