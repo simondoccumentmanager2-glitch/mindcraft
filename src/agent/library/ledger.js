@@ -83,7 +83,15 @@ export function inventoryText(bot) {
     for (const n of names) {
         if (!a.uses[n]?.length || !b.uses[n]?.length || a.uses[n].length !== b.uses[n].length) continue;
         const used = a.uses[n].reduce((x, y) => x + y, 0) - b.uses[n].reduce((x, y) => x + y, 0);
-        if (used > 0) worn.push(`${n} used ${used} time${used === 1 ? '' : 's'} (${Math.min(...b.uses[n])} use${Math.min(...b.uses[n]) === 1 ? '' : 's'} left)`);
+        if (used <= 0) continue;
+        // With two of a tool, the one that wore down, not the most worn: live on 19 Dec at 11:48:56
+        // "diamond_pickaxe used 5 times (91 uses left)" was his old pick, and the new one had 1556.
+        const wore = a.uses[n].map((x, i) => ({ d: x - b.uses[n][i], left: b.uses[n][i], i })).filter(c => c.d > 0);
+        const one = wore.length === 1 ? wore[0] : null;
+        const left = one ? one.left : Math.min(...b.uses[n]);
+        const others = one ? b.uses[n].filter((_, i) => i !== one.i) : [];
+        worn.push(`${n} used ${used} time${used === 1 ? '' : 's'} (${left} use${left === 1 ? '' : 's'} left`
+            + (others.length ? `; your other ${n}${others.length > 1 ? 's have' : ' has'} ${others.join(', ')} left)` : ')'));
     }
     const hand = handText(bot);
     if (!plus.length && !minus.length && !worn.length && !hand) return '';

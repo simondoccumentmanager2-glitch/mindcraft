@@ -18,8 +18,14 @@ import { discardHold } from "../discard_check.js";
 const blockPlaceDelay = settings.block_place_delay == null ? 0 : settings.block_place_delay;
 const useDelay = blockPlaceDelay > 0;
 
-export function log(bot, message) {
-    bot.output += message + '\n';
+// Every argument, the way console.log prints them: live on 19 Dec at 11:47:57 his code's
+// log(bot, 'Stopped:', reason, 'pos', x, y, z) printed only "Stopped:".
+export function log(bot, message, ...more) {
+    const show = (v) => typeof v === 'string' ? v : v instanceof Error ? (v.message || String(v))
+        : (v && typeof v === 'object' && !Array.isArray(v) && typeof v.x === 'number' && typeof v.y === 'number' && typeof v.z === 'number' && Object.keys(v).length <= 4)
+            ? `(${[v.x, v.y, v.z].map(n => Number.isInteger(n) ? n : n.toFixed(1)).join(', ')})`
+            : (() => { try { return typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v); } catch { return String(v); } })();
+    bot.output += (more.length ? [message, ...more].map(show).join(' ') : message) + '\n';
 }
 
 async function autoLight(bot) {
@@ -2067,6 +2073,7 @@ export async function goToGoal(bot, goal) {
     const tow = creatures.followers(bot, { near: 6 });
     if (tow.length) onFoot.allowSprinting = false;
     let behind = null, waits = 0, wetSkips = 0, towWatch = null, pitRetries = 0, sunk = null, stuckWatch = null;
+    let digNext = false, digTried = false; // on foot it stood still: dig or build out once (below)
     const doorCheckInterval = startDoorInterval(bot);
     const air = watchUnderwater(bot, (x) => { sunk = x; });
     let watch = null;
@@ -2076,11 +2083,15 @@ export async function goToGoal(bot, goal) {
             if (bot.interrupt_code) throw new Error('you were told to stop');
             if (sunk) throw new Error(`${sunkWords(sunk)}; ${await outOfWater(bot)}`);
             let movements = onFoot;
-            if (found?.status === 'noPath') {
+            if (found?.status === 'noPath' || digNext) {
                 movements = digOutMovements(bot);
                 if (tow.length) movements.allowSprinting = false;
-                log(bot, `No way on foot from here: ${found.visitedNodes > 1 ? `all ${found.visitedNodes} spots you can walk to were searched, and none leads there` : 'there is nowhere to walk from this spot'}. Digging or placing blocks only to get out, then walking again.`);
-                watch = watchForWayOnFoot(bot, goal, onFoot);
+                if (digNext) log(bot, `On foot the walk got no closer (in a place this big the search runs out of time before it can tell there is no way). Digging or placing blocks only to get out, then walking again.`);
+                else log(bot, `No way on foot from here: ${found.visitedNodes > 1 ? `all ${found.visitedNodes} spots you can walk to were searched, and none leads there` : 'there is nowhere to walk from this spot'}. Digging or placing blocks only to get out, then walking again.`);
+                // After standing still on foot, only a whole way on foot ends the digging: a part of
+                // one led nowhere already.
+                watch = watchForWayOnFoot(bot, goal, onFoot, { whole: digNext });
+                digNext = false;
             }
             else if (attempt === 0) {
                 if (found?.status === 'success') log(bot, `Found a way on foot (no digging or building).`);
@@ -2101,6 +2112,14 @@ export async function goToGoal(bot, goal) {
             } catch (err) {
                 // A stop ends the walk with the pathfinder's "goal was changed" or "path was stopped".
                 if (bot.interrupt_code) throw new Error('you were told to stop');
+                // On foot it stood still: in a big cave the 1.5 s search times out instead of finding
+                // there is no way on foot, so it never dug out. Live on 19 Dec at 11:41-11:44, 68 blocks
+                // down, three walks to the surface each stood still for 30 s. Once, dig or build out.
+                if (nowhere && movements === onFoot && !digTried && !tow.length) {
+                    digTried = true; digNext = true;
+                    stuckWatch?.stop?.(); stuckWatch = null;
+                    continue;
+                }
                 if (nowhere) throw new Error(nowhere);
                 if (sunk) throw new Error(`${sunkWords(sunk)}; ${await outOfWater(bot)}`);
                 if (behind) {
@@ -2218,7 +2237,7 @@ function digOutMovements(bot) {
     return m;
 }
 
-function watchForWayOnFoot(bot, goal, onFoot) {
+function watchForWayOnFoot(bot, goal, onFoot, { whole = false } = {}) {
     // While digging out, look every 1.5 s for a way on foot from where he is now, and walk again
     // (no more digging or building) as soon as one opens.
     let stopped = false, busy = false;
@@ -2227,7 +2246,7 @@ function watchForWayOnFoot(bot, goal, onFoot) {
         busy = true;
         try {
             const r = await searchPath(bot, onFoot, goal, 1500);
-            if (!stopped && r && r.status !== 'noPath' && !bot.interrupt_code) {
+            if (!stopped && r && (whole ? r.status === 'success' : r.status !== 'noPath') && !bot.interrupt_code) {
                 stopped = true;
                 clearInterval(timer);
                 log(bot, `A way on foot opened at ${bot.entity.position.floored()}; walking on from there without digging or building.`);
@@ -3503,7 +3522,14 @@ export async function goToSurface(bot) {
             if (bot.interrupt_code) break;
             log(bot, `Going up to open ground at (${c.x}, ${c.y}, ${c.z}), ${c.y - fy} blocks ${c.y >= fy ? 'up' : 'down'}.`);
             tried.push(`(${c.x}, ${c.y}, ${c.z})`);
+            const was = bot.entity.position.clone();
             await goToPosition(bot, c.x + 0.5, c.y, c.z + 0.5, 1);
+            // A walk that got nowhere: the next spots, near this one, go the same way. Live on 19 Dec at
+            // 11:41 three walks from a cave 68 blocks down each stood still for 30 s.
+            if (bot.entity.position.distanceTo(was) < 2 && Math.abs(c.y - fy) > 8) {
+                const q = bot.entity.position;
+                if (Math.hypot(q.x - (c.x + 0.5), q.z - (c.z + 0.5)) > 2 || q.y < c.y - 0.5) break;
+            }
             // Up on it, not beside it below its edge: live on 1 Dec at 12:59 this said "Reached open
             // ground at (-574, 62, -587)" with him 1.2 blocks lower, still in the pit.
             const q = bot.entity.position;
@@ -4732,6 +4758,11 @@ export async function getOut(bot, timeLimitMs = 60000) {
     // partway 6 times on 30 Nov and 1 Dec, each time only to start it again).
     bot.escaping = (bot.escaping || 0) + 1;
     try {
+        // Deep down, a climb out takes minutes of digging: 60 s ran out partway (19 Dec, 68 blocks down).
+        try {
+            const g = world.getGroundInfo(bot);
+            if (g.depth > 16) timeLimitMs = Math.max(timeLimitMs, 60000 + g.depth * 3000);
+        } catch { /* the default stays */ }
         return await getOutRaw(bot, timeLimitMs);
     } finally {
         bot.escaping--;
@@ -4782,13 +4813,31 @@ async function getOutRaw(bot, timeLimitMs) {
             if (top) ledger.record(bot, 'failed', 'get out', start, 'ground level unknown');
             return false;
         }
-        const targetY = Math.max(ground.land, fp.y + 1);
-        if (targetY - fp.y > 48) {
-            log(bot, `Open ground is ${targetY - fp.y} blocks above you; too far to climb in one go. You are at ${where(start)}.`);
-            if (top) ledger.record(bot, 'failed', 'get out', start, 'open ground too far above');
+        let targetY = Math.max(ground.land, fp.y + 1);
+        // Deeper than one climb: up in legs of at most LEG blocks, reading the ground again after each
+        // (it is read only 48 blocks up). Live on 19 Dec at 11:41 he was 68 blocks down in a cave, and
+        // this said "too far to climb in one go" and gave up.
+        const LEG = 40;
+        for (let leg = 0; targetY - Math.floor(bot.entity.position.y) > LEG && leg < 4 && !bot.interrupt_code; leg++) {
+            const y0 = Math.floor(bot.entity.position.y);
+            log(bot, `Open ground is more than ${LEG} blocks above you; climbing ${LEG} blocks first, to y=${y0 + LEG}.`);
+            const w = await racePath(bot, new pf.goals.GoalY(y0 + LEG), safeMovements(bot), left());
+            if (w || bot.entity.position.y < y0 + LEG - 0.5) {
+                const p = bot.entity.position;
+                log(bot, `Could not climb on (${w || 'stopped short'}). You are at ${where(p)}.${protectedHoldWords(bot)}`);
+                if (top) ledger.record(bot, 'failed', 'get out', p.floored(), w || 'stopped short');
+                return false;
+            }
+            const again = world.getGroundInfo(bot);
+            if (again.land == null) break;
+            targetY = Math.max(again.land, Math.floor(bot.entity.position.y) + 1);
+        }
+        if (targetY - Math.floor(bot.entity.position.y) > LEG) {
+            log(bot, `Open ground is ${targetY - Math.floor(bot.entity.position.y)} blocks above you; too far to climb. You are at ${where(bot.entity.position)}.`);
+            if (top) ledger.record(bot, 'failed', 'get out', bot.entity.position.floored(), 'open ground too far above');
             return false;
         }
-        log(bot, `No open ground to walk to; climbing straight up ${targetY - fp.y} blocks to y=${targetY}.`);
+        log(bot, `No open ground to walk to; climbing straight up ${targetY - Math.floor(bot.entity.position.y)} blocks to y=${targetY}.`);
         const why = await racePath(bot, new pf.goals.GoalY(targetY), safeMovements(bot), left());
         if (!why && !bot.interrupt_code && timeLimitMs >= 30000) await goToSurface(bot);
         if (!why) await lastStep();

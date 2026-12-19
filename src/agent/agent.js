@@ -495,8 +495,8 @@ export class Agent {
 
             // A plan step whose CHECK is in words: the goal turn's reply says CHECK OK or CHECK FAILED
             // first, read and taken out here so it doesn't go to chat (PlanRunner.verdict).
-            if (source === 'system' && this.plan_runner?.verdict) {
-                const judged = this.plan_runner.verdict(res);
+            if (this.plan_runner?.verdict) {
+                const judged = source === 'system' ? this.plan_runner.verdict(res) : this.plan_runner.stripVerdict(res);
                 if (judged !== res && !String(judged).trim()) {
                     this.history.add(this.name, String(res).trim());
                     break; // only the verdict: the autopilot goes on (or stops) from here

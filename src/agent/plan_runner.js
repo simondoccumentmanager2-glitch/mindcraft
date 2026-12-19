@@ -215,10 +215,22 @@ export class PlanRunner {
     // and the autopilot went on to the step that took the template. A goal turn's reply with no word
     // on it counts as not passed. A step stopped that way goes on after CHECK OK in a later reply.
     // Returns the reply without the verdict.
+    // The reply without its CHECK OK or CHECK FAILED, for a reply that is not a goal turn's: the
+    // words never go to chat (live on 19 Dec at 11:46:47 "CHECK FAILED: the cave route..." did).
+    stripVerdict(text) {
+        const t = String(text ?? '');
+        const m = /^\s*CHECK\s+(OK|PASSED|FAILED|NOT\s+OK)\b[\s:.,!-]*/i.exec(t)
+            || /(?<=^|[\s.!?:;,])CHECK\s+(OK|PASSED|FAILED|NOT\s+OK)\b[:.,!-]*\s*/.exec(t);
+        return m ? (t.slice(0, m.index) + t.slice(m.index + m[0].length)).replace(/\s{2,}/g, ' ').trim() : t;
+    }
+
     verdict(text) {
         const t = String(text ?? '');
-        const m = /^\s*CHECK\s+(OK|PASSED|FAILED|NOT\s+OK)\b[\s:.,!-]*/i.exec(t);
-        const rest = m ? t.slice(m[0].length) : t;
+        // First in the reply, or anywhere in it as words of their own (live on 19 Dec at 11:45:37
+        // "...just stone, dripstone and deepslate. CHECK OK. Next is plan step 3..." went to chat).
+        const m = /^\s*CHECK\s+(OK|PASSED|FAILED|NOT\s+OK)\b[\s:.,!-]*/i.exec(t)
+            || /(?<=^|[\s.!?:;,])CHECK\s+(OK|PASSED|FAILED|NOT\s+OK)\b[:.,!-]*\s*/.exec(t);
+        const rest = m ? (t.slice(0, m.index) + t.slice(m.index + m[0].length)).replace(/\s{2,}/g, ' ').trim() : t;
         const good = m ? /^(ok|passed)$/i.test(m[1]) : null;
         const n = this.judging;
         if (n == null) {

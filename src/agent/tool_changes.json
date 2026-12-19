@@ -164,5 +164,15 @@
     "changes": [
       "!explore now says at once when what you look for is not the name of a block, creature or biome (a structure name like \"nether_fortress\" or \"bastion\" can't be seen; look for a block it is made of), or is a biome of another dimension. In the overworld its legs go to the ground of each spot instead of taking a cave down, and it still sees what is underground from there."
     ]
+  },
+  {
+    "id": "fast-play-5",
+    "at": "2026-12-19T11:55:00Z",
+    "changes": [
+      "!getOut now climbs out of a deep cave in stages of 40 blocks (it used to give up when open ground was more than 48 blocks up), and has more time for it when you are deep.",
+      "A walk that stands still on foot for 30 s now digs or builds its way out once, as it does when no way on foot is found at all (in a big cave the search runs out of time before it can tell).",
+      "log(bot, ...) in code now prints every argument, like console.log; before it printed only the first.",
+      "When you carry two of a tool, the tools-worn line names the uses left on the one that wore down."
+    ]
   }
 ]

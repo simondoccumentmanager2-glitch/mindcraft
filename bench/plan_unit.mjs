@@ -94,6 +94,12 @@ for (const [reply, why] of [['CHECK FAILED: no template in this chest.', /judged
 }
 console.log = () => {}; said = r.verdict('CHECK OK, it was fine after all.'); console.log = l;
 ok(!r.failed && r.done.has(1) && said === 'it was fine after all.', 'a later CHECK OK lets the stopped step pass');
+// CHECK OK in the middle of a reply counts too, and is taken out (live 19 Dec 11:45:37 it went to chat).
+a = fakeAgent(['ok', 'ok'], WORDS);
+r = new PlanRunner(a);
+console.log = () => {}; await r.runNext(); await r.runNext(); said = r.verdict('Just stone and dripstone here. CHECK OK. Next is step 2. !inventory'); console.log = l;
+ok(r.done.has(1) && !r.failed && said === 'Just stone and dripstone here. Next is step 2. !inventory', `CHECK OK mid-reply is read and taken out: "${said}"`);
+ok(r.verdict('This CHECKS OK with me.') === 'This CHECKS OK with me.' && r.verdict('I will check ok later') === 'I will check ok later', 'other words are left alone');
 
 // Each step is said in chat, the way a player says what they do next.
 a = fakeAgent(['ok']); a.said = []; a.openChat = (t) => a.said.push(t);
