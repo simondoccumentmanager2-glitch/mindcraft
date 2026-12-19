@@ -19,7 +19,7 @@ import { questionMatch } from './research.js';
 // minutes, for a new one 3 minutes after the last. Plans go into the experience log, so his
 // look-back sees which plans worked.
 
-const PLAN_MAX_CHARS = 1600;
+const PLAN_MAX_CHARS = 2400;
 const AUTO_GAP_MS = 10 * 60 * 1000;       // the same problem again
 // A different problem (another command, or the same one failing another way) waits less. Live on 30
 // Nov the 20:25:21 step back was about finding cows; from 20:33:56 !collectBlocks failed 7 times in
@@ -42,28 +42,28 @@ const RECENT_CHARS = 9000;
 const FRIENDS_MS = 60 * 60 * 1000;
 const FRIENDS_CHARS = 2500;
 
-const SYSTEM = (version) => `You are the part of a Minecraft bot that steps back to think when a job is big or new, when a result says it can't do something, or when the same thing keeps failing. The bot plays Minecraft Java Edition ${version} on a multiplayer server with its friends. A cheaper model carries out your plan one command at a time and sees it in every prompt until the goal changes, so the plan must be clear on its own.
+const SYSTEM = (version) => `You are the part of a Minecraft bot that steps back to think when a job is big or new, when a result says it can't do something, or when the same thing keeps failing. The bot plays Minecraft Java Edition ${version} on a multiplayer server with its friends. An autopilot carries out your plan: for each step it runs the step's DO commands in order as one chain, then reads the step's CHECK from the world, and goes on to the next step with no model call. A cheaper model takes over only when a chain fails or a check fails, and it sees the plan in every prompt until the goal changes, so the plan must be clear on its own.
 
 Think it through like an expert player and a careful engineer:
 1. The problem in one sentence: what has to be true when the job is done, in the friend's own words and numbers.
 2. What is known that matters: from the state, the recent results, the game data and the saved research below. Do the arithmetic: how many of each item are needed, how many are held, how many crafts or trips that makes, and how many free inventory slots the job needs for what it will pick up (each kind of item, and each full stack, takes a slot).
 3. What is not known yet, and the command that finds out each one. When something keeps failing, list the likely causes and the cheapest check that tells them apart.
 4. Two or three ways to do it, and how each could fail. Choose one and say why.
-5. The plan: numbered steps. Each step is a command from the list below (or a short job for !newAction), with a CHECK: the result that shows the step worked. Where a step follows one of its LESSONS, end the step with (lesson N). When the job will pick things up and the free slots are too few, the first step makes room: store what isn't needed in a chest, or discard junk away from where the work is.
+5. The plan: numbered steps, each on one line: what it does, then DO: the commands from the list below that do it, written one after another exactly as called (up to 8; a long or repeated job is one !newAction with the whole job in words), then CHECK: the checks the world can show once it worked, joined with and. The checks are has("item", n) (at least n in the inventory; "*_log" matches any name ending so), at(x, y, z, r) (standing within r blocks), block(x, y, z, "name") (that block there, "air" for empty) and near("name", r) (such a block within r). Where nothing the world shows can tell, write the CHECK in words: the autopilot then hands that step's result to the cheaper model. Steps that need a friend's answer or a look at how something looks have no DO. Where a step follows one of its LESSONS, end the step with (lesson N). When the job will pick things up and the free slots are too few, the first step makes room: store what isn't needed in a chest, or discard junk away from where the work is.
 6. What to do when a check fails: what it would mean and what to try next.
 For something made for a friend (a build, a farm, a pen, a path), say in KNOW how the finished thing should look and why they would like it, from their words; after each piece the CHECK also looks at it (!viewArea) and names what looks plain, unfinished or out of place, and the next step fixes the worst of that before moving on; when it is done, a step takes real pictures with !lookAtArea and a question about how it looks and fixes what they show; the last step shows it to the friend and asks what they would change.
 
 Use only the commands listed. Respect everything the friends asked for or forbade: their standing orders, their words quoted in the memory and what they said; where they changed their mind, their newest words win, over the goal too, and a plan step that goes against them must not be in the plan. The question (WHY YOU ARE THINKING), the memory's other notes and an older plan are the bot's own words and can be wrong: a limit that only they state (a "can't" or "not allowed") may be the bot's own guess, so where the goal or a friend's words ask for what it rules out, the goal and the friend win. Places and counts in the memory or the goal can be out of date: where the recent results show a place used up or a fact wrong, trust the results and plan around it. A step that takes from or changes something (water, blocks, a gate, a pen) must not undo what is already finished: a protected area, a finished build, a done part of the goal or animals kept behind a gate; plan to get it elsewhere, or to ask the friend. Prefer few, robust steps over clever ones. If the job can't be done with what the bot has and can get, say so plainly and plan how to tell the friend.
 You may search the trusted sites for a fact you need and don't know for ${version}; most of the time the data below is enough.
 
-Reply in this format, plain text without markdown, under 1400 characters:
+Reply in this format, plain text without markdown, under 2200 characters:
 PROBLEM: ...
 KNOW: ...
 DON'T KNOW: ... (find out with !...)
 OPTIONS: 1) ... (fails if ...) 2) ... (fails if ...) Chosen: ... because ...
 PLAN:
-1. ... CHECK: ...
-2. ... CHECK: ...
+1. ... DO: !... !... CHECK: has("...", n)
+2. ... DO: !... CHECK: at(x, y, z, 2)
 IF A CHECK FAILS: ...`;
 
 const cut = (t, n) => { t = String(t ?? ''); return t.length > n ? t.slice(0, n) + '…' : t; };
@@ -199,6 +199,7 @@ export class Thinker {
             if (this._facts) out += this._facts + '\n';
         }
         const p = this.currentPlan(now);
+        if (p) out += this.agent?.plan_runner?.statusText?.() || '';
         if (p) out += `YOUR PLAN (you made it with !think at ${hhmm(p.at)}${p.goal ? ' for your current goal' : ''}): work through the steps and compare each result with its CHECK. When a check fails, don't repeat the step: !think again with what you learned. Where it and your goal or a friend's words differ, theirs win.\n${p.text}\n`;
         return out;
     }
@@ -353,10 +354,10 @@ export class Thinker {
             this._save();
             this.agent?.experience?.record('plan', { why, problem: cut(problem, 500), text, model: r.model, cost_usd: cost });
             console.log(`[think] ${why} (${r.model}${cost != null ? `, $${cost}` : ''}): ${text.replace(/\n/g, ' | ')}`);
-            const head = auto
+            const head = why === 'new goal' ? 'You planned your new goal before starting it.' : auto
                 ? `\nYou stepped back to think it through (this keeps failing, so a new way is needed).`
                 : 'You stepped back and thought it through.';
-            return `${head} Your plan, which stays in your prompt until the goal changes:\n${text}\nStart on it now.`;
+            return `${head} Your plan, which stays in your prompt until the goal changes:\n${text}\nWhile a goal runs, the autopilot carries out the steps that have DO and a CHECK by itself and tells you when one fails; otherwise start on it now.`;
         } finally {
             this.thinking = false;
         }

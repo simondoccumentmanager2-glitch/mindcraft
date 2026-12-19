@@ -18,6 +18,8 @@ import { MemoryBank } from './memory_bank.js';
 import { WayBack } from './way_back.js';
 import { discardNote } from './discard_check.js';
 import { SelfPrompter } from './self_prompter.js';
+import { PlanRunner } from './plan_runner.js';
+import * as world from './library/world.js';
 import convoManager from './conversation.js';
 import { handleTranslation, handleEnglishTranslation } from '../utils/translator.js';
 import { addBrowserViewer } from './vision/browser_viewer.js';
@@ -88,6 +90,8 @@ export class Agent {
         this.reflection = new Reflection(this);
         this.research = new Research(this);
         this.thinker = new Thinker(this);
+        this.plan_runner = new PlanRunner(this); // runs a plan's checked steps with no model call (plan_runner.js)
+        this.findBlock = (bot, name, r) => { try { return world.getNearestBlock(bot, name, r); } catch { return null; } };
         this.orders = new StandingOrders(this); // what friends told him to always or never do, kept across restarts
         this.updates = new CodeUpdates(this); // when the code behind his tools changed, so old "X fails" notes get re-checked
         // What changed in his tools since he last played (tool_changes.json): on the TOOLS UPDATED line
@@ -469,6 +473,7 @@ export class Agent {
             if (checkInterrupt()) break;
             let history = this.history.getHistory();
             let res = await this.prompter.promptConvo(history);
+            if (this.pace) this.pace.replies++;
 
             console.log(`${this.name} full response to ${source}: ""${res}""`);
 
@@ -676,6 +681,7 @@ export class Agent {
 
                 // A goal set in answer to a friend keeps their own words with it (SelfPrompter.noteOrigin).
                 if (command_name === '!goal' && !self_prompt && !from_other_bot) this.self_prompter.noteOrigin(source, message);
+                if (this.pace) this.pace.commands++;
                 let execute_res = await executeCommand(this, res);
                 this.thinker?.noteCommand?.(command_name); // a step back waits until he has worked on his plan (Thinker.notThroughText)
 
@@ -723,20 +729,24 @@ export class Agent {
     // send the rest again. A step that fails stops the chain. Returns the last step's result.
     async runChainRest(rest, checkInterrupt, self_prompt) {
         let last;
+        this.last_chain_stopped = false;
         for (let k = 0; k < rest.length; k++) {
             const step = rest[k];
             const later = rest.slice(k);
             if (checkInterrupt()) {
                 this.history.add('system', chainSkipNote(later, this.interruptWhy(self_prompt)));
+                this.last_chain_stopped = true;
                 break;
             }
             const note = this.chainHold(step.name, step.text);
             if (note) {
                 console.log('[chain] stopped before', step.text, 'to show a note');
                 this.history.add('system', note + '\n' + chainSkipNote(later, `a note came up before ${step.name}`));
+                this.last_chain_stopped = true;
                 break;
             }
             if (isAction(step.name)) this.self_prompter.handleUserPromptedCmd(self_prompt, true);
+            if (this.pace) this.pace.commands++;
             const r = await executeCommand(this, step.text);
             this.thinker?.noteCommand?.(step.name);
             console.log(`[chain] step ${k + 2}:`, step.text, 'and got:', r);
@@ -744,6 +754,7 @@ export class Agent {
             last = r ?? last;
             if (r === undefined || chainStopped(r)) {
                 this.history.add('system', chainSkipNote(rest.slice(k + 1), `${step.name} did not work out`));
+                this.last_chain_stopped = true;
                 break;
             }
         }
@@ -935,10 +946,23 @@ export class Agent {
         this.bot.emit('idle');
     }
 
+    // Every 15 minutes, one "[pace]" line: chat replies, commands run, plan steps the autopilot ran and
+    // spend in that time. Commands per reply is the number that says whether he plans ahead or thinks
+    // before every step (1 Dec: about 0.7).
+    paceTick(now = Date.now()) {
+        const p = (this.pace ||= { since: now, replies: 0, commands: 0, auto_steps: 0, usd0: this.experience?.spendNow?.() ?? null });
+        if (now - p.since < 15 * 60 * 1000) return;
+        const usd1 = this.experience?.spendNow?.() ?? null;
+        const usd = p.usd0 != null && usd1 != null ? ` $${(usd1 - p.usd0).toFixed(2)},` : '';
+        console.log(`[pace] last ${Math.round((now - p.since) / 60000)} min:${usd} ${p.replies} replies, ${p.commands} commands (${p.replies ? (p.commands / p.replies).toFixed(1) : '-'} per reply), ${p.auto_steps} plan steps by the autopilot`);
+        this.pace = { since: now, replies: 0, commands: 0, auto_steps: 0, usd0: usd1 };
+    }
+
     async update(delta) {
         try { this.way_back?.tick(); } catch (err) { console.log('[places] way back failed:', err?.message || err); }
         await this.bot.modes.update();
         this.self_prompter.update(delta);
+        this.paceTick();
         this.updates?.tick(delta); // play time on this code (code_updates.js)
         await this.checkTaskDone();
     }

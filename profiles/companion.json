@@ -39,7 +39,7 @@
     "research": {
         "sites": ["minecraft.wiki", "minecraft.net", "bugs.mojang.com", "docs.papermc.io", "github.com/PrismarineJS", "prismarinejs.github.io", "gaming.stackexchange.com", "digminecraft.com"],
         "web_per_day": 20,
-        "think_per_day": 12,
+        "think_per_day": 24,
         "effort": "low",
         "think_effort": "medium"
     },

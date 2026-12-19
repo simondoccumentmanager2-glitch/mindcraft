@@ -217,6 +217,20 @@ export class SelfPrompter {
             if (this.pauseForBudget()) break;
             if (this.pauseForNoProgress()) break;
             if (await this.waitForAnswer()) continue;
+            // A new goal is planned first by the strong model, once, so the autopilot can carry it
+            // out step by step (plan_runner.js) instead of the chat model choosing every command.
+            await this.planFirst();
+            // A plan's next checked step runs by itself, with no model call (plan_runner.js).
+            const runner = this.agent.plan_runner;
+            if (runner) {
+                const find = this.agent.findBlock;
+                runner.recheckFailed(find);
+                if (await runner.runNext(() => this.interrupt, find)) {
+                    no_command_count = 0;
+                    await new Promise(r => setTimeout(r, 500));
+                    continue;
+                }
+            }
             const msg = `You are self-prompting with the goal: '${this.prompt}'. Your next response MUST contain a command with this syntax: !commandName. Respond:`;
             
             let used_command = await this.agent.handleMessage('system', msg, -1);
@@ -243,6 +257,22 @@ export class SelfPrompter {
         console.log('self prompt loop stopped')
         this.loop_active = false;
         this.interrupt = false;
+    }
+
+    // Once per goal: when it has no plan yet, step back (!think) on how to get it done. The step back
+    // keeps its own limits (a day's count, budget room, the gap between automatic ones), and says
+    // nothing when one of them stops it; the goal then runs as before.
+    async planFirst() {
+        const t = this.agent.thinker;
+        const goal = String(this.prompt || '').trim();
+        if (!t?.stepBack || !goal || this.planned_goal === goal || t.currentPlan?.()) return;
+        this.planned_goal = goal;
+        try {
+            const text = await t.stepBack(`How to get the goal done: ${goal}`, { auto: true, why: 'new goal', key: 'goal:' + goal });
+            if (text) this.agent.history?.add?.('system', text);
+        } catch (err) {
+            console.warn('[goal] planning first failed:', err?.message || err);
+        }
     }
 
     // He asked a friend something and they haven't answered: the goal loop waits for the answer (up to
