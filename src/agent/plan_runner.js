@@ -252,7 +252,7 @@ export class PlanRunner {
         await a.runChainRest(chain, checkInterrupt, true, { auto: true });
         if (checkInterrupt() || this.failed?.kind === 'death') return true; // a death during the step: noteDeath said why
         if (a.last_chain_stopped) {
-            this.failed = { n: step.n, why: 'its commands did not all work (see the results above)', kind: 'chain', pre_ok };
+            this.failed = { n: step.n, why: 'its commands did not all work (see the results above)', kind: 'chain', pre_ok, next_ok: this._nextHolds(step.n, findBlock) };
             a.history.add('system', `AUTOPILOT stopped at step ${step.n}: its commands did not all work. Read the results above and decide what to do.`);
             console.log(`[plan] step ${step.n} stopped: a command failed`);
             return true;
@@ -260,7 +260,7 @@ export class PlanRunner {
         const reads = step.checks.map(c => readCheck(a.bot, c, findBlock));
         const bad = reads.filter(r => !r.ok);
         if (bad.length) {
-            this.failed = { n: step.n, why: `CHECK failed: ${bad.map(r => r.said).join('; ')}`, kind: 'check', pre_ok };
+            this.failed = { n: step.n, why: `CHECK failed: ${bad.map(r => r.said).join('; ')}`, kind: 'check', pre_ok, next_ok: this._nextHolds(step.n, findBlock) };
             a.history.add('system', `AUTOPILOT: step ${step.n} ran, but its CHECK failed (read from the world): ${bad.map(r => r.said).join('; ')}. Decide what to do.`);
             console.log(`[plan] step ${step.n} check failed: ${bad.map(r => r.said).join('; ')}`);
             return true;
@@ -296,18 +296,41 @@ export class PlanRunner {
         console.log(`[plan] he died: the autopilot stops at step ${step.n} until a new plan`);
     }
 
+    // Whether the next step after n already holds its check (readable, nothing in words).
+    _nextHolds(n, findBlock = null) {
+        try {
+            const plan = this.agent.thinker?.currentPlan?.();
+            const s = plan && autoSteps(plan.text).find(x => x.n > n && !this.done.has(x.n));
+            return !!(s && s.checks.length && !s.words && s.checks.every(c => readCheck(this.agent.bot, c, findBlock).ok));
+        } catch { return false; }
+    }
+
     // The chat model fixed what stopped the autopilot: once that step's check passes, go on.
     recheckFailed(findBlock = null) {
         if (!this.failed) return;
         if (this.failed.kind === 'death') return; // only a new plan goes on after a death
-        // After a stopped chain, checks that already held before the step can't show the rest got done.
-        if (this.failed.kind === 'chain' && this.failed.pre_ok) return;
         const plan = this.agent.thinker?.currentPlan?.();
-        const step = plan && autoSteps(plan.text).find(s => s.n === this.failed.n);
-        if (!step || !step.checks.length || step.words) return;
-        if (step.checks.every(c => readCheck(this.agent.bot, c, findBlock).ok)) {
+        const steps = plan ? autoSteps(plan.text) : [];
+        const holds = (s) => s && s.checks.length && !s.words && s.checks.every(c => readCheck(this.agent.bot, c, findBlock).ok);
+        const step = steps.find(s => s.n === this.failed.n);
+        // After a stopped chain, checks that already held before the step can't show the rest got done.
+        if (step && !(this.failed.kind === 'chain' && this.failed.pre_ok) && holds(step)) {
             console.log(`[plan] step ${step.n} now passes its check; the autopilot goes on`);
             this.done.add(step.n);
+            this.failed = null;
+            this._save();
+            return;
+        }
+        // The chat model has done the next step itself (its check, read from the world, holds now): the
+        // plan has moved past the stopped one, so the autopilot goes on from there. Live on 19 Dec from
+        // 10:47:38 step 1 (free 8 slots) stayed stopped while he got the obsidian of step 2 and walked
+        // the trip of step 3 by himself, one chat reply per leg, and the autopilot ran nothing.
+        // Only a check that did not hold when the step stopped shows that something was done since.
+        const after = steps.find(s => s.n > this.failed.n && !this.done.has(s.n));
+        if (after && !this.failed.next_ok && holds(after)) {
+            console.log(`[plan] step ${after.n} already holds its CHECK (${after.raw_check}), so the plan has moved past stopped step ${this.failed.n}; the autopilot goes on`);
+            this.agent.history?.add?.('system', `AUTOPILOT: step ${after.n}'s CHECK holds now (${after.raw_check}), so your plan has moved past step ${this.failed.n}; the autopilot goes on with the next steps.`);
+            for (const s of steps) if (s.n <= after.n) this.done.add(s.n);
             this.failed = null;
             this._save();
         }

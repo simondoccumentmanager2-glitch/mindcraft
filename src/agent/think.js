@@ -19,7 +19,31 @@ import { questionMatch } from './research.js';
 // minutes, for a new one 3 minutes after the last. Plans go into the experience log, so his
 // look-back sees which plans worked.
 
-const PLAN_MAX_CHARS = 2400;
+const PLAN_MAX_CHARS = 2800;
+
+// A step back's answer cut to fit his prompt, keeping its PLAN whole: the thinking before it (PROBLEM,
+// KNOW, OPTIONS) goes first, whole lines from its end, and only a plan too long by itself loses its last
+// steps, at a step's end. Live on 19 Dec at 10:47:33 a 2,400-character cut of the whole answer ended
+// inside step 3 ("DO:…"), so steps 3 on (the trip, the portal, the bastion) never reached the autopilot.
+export function fitPlan(text, max = PLAN_MAX_CHARS) {
+    const t = String(text || '').trim();
+    if (t.length <= max) return t;
+    const at = t.search(/^\s*PLAN:/m);
+    const lines = (s) => s.split('\n');
+    const fill = (ls, room) => { const out = []; let n = 0; for (const l of ls) { if (n + l.length + 1 > room) break; out.push(l); n += l.length + 1; } return out; };
+    if (at < 0) return fill(lines(t), max - 2).join('\n') + '\n…';
+    const head = t.slice(0, at).trim(), plan = t.slice(at).trim();
+    if (plan.length + 2 <= max) {
+        const room = max - plan.length - 2;
+        const hl = head ? fill(lines(head), room) : [];
+        // The line that did not fit, cut to the room left (a long KNOW line is worth its first part).
+        const used = hl.reduce((n, l) => n + l.length + 1, 0), next = head ? lines(head)[hl.length] : null;
+        if (next && room - used > 80) hl.push(next.slice(0, room - used - 2).trimEnd() + '…');
+        return (hl.length ? hl.join('\n') + '\n' : '') + plan;
+    }
+    const kept = fill(lines(plan), max - 60);
+    return kept.join('\n') + '\n(The rest of the plan was cut: it was too long. !think again when you get there.)';
+}
 const AUTO_GAP_MS = 10 * 60 * 1000;       // the same problem again
 // A different problem (another command, or the same one failing another way) waits less. Live on 30
 // Nov the 20:25:21 step back was about finding cows; from 20:33:56 !collectBlocks failed 7 times in
@@ -56,7 +80,7 @@ For something made for a friend (a build, a farm, a pen, a path), say in KNOW ho
 Use only the commands listed. Respect everything the friends asked for or forbade: their standing orders, their words quoted in the memory and what they said; where they changed their mind, their newest words win, over the goal too, and a plan step that goes against them must not be in the plan. The question (WHY YOU ARE THINKING), the memory's other notes and an older plan are the bot's own words and can be wrong: a limit that only they state (a "can't" or "not allowed") may be the bot's own guess, so where the goal or a friend's words ask for what it rules out, the goal and the friend win. Places and counts in the memory or the goal can be out of date: where the recent results show a place used up or a fact wrong, trust the results and plan around it. A step that takes from or changes something (water, blocks, a gate, a pen) must not undo what is already finished: a protected area, a finished build, a done part of the goal or animals kept behind a gate; plan to get it elsewhere, or to ask the friend. Prefer few, robust steps over clever ones. If the job can't be done with what the bot has and can get, say so plainly and plan how to tell the friend.
 You may search the trusted sites for a fact you need and don't know for ${version}; most of the time the data below is enough.
 
-Reply in this format, plain text without markdown, under 2200 characters:
+Reply in this format, plain text without markdown, under 2400 characters, with PROBLEM, KNOW, DON'T KNOW and OPTIONS short (a line or two each), so the PLAN has the room:
 PROBLEM: ...
 KNOW: ...
 DON'T KNOW: ... (find out with !...)
@@ -347,7 +371,7 @@ export class Thinker {
             if (followed.length && this.agent?.learning?.noteLessonsUsed?.(followed, now))
                 console.log(`[think] the plan follows ${followed.length} lesson(s): ${followed.map(l => `"${cut(l.text, 80)}"`).join(', ')}`);
             const plain = stripCitations(r.text);
-            const text = plain.length > PLAN_MAX_CHARS ? plain.slice(0, PLAN_MAX_CHARS) + '…' : plain;
+            const text = fitPlan(plain, PLAN_MAX_CHARS);
             this.plan = { text, at: new Date(now).toISOString(), goal: this.goal(), why, problem: cut(problem, 400), model: r.model, cost_usd: cost };
             this.ran = [];
             this._save();

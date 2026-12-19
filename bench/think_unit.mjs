@@ -7,7 +7,8 @@ import { findNames, factsFor, gameFactsText, briefFactsText } from '../src/agent
 import { Claude, finalText, sourcesOf } from '../src/models/claude.js';
 import { SpendTracker } from '../src/models/spend_tracker.js';
 import { Research, questionMatch } from '../src/agent/research.js';
-import { Thinker, planSteps, lessonsCited, stripCitations } from '../src/agent/think.js';
+import { Thinker, planSteps, lessonsCited, stripCitations, fitPlan } from '../src/agent/think.js';
+import { autoSteps } from '../src/agent/plan_runner.js';
 import { looksFailed, repeatNote } from '../src/agent/learning.js';
 import { describe } from '../src/agent/reflection.js';
 await import('../src/agent/commands/index.js'); // first, as the agent loads them (actions.js and queries.js import each other through it)
@@ -480,6 +481,22 @@ ok(describe({ t: '2026-11-30T19:10:00Z', kind: 'plan', why: 'asked', model: 'cla
     ok(used.length === 1 && used[0] === DISCARD, 'the lesson the plan followed is counted');
     ok(!said.includes('(lesson 2)') && said.includes('1. !discard("leaf_litter", 57) here, then walk 8 blocks. CHECK: 1 free slot') && !tl.T.plan.text.includes('(lesson'),
         'and the plan he keeps has no lesson numbers');
+}
+
+// A long answer keeps its PLAN whole (live 19 Dec 10:47:33: a cut of the whole answer at 2,400 ended
+// inside step 3, and steps 3 on never reached the autopilot).
+{
+    const head = 'PROBLEM: get the template.\nKNOW: ' + 'lots of facts. '.repeat(200) + '\nDON\'T KNOW: where.\nOPTIONS: 1) a 2) b Chosen: 1';
+    const steps = [1, 2, 3, 4, 5, 6].map(n => `${n}. Step ${n} DO: !goToCoordinates(${n}, 64, ${n}, 1) CHECK: at(${n}, 64, ${n}, 2)`).join('\n');
+    const long = `${head}\nPLAN:\n${steps}\nIF A CHECK FAILS: think again`;
+    const fit = fitPlan(long, 2800);
+    ok(long.length > 2800 && fit.length <= 2800, `a long answer is cut to fit (${long.length} -> ${fit.length})`);
+    ok(autoSteps(fit).length === 6 && fit.includes('IF A CHECK FAILS'), 'all 6 steps and the fallback stay whole');
+    ok(fit.startsWith('PROBLEM: get the template.'), 'the thinking before the plan is what gets shorter, from its end');
+    const huge = 'PLAN:\n' + Array.from({ length: 60 }, (_, i) => `${i + 1}. Step DO: !inventory CHECK: has("dirt", ${i + 1})`).join('\n');
+    const cutPlan = fitPlan(huge, 2800);
+    ok(cutPlan.length <= 2800 && /The rest of the plan was cut/.test(cutPlan) && autoSteps(cutPlan).every(s => /^has\(/.test(s.raw_check || '') || s.checks.length), 'a plan too long by itself loses whole steps at the end, and says so');
+    ok(fitPlan('PLAN:\n1. a DO: !stats CHECK: has("x", 1)', 2800) === 'PLAN:\n1. a DO: !stats CHECK: has("x", 1)', 'a short answer is kept as it is');
 }
 
 console.log(bad ? `\n${bad} problem(s)` : '\nAll think checks passed');

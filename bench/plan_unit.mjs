@@ -181,5 +181,31 @@ ok(!r.failed && r.done.has(1), 'once the check passes, the autopilot goes on');
     ok(fresh && !r.failed && r.done.has(1), 'a new plan: the autopilot goes on with it');
 }
 
+// A stopped step the chat model got past: the next step's check holds, so the autopilot goes on
+// (live from 10:47:38 step 1 stayed stopped while he did steps 2 and 3 himself).
+{
+    const PAST = `PLAN:
+1. Free slots DO: !discard("dirt", 5) CHECK: free(40)
+2. Get logs DO: !collectBlocks("oak_log", 4) CHECK: has("oak_log", 7)
+3. Walk DO: !goToCoordinates(10, 64, 10, 1) CHECK: at(10, 64, 10, 2)`;
+    a = fakeAgent(['ok', 'ok'], PAST);
+    r = new PlanRunner(a);
+    console.log = () => {}; await r.runNext(); console.log = l;
+    ok(r.failed?.n === 1 && r.failed.kind === 'check', 'step 1 stopped: too few free slots');
+    console.log = () => {}; r.recheckFailed(); console.log = l;
+    ok(r.failed?.n === 1, 'nothing done since: it stays stopped');
+    bot.inventory.items = () => [{ name: 'oak_log', count: 7 }];
+    console.log = () => {}; const go = r.ready(); console.log = l;
+    ok(go && !r.failed && r.done.has(1) && r.done.has(2) && !r.done.has(3), 'he got the logs himself (step 2 holds): the plan moved past step 1, step 3 is next');
+    console.log = () => {}; await r.runNext(); console.log = l;
+    ok(r.done.has(3) && a.ran.at(-1).startsWith('!goToCoordinates'), 'and the autopilot runs step 3');
+    // A next step whose check already held when the step stopped shows nothing: it stays stopped.
+    a = fakeAgent(['ok'], PAST);
+    bot.inventory.items = () => [{ name: 'oak_log', count: 7 }];
+    r = new PlanRunner(a);
+    console.log = () => {}; await r.runNext(); r.recheckFailed(); console.log = l;
+    ok(r.failed?.n === 1 && r.failed.next_ok === true, 'step 2 held already when step 1 stopped: no sign of progress, it stays stopped');
+}
+
 console.log(bad ? `${bad} BAD` : 'all ok');
 process.exit(bad ? 1 : 0);
