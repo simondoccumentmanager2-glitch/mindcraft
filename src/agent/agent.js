@@ -58,6 +58,14 @@ export function chainStopped(text) {
     return failedResult(t) || /NOT fully done|!!Code threw exception|does not exist|was given \d+ args|did not run|was stopped partway|Action failed|Error:/i.test(t);
 }
 
+// An action's result that says it found nothing to work with or on, though no RESULT CHECK failed:
+// later steps planned on it working don't run. Live on 19 Dec at 10:24 a plan step's putInChest of
+// items no longer held said "You do not have any ..." and the chain went on as if it worked. Only for
+// actions: a look-up that finds nothing is a fine result.
+export function softFailed(text) {
+    return /\b(You do not have any|You don't have any|Could not find|Couldn't find|There is no|No \w+ (?:nearby|found|to collect))\b/i.test(String(text ?? ''));
+}
+
 function chainSkipNote(rest, why) {
     if (!rest.length) return '';
     return `CHAIN STOPPED: ${why}, so the rest of your chain did not run: ${rest.map(c => c.text).join(' ')}. Nothing of it was done. Read the result above and plan again.`;
@@ -661,7 +669,7 @@ export class Agent {
                     const said = res.substring(0, res.indexOf(command_name)).trim().length > 0;
                     this.history.add('system', said && ACK_COMMANDS.has(command_name) ? execute_res + NO_REPEAT_NOTE : execute_res);
                     if (chain.length > 1) {
-                        if (chainStopped(execute_res))
+                        if (chainStopped(execute_res) || (isAction(command_name) && softFailed(execute_res)))
                             this.history.add('system', chainSkipNote(chain.slice(1), `${command_name} did not work out`));
                         else
                             execute_res = (await this.runChainRest(chain.slice(1), checkInterrupt, self_prompt)) ?? execute_res;
@@ -675,6 +683,12 @@ export class Agent {
                 }
                 else
                     break;
+                // While a goal runs, a reply that leaves the plan's next checked step ready ends the
+                // chat model's turn, so the autopilot goes on with it (PlanRunner.ready).
+                if (self_prompt && source === 'system' && this.self_prompter.isActive() && this.plan_runner?.ready?.(this.findBlock)) {
+                    console.log('[plan] the autopilot takes the plan back after this reply');
+                    break;
+                }
             }
             else { // conversation response
                 this.history.add(this.name, res);
@@ -718,7 +732,7 @@ export class Agent {
             console.log(`[chain] step ${k + 2}:`, step.text, 'and got:', r);
             if (r) this.history.add('system', r);
             last = r ?? last;
-            if (r === undefined || chainStopped(r)) {
+            if (r === undefined || chainStopped(r) || (isAction(step.name) && softFailed(r))) {
                 this.history.add('system', chainSkipNote(rest.slice(k + 1), `${step.name} did not work out`));
                 this.last_chain_stopped = true;
                 break;

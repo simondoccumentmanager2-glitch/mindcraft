@@ -27,11 +27,26 @@ ok(!readCheck(bot, { fn: 'has', args: ['oak_log', '4'] }).ok, 'has: too few');
 ok(readCheck(bot, { fn: 'block', args: ['1', '64', '1', 'air'] }).ok && readCheck(bot, { fn: 'block', args: ['1', '63', '1', 'grass_block'] }).ok, 'block: read from the world');
 ok(!readCheck(bot, { fn: 'near', args: ['crafting_table', '8'] }, () => null).ok, 'near: none found');
 
-// The runner with a fake agent.
+// The runner with a fake agent in a small world: he starts 28 blocks from the trees with 3 logs, a
+// walk takes him to the spot, a collect adds what it collects, and a 'fail' result changes nothing.
 function fakeAgent(results, planText = PLAN, plan_at = new Date(Date.now() - 1000).toISOString()) {
+    let inv = [{ name: 'oak_log', count: 3 }];
+    bot.entity.position = new Vec3(30, 64, 30);
+    bot.inventory.items = () => inv;
     const a = { bot, history: { added: [], add(_, t) { this.added.push(t); } }, last_player_message: { time: 0 },
         thinker: { currentPlan: () => ({ text: planText, at: plan_at }) }, ran: [] };
-    a.runChainRest = async (chain) => { a.ran.push(chain.map(c => c.text).join(' ')); a.last_chain_stopped = results.shift() === 'fail'; };
+    a.runChainRest = async (chain) => {
+        a.ran.push(chain.map(c => c.text).join(' '));
+        const fail = results.shift() === 'fail';
+        a.last_chain_stopped = fail;
+        if (fail) return;
+        for (const c of chain) {
+            let m = /^!goToCoordinates\((-?[\d.]+), (-?[\d.]+), (-?[\d.]+)/.exec(c.text);
+            if (m) bot.entity.position = new Vec3(Number(m[1]), Number(m[2]), Number(m[3]));
+            m = /^!collectBlocks\("(\w+)", (\d+)\)/.exec(c.text);
+            if (m) inv = [...inv, { name: m[1], count: Number(m[2]) }];
+        }
+    };
     return a;
 }
 const l = console.log; console.log = () => {};
@@ -40,7 +55,7 @@ let r = new PlanRunner(a);
 await r.runNext(); console.log = l;
 ok(r.done.has(1) && a.ran.length === 1, 'step 1 ran and its check passed');
 console.log = () => {}; await r.runNext(); console.log = l;
-ok(r.done.has(2) && !r.failed && a.ran.length === 2, 'step 2 ran with no model call; its check read 5 logs from the world');
+ok(r.done.has(2) && !r.failed && a.ran.length === 2, 'step 2 ran with no model call; its check read 7 logs from the world');
 a = fakeAgent(['fail']);
 r = new PlanRunner(a);
 console.log = () => {}; await r.runNext(); console.log = l;
@@ -57,7 +72,7 @@ ok(resumed && r.done.has(1), 'after that one turn the autopilot goes on with the
 // A CHECK in words: the step runs, then the chat model gets one turn to judge it, then it goes on.
 const WORDS = `PLAN:
 1. Look at the build DO: !viewArea(0, 60, 0, 10, 70, 10) CHECK: the walls look finished
-2. Take stock DO: !inventory CHECK: at(10, 64, 10, 2)`;
+2. Walk over DO: !goToCoordinates(10, 64, 10, 1) CHECK: at(10, 64, 10, 2)`;
 a = fakeAgent(['ok', 'ok'], WORDS);
 r = new PlanRunner(a);
 console.log = () => {}; await r.runNext(); console.log = l;
@@ -92,19 +107,18 @@ ok(st2[1].checks.every(c => readCheck(bot2, c).ok), 'free, dimension (nether = t
 ok(!readCheck(bot2, { fn: 'night', args: [] }).ok && !readCheck(bot2, { fn: 'free', args: ['8'] }).ok, 'night and too few free slots fail');
 ok(st2[2].words === 'the bastion position is known', 'a CHECK partly in words keeps the words for the chat model');
 
-// A stopped chain whose check already held before the step does not count as done later (live on
-// 19 Dec at 10:08:31 a step's has("netherrack", 60) held before its discards ran).
+// A step whose checks already hold is done already: skipped, with no command run (live on 19 Dec
+// at 10:24, after a restart the plan began again at step 1).
 const GUARD = `PLAN:
-1. Make room DO: !discard("gravel", 10) !discard("netherrack", 200) CHECK: has("*_log", 4)
-2. Next DO: !inventory CHECK: at(10, 64, 10, 2)`;
-a = fakeAgent(['fail'], GUARD);
+1. Have logs DO: !collectBlocks("oak_log", 3) CHECK: has("*_log", 3)
+2. Next DO: !goToCoordinates(10, 64, 10, 1) CHECK: at(10, 64, 10, 2)`;
+a = fakeAgent(['ok'], GUARD);
 r = new PlanRunner(a);
 console.log = () => {}; await r.runNext(); console.log = l;
-r.recheckFailed();
-ok(r.failed?.n === 1, 'a stopped step whose check held before it is not counted done by a recheck');
+ok(r.done.has(1) && r.done.has(2) && a.ran.length === 1 && a.ran[0].startsWith('!goToCoordinates'), 'a step that already holds its check is skipped; the next one runs');
 // A step whose check fails can pass on a recheck once the chat model fixes it.
 const FIX = `PLAN:
-1. Get logs DO: !collectBlocks("oak_log", 1) CHECK: has("oak_log", 4)
+1. Get logs DO: !inventory CHECK: has("oak_log", 4)
 2. Next DO: !inventory CHECK: at(10, 64, 10, 2)`;
 a = fakeAgent(['ok'], FIX);
 r = new PlanRunner(a);
@@ -118,13 +132,37 @@ ok(!r.failed && r.done.has(1), 'once the check passes, the autopilot goes on');
 {
     const { mkdtempSync } = await import('fs'); const { tmpdir } = await import('os'); const path = (await import('path')).default;
     const dir = mkdtempSync(path.join(tmpdir(), 'plan-'));
-    bot.inventory.items = () => [{ name: 'oak_log', count: 3 }, { name: 'birch_log', count: 2 }];
     a = fakeAgent(['ok', 'ok']);
     r = new PlanRunner(a, dir);
     console.log = () => {}; await r.runNext(); console.log = l;
     console.log = () => {}; const r2 = new PlanRunner(a, dir); console.log = l;
     r2._sync(a.thinker.currentPlan());
     ok(r2.done.has(1) && r2.next()?.n === 2, 'after a restart the autopilot goes on with step 2');
+}
+
+// ready(): after a reply of the chat model in a goal turn, the autopilot takes the plan back (live on
+// 19 Dec from 10:24:48 the chat model kept the turn reply after reply and the plan never went on).
+{
+    a = fakeAgent(['ok', 'ok', 'ok']);
+    r = new PlanRunner(a);
+    ok(r.ready(), 'a new plan with checked steps: the autopilot is ready to start it');
+    console.log = () => {}; await r.runNext(); console.log = l;
+    ok(r.ready(), 'steps left: the autopilot goes on after the chat model\'s reply');
+    a.last_player_message = { time: Date.now() + 5 };
+    ok(r.ready(), 'a friend\'s newer words don\'t keep the turn going (their own reply answers them)');
+    r.review = 2;
+    ok(!r.ready(), 'a step to judge in words: the chat model has its turn first');
+    r.review = null;
+    r.failed = { n: 2, why: 'CHECK failed', kind: 'check', pre_ok: false };
+    bot.inventory.items = () => [{ name: 'oak_log', count: 3 }];
+    console.log = () => {}; const stuck = r.ready(); console.log = l;
+    ok(!stuck && r.failed, 'a stopped step whose check still fails: the chat model keeps the turn');
+    bot.inventory.items = () => [{ name: 'oak_log', count: 7 }];
+    console.log = () => {}; const fixed = r.ready(); console.log = l;
+    ok(fixed && !r.failed && r.done.has(2), 'once the chat model fixed it (the check passes), the autopilot goes on');
+    r.done = new Set([1, 2, 4]);
+    ok(!r.ready(), 'all steps done: the chat model keeps the turn');
+    ok(!new PlanRunner({ ...a, thinker: { currentPlan: () => null } }).ready(), 'no plan: not ready');
 }
 
 console.log(bad ? `${bad} BAD` : 'all ok');

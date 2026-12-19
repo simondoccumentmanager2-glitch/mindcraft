@@ -190,6 +190,22 @@ export class PlanRunner {
         return autoSteps(plan.text).find(s => !this.done.has(s.n)) || null;
     }
 
+    // After a reply of the chat model in a goal turn: would the autopilot run a step now? The goal
+    // turn then ends, so the plan goes on (Agent.handleMessage). Live on 19 Dec from 10:24:48, once
+    // the chat model had a turn it kept going reply after reply (a goal turn runs until a reply has
+    // no command) and the autopilot never got the plan back. A friend's newer words don't count here:
+    // their own reply answers them, and next() still gives the chat model a turn for them.
+    ready(findBlock = null, now = Date.now()) {
+        const plan = this.agent.thinker?.currentPlan?.(now);
+        if (!plan) return false;
+        const steps = autoSteps(plan.text);
+        if (plan.at !== this.plan_at) return steps.length > 0; // a new plan (!think): the autopilot starts it
+        if (this.ran >= MAX_AUTO_STEPS || this.review != null) return false;
+        if (this.failed) this.recheckFailed(findBlock);
+        if (this.failed) return false;
+        return steps.some(s => !this.done.has(s.n));
+    }
+
     // For the prompt: what the autopilot did with the plan.
     statusText() {
         if (!this.plan_at || (!this.done.size && !this.failed)) return '';
@@ -207,9 +223,19 @@ export class PlanRunner {
     }
 
     async _runNext(checkInterrupt, findBlock) {
-        const step = this.next();
+        let step = this.next();
         if (!step) return false;
         const a = this.agent;
+        // A step whose checks the world already shows (and nothing in words) is done already: skipped,
+        // with no command run. Live on 19 Dec at 10:24 after a restart the plan began again at step 1
+        // and re-ran steps already done; a new plan can also start with something already true.
+        while (step && step.checks.length && !step.words && step.checks.every(c => readCheck(a.bot, c, findBlock).ok)) {
+            this.done.add(step.n);
+            console.log(`[plan] step ${step.n} already holds its CHECK (${step.raw_check}); skipped`);
+            a.history.add('system', `AUTOPILOT: step ${step.n} skipped: its CHECK already holds (${step.raw_check}).`);
+            step = this.next();
+        }
+        if (!step) return true;
         const chain = commandChain(step.do);
         this.ran++;
         if (this.agent.pace) this.agent.pace.auto_steps++;

@@ -1,7 +1,7 @@
 // Checks for chains (several commands in one reply run in order, and stop at the first step that
 // fails or is held) and for the goal loop waiting for a friend's answer. No API calls, no server.
 import { commandChain, MAX_CHAIN_PER_REPLY } from '../src/agent/commands/index.js';
-import { Agent, chainStopped } from '../src/agent/agent.js';
+import { Agent, chainStopped, softFailed } from '../src/agent/agent.js';
 import { SelfPrompter, ANSWER_WAIT_MS } from '../src/agent/self_prompter.js';
 
 let bad = 0;
@@ -27,6 +27,9 @@ ok(chainStopped('was stopped partway by the unstuck mode'), 'a cut-off action st
 ok(!chainStopped('RESULT CHECK (read from the world): 2 actions: 2 confirmed.'), 'a confirmed result does not');
 ok(!chainStopped('INVENTORY\n- oak_log: 4'), 'a look-up does not');
 
+ok(softFailed('Action output:\nYou do not have any netherite_ingot to put in the chest.'), 'an action that had nothing to work with stops a chain');
+ok(softFailed('Could not find a chest nearby.') && !softFailed('Put 11 netherite_ingot in the chest.'), 'found nothing stops it; a done action does not');
+
 // 3. runChainRest with a fake agent
 const runs = [];
 function fake(results, holds = {}) {
@@ -44,10 +47,10 @@ async function runWith(agent, rest, results) {
     const orig = Agent.prototype.runChainRest.toString();
     let k = 0;
     const exec = async () => results[k++];
-    const fn = new Function('executeCommand', 'isAction', 'chainStopped', 'chainSkipNote',
+    const fn = new Function('executeCommand', 'isAction', 'chainStopped', 'chainSkipNote', 'softFailed',
         'return async function ' + orig.replace(/^async\s+/, ''));
     const skip = (r, why) => r.length ? `CHAIN STOPPED: ${why}: ${r.map(x => x.text).join(' ')}` : '';
-    const run = fn(exec, () => true, chainStopped, skip);
+    const run = fn(exec, () => true, chainStopped, skip, softFailed);
     const l = console.log; console.log = () => {};
     try { return await run.call(agent, rest, () => false, true); } finally { console.log = l; }
 }

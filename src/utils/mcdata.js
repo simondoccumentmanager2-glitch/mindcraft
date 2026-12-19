@@ -6,9 +6,7 @@ import { pathfinder } from 'mineflayer-pathfinder';
 import { plugin as pvp } from 'mineflayer-pvp';
 import { plugin as collectblock } from 'mineflayer-collectblock';
 import { plugin as autoEat } from 'mineflayer-auto-eat';
-import plugin from 'mineflayer-armor-manager';
 import { pathDigTool } from '../agent/library/movement_rules.js';
-const armorManager = plugin;
 let mc_version = settings.minecraft_version;
 let mcdata = null;
 let Item = null;
@@ -52,6 +50,36 @@ export const WOOL_COLORS = [
     'black'
 ]
 
+
+// Where each kind of armor is worn (inventory slot) and the slot name bot.equip takes.
+const ARMOR_SLOT = { helmet: [5, 'head'], chestplate: [6, 'torso'], elytra: [6, 'torso'], leggings: [7, 'legs'], boots: [8, 'feet'] };
+export function armorSlotOf(name) {
+    if (name === 'elytra') return ARMOR_SLOT.elytra;
+    const m = /_(helmet|chestplate|leggings|boots)$/.exec(String(name || ''));
+    return m ? ARMOR_SLOT[m[1]] : null;
+}
+// In place of mineflayer-armor-manager: bot.armorManager.equipAll() and picked-up armor put a piece
+// on only where nothing is worn. Returns the pieces put on.
+function wearIfBare(bot) {
+    const wear = async (only = null) => {
+        const put = [];
+        for (const item of bot.inventory.items()) {
+            if (only != null && item.type !== only) continue;
+            const slot = armorSlotOf(item.name);
+            if (!slot || bot.inventory.slots[slot[0]]) continue;
+            try { await bot.equip(item, slot[1]); put.push(item.name); } catch { /* the next pickup or craft tries again */ }
+        }
+        return put;
+    };
+    bot.armorManager = { equipAll: () => wear() };
+    bot.on('playerCollect', (collector, collected) => {
+        if (collector?.username !== bot.username) return;
+        const item = collected?.getDroppedItem?.();
+        if (item && armorSlotOf(item.name)) setTimeout(() => { wear(item.type).catch(() => {}); }, 100);
+    });
+}
+
+export const __wearIfBareForTest = wearIfBare;
 
 export function initBot(username) {
     const options = {
@@ -142,7 +170,10 @@ export function initBot(username) {
     bot.loadPlugin(pvp);
     bot.loadPlugin(collectblock);
     bot.loadPlugin(autoEat);
-    bot.loadPlugin(armorManager); // auto equip armor
+    // Armor he picks up or crafts goes on only where he wears nothing: a piece he put on himself
+    // stays on. Live on 19 Dec at 10:12 the plugin's "best armor" swap after a craft put his diamond
+    // boots back on in place of the golden boots he wore for piglins, and nothing told him.
+    bot.loadPlugin(wearIfBare);
     bot.once('resourcePack', () => {
         bot.acceptResourcePack();
     });

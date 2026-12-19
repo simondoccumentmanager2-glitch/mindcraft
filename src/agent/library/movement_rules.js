@@ -116,8 +116,50 @@ export function safeMovements(bot, { breakCrops = false } = {}) {
     // A portal takes him through after 4 s in it: paths go around portal blocks unless one is the goal.
     // (Live on 1 Dec at 15:14:11 a walk back after a discard ended in the portal he had come through.)
     m.exclusionAreasStep.push((b) => b && PORTALS.has(b.name) ? PORTAL_DETOUR : 0);
+    // A step with lava right beside him (at his feet, his head or the floor next to him, or a block
+    // below that) costs more, so a path keeps a block from lava where it can: one misstep, a knockback
+    // or a slip off a soul sand edge there ends in lava. Live on 19 Dec a nether walk died at 10:11
+    // ("doomed to fall" on a soul sand edge by lava), and at 10:37 a walk up to the portal led down
+    // along a lava sea at y31, where he caught fire 3 times. In lava already, it doesn't apply.
+    m.exclusionAreasStep.push((b) => {
+        if (!b?.position || bot.entity?.isInLava) return 0;
+        return lavaBeside(bot, b.position) ? LAVA_EDGE : 0;
+    });
     m.jumpLandCost = (floor) => floor?.name === 'farmland' ? TRAMPLE : 0; // see TRAMPLE (patched pathfinder)
     return m;
+}
+const LAVA_EDGE = 3; // per block of his body next to lava: about 6 per step, so a detour of up to ~6 blocks is taken
+
+// Lava near him by "x,z" column (its heights), read once and again after he has moved 12 blocks or
+// 20 s have passed, so a long walk plans with the lava near where it is now.
+function lavaColumnsNear(bot) {
+    const id = bot.registry?.blocksByName?.lava?.id;
+    const p = bot.entity?.position;
+    if (id == null || !p || typeof bot.findBlocks !== 'function') return null;
+    const c = bot._lava_cols;
+    if (c && Date.now() - c.t < 20000 && c.at.distanceTo(p) < 12 && c.dim === bot.game?.dimension) return c.cols;
+    const cols = new Map();
+    try {
+        for (const q of bot.findBlocks({ matching: id, maxDistance: 32, count: 12000 })) {
+            const k = `${q.x},${q.z}`;
+            if (!cols.has(k)) cols.set(k, []);
+            cols.get(k).push(q.y);
+        }
+    } catch { /* nothing loaded */ }
+    bot._lava_cols = { t: Date.now(), at: p.clone(), dim: bot.game?.dimension, cols };
+    return cols;
+}
+
+// Whether lava is in a column right beside p (the 8 around it), from 2 below p to 1 above.
+export function lavaBeside(bot, p, cols = lavaColumnsNear(bot)) {
+    if (!cols?.size) return false;
+    for (let dx = -1; dx <= 1; dx++)
+        for (let dz = -1; dz <= 1; dz++) {
+            if (!dx && !dz) continue;
+            const ys = cols.get(`${p.x + dx},${p.z + dz}`);
+            if (ys && ys.some(y => y >= p.y - 2 && y <= p.y + 1)) return true;
+        }
+    return false;
 }
 const PORTALS = new Set(['nether_portal', 'end_portal', 'end_gateway']);
 const PORTAL_DETOUR = 30;

@@ -234,6 +234,8 @@ export class SelfPrompter {
             const msg = `You are self-prompting with the goal: '${this.prompt}'. Your next response MUST contain a command with this syntax: !commandName. Respond:`;
             
             const turn_start = Date.now();
+            // A goal turn runs reply after reply, until a reply has no command, or (handleMessage) a
+            // reply leaves the plan's next checked step ready for the autopilot.
             let used_command = await this.agent.handleMessage('system', msg, -1);
             // A turn taken over by a friend's newer message ran nothing, but he isn't stuck: the
             // friend's reply goes on, and the goal's next turn comes after it.

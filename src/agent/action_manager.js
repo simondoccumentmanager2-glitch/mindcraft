@@ -261,6 +261,18 @@ export class ActionManager {
         // mineflayer drops every diggingCompleted listener when the bot dies; hook it again
         bot.on('spawn', () => { if (!bot.listeners('diggingCompleted').includes(mark)) bot.on('diggingCompleted', mark); });
         bot.inventory?.on?.('updateSlot', mark);
+        // A line in the log each minute while an action runs, for whoever reads the log (not his
+        // prompt): a 4-minute !goToSurface on 19 Dec at 10:30 left no line at all, so nobody could
+        // tell a slow walk from a hang.
+        this._progressLog = setInterval(() => {
+            if (!this.executing || !this.actionStartedAt) return;
+            const ran = Date.now() - this.actionStartedAt;
+            if (ran < 55000) return;
+            const p = bot.entity?.position;
+            const still = Math.round((Date.now() - (this.lastProgressAt || this.actionStartedAt)) / 1000);
+            console.log(`[action] ${String(this.currentActionLabel || '').replace(/^action:/, '!')} running ${Math.round(ran / 1000)} s${p ? `, at (${Math.floor(p.x)}, ${Math.floor(p.y)}, ${Math.floor(p.z)})` : ''}${still >= 30 ? `, nothing moved, dug or picked up for ${still} s` : ''}`);
+        }, 60000);
+        this._progressLog.unref?.();
     }
 
     describeProgress() {
