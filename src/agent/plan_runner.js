@@ -39,6 +39,19 @@ const CHECK_RE = new RegExp(String.raw`\b(has|at|block|near|free|dimension|weari
 const unq = (s) => String(s).trim().replace(/^["']|["']$/g, '');
 // Words right before a check that turn it round ("not has(...)", "!has(...)").
 const NOT_BEFORE = /(?:\b(?:not|no)\s+|!\s*)$/i;
+// Checks joined with "or": any one that holds is enough, and when none does, a part in words is still
+// judged. Live on 19 Dec at 12:43:58 the CHECK 'has("gilded_blackstone",1) or, in words: new
+// gilded_blackstone or blackstone seen' failed on its has() alone.
+const OR_JOIN = /\)\s*,?\s*or\b|\bor\s*,?\s*(?:(?:not|no)\s+)?(?:has|at|block|near|free|dimension|wearing|day|night)\(/i;
+
+// Whether the world shows a step's CHECK holds: all its checks, or any one of them when they are joined
+// with or. A part in words can't be read: joined with and, it keeps the step from holding.
+export function holdsNow(bot, step, findBlock = null) {
+    if (!step?.checks?.length) return false;
+    const ok = step.checks.map(c => readCheck(bot, c, findBlock).ok);
+    if (step.any) return ok.some(Boolean);
+    return !step.words && ok.every(Boolean);
+}
 
 // What a CHECK says beyond the checks the world can read: lesson citations, "(in words)" and joining
 // words left out. '' when the checks say it all.
@@ -66,7 +79,8 @@ export function autoSteps(text) {
         const raw_check = c >= 0 ? line.slice(c + 6).trim() : '';
         const checks = [...raw_check.matchAll(new RegExp(CHECK_RE.source, 'g'))]
             .map(k => ({ fn: k[1], args: k[2].trim() ? k[2].split(',').map(unq) : [], ...(NOT_BEFORE.test(raw_check.slice(0, k.index)) ? { not: true } : {}) }));
-        out.push({ n: Number(m[1]), text: line.slice(0, d).trim(), do: do_text, checks, raw_check, words: checkWords(raw_check) });
+        out.push({ n: Number(m[1]), text: line.slice(0, d).trim(), do: do_text, checks, raw_check, words: checkWords(raw_check),
+            ...(checks.length && OR_JOIN.test(raw_check) ? { any: true } : {}) });
     }
     return out.slice(0, MAX_AUTO_STEPS);
 }
@@ -345,7 +359,7 @@ export class PlanRunner {
         // A step whose checks the world already shows (and nothing in words) is done already: skipped,
         // with no command run. Live on 19 Dec at 10:24 after a restart the plan began again at step 1
         // and re-ran steps already done; a new plan can also start with something already true.
-        while (step && step.checks.length && !step.words && step.checks.every(c => readCheck(a.bot, c, findBlock).ok)) {
+        while (step && holdsNow(a.bot, step, findBlock)) {
             this.done.add(step.n);
             console.log(`[plan] step ${step.n} already holds its CHECK (${step.raw_check}); skipped`);
             a.history.add('system', `AUTOPILOT: step ${step.n} skipped: its CHECK already holds (${step.raw_check}).`);
@@ -361,7 +375,8 @@ export class PlanRunner {
         if (this.agent.pace) this.agent.pace.auto_steps++;
         // Checks already true before the step say nothing about what it did (live on 19 Dec a step's
         // has("netherrack", 60) held before its discards ran, and a stopped step counted as done).
-        const pre_ok = !chat.mine.length && step.checks.length > 0 && step.checks.every(c => readCheck(a.bot, c, findBlock).ok);
+        const pre_ok = !chat.mine.length && step.checks.length > 0
+            && step.checks[step.any ? 'some' : 'every'](c => readCheck(a.bot, c, findBlock).ok);
         a.last_chain_stopped = false;
         a.last_chain_held = null;
         a.last_chain_left_out = []; // commands of the step it left out and went on without (Agent.runChainRest)
@@ -403,7 +418,8 @@ export class PlanRunner {
         }
         const reads = step.checks.map(c => readCheck(a.bot, c, findBlock));
         const bad = reads.filter(r => !r.ok);
-        if (bad.length) {
+        const alt = !!step.any && reads.some(r => r.ok); // joined with or: one that holds is enough
+        if (bad.length && !alt && !(step.any && step.words)) {
             // What it left out is part of why: live on 19 Dec at 12:28 a step's own !discard("netherrack",
             // 40) was kept by the discard check, so its CHECK free(9) could not pass, and the failure said
             // only "8 free inventory slots (wanted 9)".
@@ -415,15 +431,17 @@ export class PlanRunner {
             return true;
         }
         this.done.add(step.n);
-        if (step.words) {
+        if (step.words && !alt) {
             // A CHECK (or part of one) in words: the chat model judges it from the results, in its next turn.
             this.review = step.n;
-            const read = reads.length ? ` The part the world shows passed: ${reads.map(r => r.said).join('; ')}.` : '';
+            const read = !reads.length ? '' : step.any
+                ? ` The part the world shows did not hold (${reads.map(r => r.said).join('; ')}), so it comes down to the part in words.`
+                : ` The part the world shows passed: ${reads.map(r => r.said).join('; ')}.`;
             a.history.add('system', `AUTOPILOT: step ${step.n} ran.${read} Its CHECK is in words ("${step.raw_check.slice(0, 160)}"): judge from the results above whether it worked, and start your reply with CHECK OK or CHECK FAILED (those words are not sent to chat). After CHECK OK the autopilot goes on with the next step; after CHECK FAILED it stops until you fix it, !think again, or say CHECK OK.`);
             console.log(`[plan] step ${step.n} ran; its check is in words, so the chat model judges it`);
             return true;
         }
-        const said = reads.length ? `CHECK passed (read from the world): ${reads.map(r => r.said).join('; ')}` : 'it had no CHECK, so it is unchecked';
+        const said = reads.length ? `CHECK passed (read from the world): ${reads.filter(r => r.ok || !alt).map(r => r.said).join('; ')}` : 'it had no CHECK, so it is unchecked';
         a.history.add('system', `AUTOPILOT: step ${step.n} done, ${said}.`);
         console.log(`[plan] step ${step.n} done: ${said}`);
         return true;
@@ -458,7 +476,7 @@ export class PlanRunner {
         try {
             const plan = this.agent.thinker?.currentPlan?.();
             const s = plan && this._nextReadable(autoSteps(plan.text), n);
-            return !!(s && !s.words && s.checks.every(c => readCheck(this.agent.bot, c, findBlock).ok));
+            return !!(s && holdsNow(this.agent.bot, s, findBlock));
         } catch { return false; }
     }
 
@@ -468,7 +486,7 @@ export class PlanRunner {
         if (this.failed.kind === 'death') return; // only a new plan goes on after a death
         const plan = this.agent.thinker?.currentPlan?.();
         const steps = plan ? autoSteps(plan.text) : [];
-        const holds = (s) => s && s.checks.length && !s.words && s.checks.every(c => readCheck(this.agent.bot, c, findBlock).ok);
+        const holds = (s) => s && holdsNow(this.agent.bot, s, findBlock);
         const step = steps.find(s => s.n === this.failed.n);
         // After a stopped chain, checks that already held before the step can't show the rest got done.
         if (step && !(this.failed.kind === 'chain' && this.failed.pre_ok) && holds(step)) {

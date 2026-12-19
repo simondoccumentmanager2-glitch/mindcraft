@@ -38,6 +38,47 @@ export function isDangerFact(fact) {
     return DANGER.test(f) && SPOT.test(f) && !SAFE_NOW.test(f);
 }
 
+// A result this long (a !viewArea grid, a !scan by level, a long code log) is cut down once he has
+// answered it BIG_SEEN_REPLIES times: its start and end stay, with a line that says what was left out
+// and that sending the command again shows all of it. Every chat request reads the whole conversation
+// and every code request writes its own copy of it: live on 19 Dec from 12:46 to 12:50 the grids took
+// his conversation from 23k to 74k tokens in 3 minutes, and the memory save sent 52k of it. The
+// conversation changes from the cut turn on, so the next request writes those few turns again, once.
+export const BIG_RESULT_CHARS = 4000;
+export const BIG_SEEN_REPLIES = 2;
+const BIG_KEEP_HEAD = 1200;
+const BIG_KEEP_TAIL = 300;
+// His plan's turn stays whole (Thinker.planTurnIfMissing and the !think answer).
+const PLAN_TURN = /^YOUR PLAN\b|Your plan, which stays in your prompt/;
+export function cutBigResult(text) {
+    const s = String(text ?? '');
+    if (s.length <= BIG_RESULT_CHARS) return s;
+    let head = s.slice(0, BIG_KEEP_HEAD);
+    const nl = head.lastIndexOf('\n');
+    if (nl > BIG_KEEP_HEAD / 2) head = head.slice(0, nl);
+    let tail = s.slice(-BIG_KEEP_TAIL);
+    const nl2 = tail.indexOf('\n');
+    if (nl2 >= 0 && nl2 < BIG_KEEP_TAIL / 2) tail = tail.slice(nl2 + 1);
+    const left = s.length - head.length - tail.length;
+    return `${head}\n[... ${left} more characters of this result are left out now that you have answered it: send the command again to see all of it.]\n${tail}`;
+}
+// Cuts, in place, the long system turns that BIG_SEEN_REPLIES of his replies have come after.
+// Returns how many it cut.
+export function cutAnsweredResults(turns) {
+    let replies = 0, cut = 0;
+    for (let i = turns.length - 1; i >= 0; i--) {
+        const t = turns[i];
+        if (t?.role === 'assistant') { replies++; continue; }
+        if (replies < BIG_SEEN_REPLIES || t?.role !== 'system' || typeof t.content !== 'string') continue;
+        if (t.content.length <= BIG_RESULT_CHARS || PLAN_TURN.test(t.content)) continue;
+        const was = t.content.length;
+        t.content = cutBigResult(t.content);
+        cut++;
+        console.log(`[history] cut an answered result from ${was} to ${t.content.length} characters: ${t.content.slice(0, 80).replace(/\n/g, ' ')}`);
+    }
+    return cut;
+}
+
 // His way back to where he lives stays too: live on 1 Dec at 15:15:31, in the nether at the start of
 // a long goal, the trim dropped "Overworld portal frame x-509,y64..68,z-802..-799 (skill
 // buildNetherPortal...)" and kept the long quote on building; by 15:19:16 his memory had no portal on
@@ -379,6 +420,7 @@ export class History {
             content = `${name}: ${content}`;
         }
         this.turns.push({role, content});
+        try { cutAnsweredResults(this.turns); } catch (err) { console.warn('[history] could not cut old results:', err?.message || err); }
 
         if (this.turns.length >= this.max_messages && !this.saving) {
             // The turns being summarized stay in the conversation until their summary is back, then

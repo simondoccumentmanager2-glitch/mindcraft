@@ -13,6 +13,7 @@ const { Prompter } = await import(path.join(repo, 'src/models/prompter.js'));
 
 let bad = 0;
 const ok = (cond, m) => { if (!cond) bad++; console.log(cond ? 'ok  ' : 'BAD ', m); };
+const quietSync = (fn) => { const l = console.log; console.log = () => {}; try { return fn(); } finally { console.log = l; } };
 const quiet = async (fn) => { const l = console.log, w = console.warn; console.log = () => {}; console.warn = () => {}; try { return await fn(); } finally { console.log = l; console.warn = w; } };
 const folders = [];
 const dir = () => { const d = mkdtempSync(path.join(tmpdir(), 'memory-')); folders.push(d); return d; };
@@ -375,6 +376,61 @@ writeFileSync(path.join(logDir, 'experience.jsonl'), [
         && a.includes('agent.memory_bank.rememberPlace(name, pos.x, pos.y, pos.z, agent.bot.game?.dimension)') && a.includes('otherDimensionText(name, pos, agent.memory_bank, agent.bot.game?.dimension)')
         && ag.includes('this.way_back?.tick()') && ag.includes('this.way_back?.noteDeath()'),
         'his stats show the way back and only this dimension\'s places, !rememberHere saves the dimension, and the agent ticks the way back and notes deaths');
+}
+
+// ---------- long results are cut once he has answered them twice ----------
+{
+    const { cutBigResult, cutAnsweredResults, BIG_RESULT_CHARS } = await import(path.join(repo, 'src/agent/history.js'));
+    const grid = 'VIEWS of x-62..-30 y36..67 z-330..-300\n' + Array.from({ length: 200 }, (_, i) => `y${i}: ` + 'A'.repeat(33)).join('\n') + '\nLegend: .=open A=netherrack';
+    const c = cutBigResult(grid);
+    ok(c.length < 2000 && c.startsWith('VIEWS of x-62..-30') && c.endsWith('Legend: .=open A=netherrack') && /more characters of this result are left out/.test(c),
+        `a long result keeps its start and end and says what was left out (${grid.length} to ${c.length})`);
+    ok(cutBigResult('short') === 'short', 'a short result stays as it is');
+    const plan = 'YOUR PLAN (you made it with !think at 12:46):\n' + 'x'.repeat(BIG_RESULT_CHARS + 10);
+    const turns = [
+        { role: 'system', content: grid }, { role: 'system', content: plan }, { role: 'user', content: 'Backcraft_: ' + 'y'.repeat(BIG_RESULT_CHARS + 10) },
+        { role: 'assistant', content: 'The view shows a cave. !scan()' }, { role: 'system', content: 'scan ' + 'z'.repeat(BIG_RESULT_CHARS + 10) },
+    ];
+    ok(quietSync(() => cutAnsweredResults(turns)) === 0 && turns[0].content === grid, 'after one reply nothing is cut');
+    turns.push({ role: 'assistant', content: 'CHECK OK. !goToCoordinates(1, 2, 3, 1)' });
+    ok(quietSync(() => cutAnsweredResults(turns)) === 1 && turns[0].content.length < 2000 && turns[1].content === plan && turns[2].content.length > BIG_RESULT_CHARS
+        && turns[4].content.length > BIG_RESULT_CHARS, 'after two replies the grid is cut; the plan, a friend\'s words and the newer result stay whole');
+    turns.push({ role: 'assistant', content: 'On my way.' });
+    ok(quietSync(() => cutAnsweredResults(turns)) === 1 && turns[4].content.length < 2000 && quietSync(() => cutAnsweredResults(turns)) === 0, 'each is cut once, when its second reply comes');
+}
+
+// ---------- the memory save rides on the chat prompt's cache ----------
+{
+    const { CACHE_SPLIT } = await import(path.join(repo, 'src/models/cache_split.js'));
+    const pp = Object.create(Prompter.prototype);
+    const sent = [];
+    let kind = 'text';
+    const chat = { supportsCacheSplit: true, replyKind: () => kind,
+        sendRequest: async (turns, prompt) => { sent.push({ turns, prompt }); return kind === 'text' ? 'Base: cottage x-578..-570. Portal (-197,75,-295).' : 'The budget is used up.'; } };
+    let alone = 0;
+    Object.assign(pp, { agent: { name: 'Yosi' }, chat_model: chat, convo_examples: null,
+        profile: { conversing: 'You are $NAME.$COMMAND_DOCS$CACHE_SPLITMemory: \'$MEMORY\'$PLAN$CACHE_SPLIT$SELF_PROMPT$STATS',
+            saving_memory: "Update your memory. Old Memory: '$MEMORY'\nRecent conversation: \n$TO_SUMMARIZE\nRespond only with the memory text:" },
+        checkCooldown: async () => {}, _saveLog: async () => {},
+        replaceStrings: async (q) => q.replaceAll('$NAME', 'Yosi').replaceAll('$COMMAND_DOCS', ' DOCS').replaceAll('$MEMORY', 'old memory').replaceAll('$PLAN', '')
+            .replaceAll('$CACHE_SPLIT', CACHE_SPLIT).replaceAll('$SELF_PROMPT', 'GOAL').replaceAll('$STATS', 'STATS'),
+        _memoryRequest: async () => { alone++; return 'memory sent on its own'; } });
+    const older = [{ role: 'system', content: 'You are self-prompting' }, { role: 'assistant', content: '!viewArea(1,2,3,4,5,6)' }];
+    const newer = [{ role: 'system', content: 'VIEWS ...' }, { role: 'assistant', content: 'A cave. !scan()' }];
+    const m = await quiet(() => pp.promptMemSaving(older, newer));
+    const p = sent[0]?.prompt.split(CACHE_SPLIT) || [];
+    ok(m === 'Base: cottage x-578..-570. Portal (-197,75,-295).' && alone === 0 && sent[0].turns.length === 4 && sent[0].turns[3] === newer[1],
+        'the save is one more request on the chat prompt, with the whole conversation (the summarized turns and the newer ones)');
+    ok(p.length === 3 && p[0] === 'You are Yosi. DOCS' && p[1] === "Memory: 'old memory'" && p[2].startsWith('MEMORY SAVE (this is not a turn of the game')
+        && p[2].includes("Old Memory: 'old memory'") && p[2].includes('the conversation above: all of it but its last 2 messages now leaves your context') && !p[2].includes('GOAL') && !p[2].includes('$'),
+        'its start and middle are the chat prompt\'s, and its end is the save\'s instructions in place of the turn\'s situation: ' + JSON.stringify(p[2]?.slice(0, 120)));
+    kind = 'budget';
+    const b = await quiet(() => pp.promptMemSaving(older, newer));
+    ok(b === 'memory sent on its own' && alone === 1, 'a spend-limit notice is never taken for the memory: the save goes on its own as before');
+    pp.profile = { ...pp.profile, conversing: 'You are $NAME. $MEMORY' };
+    kind = 'text'; sent.length = 0;
+    await quiet(() => pp.promptMemSaving(older, newer));
+    ok(sent.length === 0 && alone === 2, 'a chat prompt with no cached parts: the save goes on its own as before');
 }
 
 console.log(bad ? `\n${bad} problem(s)` : '\nAll memory and recall checks passed');

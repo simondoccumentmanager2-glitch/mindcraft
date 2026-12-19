@@ -73,7 +73,7 @@ Think it through like an expert player and a careful engineer:
 2. What is known that matters: from the state, the recent results, the game data and the saved research below. Do the arithmetic: how many of each item are needed, how many are held, how many crafts or trips that makes, and how many free inventory slots the job needs for what it will pick up (each kind of item, and each full stack, takes a slot).
 3. What is not known yet, and the command that finds out each one. When something keeps failing, list the likely causes and the cheapest check that tells them apart.
 4. Two or three ways to do it, and how each could fail. Choose one and say why.
-5. The plan: numbered steps, each on one line: what it does, then DO: the commands from the list below that do it, written one after another exactly as called (up to 8; a long or repeated job is one !newAction with the whole job in words), then CHECK: the checks the world can show once it worked, joined with and. The checks are has("item", n) (at least n in the inventory; "*_log" matches any name ending so), at(x, y, z, r) (standing within r blocks), block(x, y, z, "name") (that block there, "air" for empty), near("name", r) (such a block within r), free(n) (at least n empty inventory slots), dimension("overworld" or "the_nether" or "the_end"), wearing("item") (worn, or in hand), day() and night(); not before a check turns it round (not has("item", 1): none left). Use them wherever they can show the step worked, and a check that is already true before the step is no check. Only where nothing the world shows can tell, write the CHECK in words: the autopilot then hands that step's result to the cheaper model. Steps that need a friend's answer or a look at how something looks have no DO. Where a step follows one of its LESSONS, end the step with (lesson N). When the job will pick things up and the free slots are too few, the first step makes room: store what isn't needed in a chest, or discard junk away from where the work is.
+5. The plan: numbered steps, each on one line: what it does, then DO: the commands from the list below that do it, written one after another exactly as called (up to 8; a long or repeated job is one !newAction with the whole job in words), then CHECK: the checks the world can show once it worked, joined with and (or with or, when any one of them is enough). The checks are has("item", n) (at least n in the inventory; "*_log" matches any name ending so), at(x, y, z, r) (standing within r blocks), block(x, y, z, "name") (that block there, "air" for empty), near("name", r) (such a block within r), free(n) (at least n empty inventory slots), dimension("overworld" or "the_nether" or "the_end"), wearing("item") (worn, or in hand), day() and night(); not before a check turns it round (not has("item", 1): none left). Use them wherever they can show the step worked, and a check that is already true before the step is no check. Only where nothing the world shows can tell, write the CHECK in words: the autopilot then hands that step's result to the cheaper model. Steps that need a friend's answer or a look at how something looks have no DO. Where a step follows one of its LESSONS, end the step with (lesson N). When the job will pick things up and the free slots are too few, the first step makes room: store what isn't needed in a chest, or discard junk away from where the work is.
 6. What to do when a check fails: what it would mean and what to try next. Write that only under IF A CHECK FAILS, never as numbered steps: the autopilot runs every numbered step in order, so a step "if that fails, ..." runs after the one before it worked.
 For something made for a friend (a build, a farm, a pen, a path), say in KNOW how the finished thing should look and why they would like it, from their words; after each piece the CHECK also looks at it (!viewArea) and names what looks plain, unfinished or out of place, and the next step fixes the worst of that before moving on; when it is done, a step takes real pictures with !lookAtArea and a question about how it looks and fixes what they show; the last step shows it to the friend and asks what they would change.
 
@@ -92,6 +92,19 @@ IF A CHECK FAILS: ...`;
 
 const cut = (t, n) => { t = String(t ?? ''); return t.length > n ? t.slice(0, n) + '…' : t; };
 const hhmm = (iso) => String(iso || '').slice(11, 16);
+
+// The chat prompt's cached middle says where the plan is instead of holding it: a new plan rewrote that
+// middle and the whole conversation after it in the cache, 30-35k tokens ($0.08-0.09) a plan, and live
+// on 19 Dec from 12:28 to 12:34 he made 4 plans. The plan is in the conversation, where !think put it
+// (Thinker.planTurnIfMissing puts it back when it leaves with older turns); the code prompt keeps it.
+export const PLAN_POINTER = 'YOUR PLAN: a plan you made with !think is in the conversation (its turn starts "YOUR PLAN", or has "Your plan, which stays in your prompt"); the turn notes say which one is yours now and how far the autopilot got. Work through its steps and compare each result with its CHECK. When a check fails, don\'t repeat the step: !think again with what you learned. Where it and your goal or a friend\'s words differ, theirs win.';
+
+// The lines that show a turn holds the whole plan: its first and last numbered steps.
+export function planKeys(text) {
+    const steps = String(text || '').split('\n').map(l => l.trim()).filter(l => /^\d+\.\s/.test(l));
+    if (!steps.length) return [String(text || '').trim().slice(0, 100)].filter(Boolean);
+    return [...new Set([steps[0], steps[steps.length - 1]])].map(l => l.slice(0, 100));
+}
 
 // The lessons a plan says its steps follow: "(lesson 3)", "(lessons 2 and 5)", "(lesson 1, 4)".
 const CITATION = /\s*\((?:following |per |from )?lessons?\s+(\d+(?:\s*(?:,|and|&|\+)\s*\d+)*)\)/gi;
@@ -211,7 +224,7 @@ export class Thinker {
 
     // For the prompt ($PLAN): the plan, and the game's facts about what his goal names (a recipe
     // line keeps "a book needs 3 leather", said at 18:53 on 30 Nov, from steering a hunt).
-    promptText(now = Date.now()) {
+    promptText(now = Date.now(), { pointer = false } = {}) {
         let out = '';
         const goal = this.goal();
         const version = this.agent?.bot?.version;
@@ -222,9 +235,29 @@ export class Thinker {
             }
             if (this._facts) out += this._facts + '\n';
         }
+        if (pointer) return out + PLAN_POINTER + '\n';
         const p = this.currentPlan(now);
         if (p) out += `YOUR PLAN (you made it with !think at ${hhmm(p.at)}${p.goal ? ' for your current goal' : ''}): work through the steps and compare each result with its CHECK. When a check fails, don't repeat the step: !think again with what you learned. Where it and your goal or a friend's words differ, theirs win.\n${p.text}\n`;
         return out;
+    }
+
+    // The turn to add to his conversation when the current plan is not in it whole (it left with the
+    // older turns saved to memory), or null. See PLAN_POINTER.
+    planTurnIfMissing(turns, now = Date.now()) {
+        const p = this.currentPlan(now);
+        if (!p?.text) return null;
+        const keys = planKeys(p.text);
+        if ((turns || []).some(t => typeof t?.content === 'string' && keys.every(k => t.content.includes(k)))) return null;
+        return `YOUR PLAN (you made it with !think at ${hhmm(p.at)}${p.goal ? ' for your current goal' : ''}; it is still your plan, so it is put back here as older talk leaves the conversation):\n${p.text}`;
+    }
+
+    // For the turn notes: which plan in the conversation is his now.
+    planNote(now = Date.now()) {
+        const p = this.currentPlan(now);
+        if (p) return `Your plan now: the one you made with !think at ${hhmm(p.at)} (in the conversation).`;
+        const old = this.plan?.at ? now - Date.parse(this.plan.at) : Infinity;
+        if (old >= 0 && old < 2 * 3600 * 1000) return `You have no plan now: the one from ${hhmm(this.plan.at)} in the conversation was for an earlier goal.`;
+        return '';
     }
 
     // Today's spend is under today's budget (the code model's own reckoning), so an automatic

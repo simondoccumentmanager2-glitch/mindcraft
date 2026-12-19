@@ -33,6 +33,13 @@ const ANCHOR_EVERY = 16; // blocks between the conversation's fixed cache marks 
 // Under this, a prompt's start is surely below the 512-token minimum a cache entry needs on the
 // 5.5 models (text runs about 3 to 4 characters a token), so marking it alone would do nothing.
 const MIN_CACHED_CHARS = 1200;
+// The chat prompt's cache lasts 5 minutes from the start of the last request that read or wrote it.
+// While an action runs longer (a long walk or a tunnel the autopilot or his code does by itself) no
+// chat request comes, and the next one wrote the whole prompt again: 30-40k tokens, $0.08-0.10. So
+// when no chat request has started for keep_warm.every_s, the last one is sent again with
+// max_tokens 0: the API reads the cache, which renews it, and writes no answer (about $0.004 for
+// 40k tokens), at most keep_warm.max times in a row.
+const KEEP_WARM_DEFAULT = { every_s: 255, max: 6 };
 
 // Two turns can race (a player's message or a restart notice is added while another turn's reply
 // is being stored), so the history can end on Yosi's own reply. Current Claude models treat a
@@ -144,6 +151,16 @@ export class Claude {
         // input price instead of 1.25x; every read in the hour costs a twentieth and renews it.
         this.stable_cache = this.params.stable_cache_ttl ? { type: 'ephemeral', ttl: this.params.stable_cache_ttl } : EPHEMERAL;
         delete this.params.stable_cache_ttl;
+        // keep_warm: true or { every_s, max } keeps the chat prompt's cache warm while no chat
+        // request comes (see KEEP_WARM_DEFAULT and _keepWarmPing).
+        const kw = this.params.keep_warm;
+        this.keep_warm = kw ? {
+            every_ms: Math.max(60, Number(kw.every_s) || KEEP_WARM_DEFAULT.every_s) * 1000,
+            max: Math.max(1, Math.round(Number(kw.max) || KEEP_WARM_DEFAULT.max)),
+        } : null;
+        delete this.params.keep_warm;
+        this._warm = null;      // the ping to send and its timer (_armKeepWarm)
+        this._warm_off = null;  // why keeping warm was turned off (a refused ping), until restart
         delete this.params.advisor;
         delete this.params.budget;
         delete this.params.upgrade;
@@ -275,6 +292,61 @@ export class Claude {
             messages = [...messages, { role: 'assistant', content: resp.content }];
         }
         return { content, stop_reason };
+    }
+
+    // After a chat request: the ping that keeps its cache warm (see KEEP_WARM_DEFAULT), sent if no chat
+    // request starts within keep_warm.every_ms of this one's start. It is the same request up to the
+    // newest turn's cache mark; the turn's situation after the mark (the system message at the end) is
+    // left out, so it pays for no uncached input.
+    _armKeepWarm(body, options, started, used_advisor) {
+        if (!this.keep_warm || this._warm_off) return;
+        if (this._warm) clearTimeout(this._warm.timer);
+        this._warm = null;
+        const messages = (body.messages || []).slice();
+        while (messages.length && messages[messages.length - 1].role === 'system') messages.pop();
+        let last = messages[messages.length - 1];
+        if (!last || last.role !== 'user' || !Array.isArray(last.content)) return;
+        // The situation sent inside the last turn instead (system_messages_ok false) comes after its mark.
+        const mark = last.content.map(b => !!b?.cache_control).lastIndexOf(true);
+        if (mark < 0) return;
+        if (mark < last.content.length - 1) messages[messages.length - 1] = last = { ...last, content: last.content.slice(0, mark + 1) };
+        const ping = { ...body, messages, max_tokens: 0 };
+        delete ping.stream;
+        const w = { ping, options, used_advisor, count: 0, since: started, timer: null };
+        w.arm = (at) => {
+            w.timer = setTimeout(() => { this._keepWarmPing(w).catch(() => {}); }, Math.max(10, at - Date.now()));
+            w.timer.unref?.();
+        };
+        this._warm = w;
+        w.arm(started + this.keep_warm.every_ms);
+    }
+
+    async _keepWarmPing(w) {
+        if (this._warm !== w || this._warm_off) return;
+        if (w.count >= this.keep_warm.max) {
+            console.log(`[cache] letting the chat cache go: no chat request for ${Math.round((Date.now() - w.since) / 60000)} min`);
+            this._warm = null;
+            return;
+        }
+        if (this._overMonthlyBudget()) { this._warm = null; return; }
+        w.count++;
+        const started = Date.now();
+        try {
+            const resp = await this.anthropic.messages.create(w.ping, w.options);
+            this._recordSpend([resp.usage], w.used_advisor, resp.model || w.ping.model);
+            const u = resp.usage || {};
+            console.log(`[cache] kept the chat cache warm (${w.count} of ${this.keep_warm.max}, ${Math.round((started - w.since) / 1000)} s since the last chat request): read ${u.cache_read_input_tokens || 0}, write ${u.cache_creation_input_tokens || 0}, uncached ${u.input_tokens || 0}`);
+            if (this._warm === w) w.arm(started + this.keep_warm.every_ms); // else a chat request came meanwhile
+        } catch (err) {
+            if (err?.status === 400) {
+                this._warm_off = err.message || 'refused';
+                if (this._warm === w) this._warm = null;
+                console.warn(`[cache] the API refused the keep-warm request (${err.message}); not keeping the cache warm until restart.`);
+                return;
+            }
+            console.warn(`[cache] keep-warm request failed (${err?.status ?? 'no status'}: ${err?.message}); trying again later.`);
+            if (this._warm === w) w.arm(Date.now() + Math.min(30000, this.keep_warm.every_ms));
+        }
     }
 
     _recordSpend(usages, used_advisor, model) {
@@ -453,11 +525,16 @@ export class Claude {
         let tried_low = false;     // asked again at low effort after a reply that was all thinking
         // Up to five tries: the upgrade, the advisor and the system message after the conversation can
         // each be dropped once.
+        // A chat request renews the cache itself: no ping while it is on its way (re-armed after it).
+        if (turns.length > 0 && this._warm) { clearTimeout(this._warm.timer); this._warm = null; }
         for (let attempt = 0; attempt < 5; attempt++) {
             try {
                 console.log(`Awaiting anthropic response from ${model}${upgraded ? ' (upgrade: under budget pace)' : ''}${use_advisor ? ` (advisor: ${this.advisor.model})` : ''}...`);
                 const options = use_advisor ? { headers: { 'anthropic-beta': ADVISOR_BETA } } : undefined;
-                const { content, stop_reason } = await this._create(buildBody(use_advisor), options, use_advisor);
+                const body = buildBody(use_advisor);
+                const started = Date.now();
+                const { content, stop_reason } = await this._create(body, options, use_advisor);
+                if (turns.length > 0) this._armKeepWarm(body, options, started, use_advisor);
 
                 console.log('Received.')
                 if (tried_in_turn && !this.system_messages_ok && !this._in_turn_noted) {

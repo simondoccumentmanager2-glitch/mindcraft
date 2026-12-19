@@ -90,6 +90,11 @@ ok(a.history.added.length === 2 && /fuel/.test(a.history.added[1]) && /CHAIN STO
     ok(/goes into food/.test(egg(true) || '') && egg(false) === null, 'an egg (it only goes into food) holds a chat model\'s discard, not the autopilot\'s');
     const coal = discardNote({ reg, item: 'coal', num: 20, items: [{ name: 'coal', count: 20 }], goal: 'get netherite gear', held: {}, weak: false });
     ok(/fuel/.test(coal || '') && /it was kept/.test(coal || '') && !/SAME/.test(coal || ''), 'fuel still holds the autopilot\'s discard, with a note that fits it');
+    // Live 12:46:11: the plan's own !discard("netherrack", 60) was kept because the goal said "copying with netherrack".
+    const rack = (planned) => discardNote({ reg, item: 'netherrack', num: 60, items: [{ name: 'netherrack', count: 125 }], goal: '8 upgrade templates (7 diamonds each, or fewer by copying with netherrack)', held: {}, weak: false, planned });
+    ok(/names netherrack/.test(rack(false) || '') && rack(true) === null, 'a plan\'s own discard is not kept because the goal names the item');
+    const coal2 = discardNote({ reg, item: 'coal', num: 20, items: [{ name: 'coal', count: 20 }], goal: 'smelt with coal', held: {}, weak: false, planned: true });
+    ok(/fuel/.test(coal2 || '') && !/names coal/.test(coal2 || ''), 'fuel still keeps a plan\'s discard, and the goal is not given as the reason');
 }
 // The autopilot's chains: the checks know it (no lesson or failed-skill hold there, chainHold).
 {

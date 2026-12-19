@@ -39,7 +39,9 @@ export const OWN_LOG_MS = 30 * 60 * 1000;
 // (five) or a plan. So a new protected area, skill or lesson waits for the next memory save, or at
 // most SLOW_HOLD_MS, and the lines it changed are shown with the turn's own notes meanwhile (a new
 // lesson is in his conversation already). The memory, his standing orders and a new plan go in at once.
-export const SLOW_HOLD_MS = 5 * 60 * 1000;
+// 12 minutes, not 5: the chat cache is kept warm while no chat request comes (claude.js keep_warm), so
+// it no longer runs out by itself between memory saves.
+export const SLOW_HOLD_MS = 12 * 60 * 1000;
 // Free inventory slots at or under which a running goal is told to make room first (turnNotes).
 export const ROOM_LOW = 1;
 // After this long without a chat request the 5-minute cache has run out: nothing is saved by holding.
@@ -213,7 +215,7 @@ export class Prompter {
         return {
             memory: this.agent.history?.memory || '',
             orders: this.agent.orders ? this.agent.orders.promptText() : '',
-            plan: this.agent.thinker ? this.agent.thinker.promptText() : '',
+            plan: this.agent.thinker ? this.agent.thinker.promptText(Date.now(), { pointer: true }) : '',
             known: this.agent.learning ? this.agent.learning.knownPromptText() : '',
             lessons: steady.lessons,
             examples: steady.examples,
@@ -321,7 +323,9 @@ export class Prompter {
         // the cached middle: there each step it ran changed the cached part, and the next reply wrote
         // the whole middle to the cache again (8k-21k tokens, live on 19 Dec).
         const progress = sp && !sp.isStopped() ? this.agent.plan_runner?.statusText?.() : '';
-        if (progress) notes.push(progress.trim());
+        // Which plan in the conversation is his now (the cached middle only says where plans are: think.js PLAN_POINTER).
+        const which = this.agent.thinker?.planNote?.(now) || '';
+        if (which || progress) notes.push([which, progress.trim()].filter(Boolean).join(' '));
         // The chests he opened near here, from his own record (containers.js): memory trims dropped them.
         const chests = this.agent.bot ? openedNearText(this.agent.bot, 64, 5, now) : '';
         if (chests) notes.push(chests);
@@ -682,6 +686,12 @@ export class Prompter {
     // summarized ones (newerLinesText), so the save doesn't keep what they corrected.
     async promptMemSaving(to_summarize, newer = []) {
         await this.checkCooldown();
+        try {
+            const cached = await this._memSavingOnChatCache(to_summarize, newer);
+            if (cached) return cached;
+        } catch (err) {
+            console.warn('[memory] the save on the chat cache failed, so it is sent on its own:', err?.message || err);
+        }
         let prompt = this.profile.saving_memory;
         prompt = await this.replaceStrings(prompt, null, null, to_summarize);
         const later = newerLinesText(newer);
@@ -694,6 +704,36 @@ export class Prompter {
             const [_, afterThink] = resp.split('</think>')
             resp = afterThink;
         }
+        return resp;
+    }
+
+    // The memory save as one more request on the chat prompt: its start, its cached middle and the
+    // whole conversation (the turns to summarize and the newer ones) exactly as the last chat request
+    // sent them, so all of that is read from the cache, and the save's own instructions go at the end
+    // in place of the turn's situation. Sent on its own, the save cost $0.07-0.11 every ~3 minutes
+    // (live on 19 Dec at 12:46:24 and 12:49:39: 40k and 52k tokens at full price; the conversation
+    // it summarized was in the cache already). It goes to the same model as a chat turn. null when
+    // the chat prompt has no cached parts or no usable answer came, and the save is sent on its own.
+    async _memSavingOnChatCache(to_summarize, newer = []) {
+        const conversing = String(this.profile.conversing || '');
+        const parts = conversing.split('$CACHE_SPLIT');
+        if (parts.length < 3 || !this.chat_model?.supportsCacheSplit || !String(this.profile.saving_memory || '').includes('$TO_SUMMARIZE')) return null;
+        const turns = [...to_summarize, ...newer];
+        if (!turns.length) return null;
+        const left = newer.length;
+        const about = `the conversation above${left ? `: all of it but its last ${left} messages now leaves your context for good, so what your new memory keeps of it is all you will have` : ''}`;
+        const tail = 'MEMORY SAVE (this is not a turn of the game: answer with the new memory text only, no chat line and no command). '
+            + this.profile.saving_memory.replace('$TO_SUMMARIZE', () => about);
+        const prompt = await this.replaceStrings(parts[0] + '$CACHE_SPLIT' + parts[1] + '$CACHE_SPLIT' + tail, turns, this.convo_examples, to_summarize, null, { hold: true });
+        let resp = await this.chat_model.sendRequest(turns, prompt);
+        // A spend limit answers a request with turns with its notice, which must not become the memory.
+        const kind = this.chat_model.replyKind?.(turns);
+        if (kind && kind !== 'text') return null;
+        await this._saveLog(prompt, turns, resp, 'memSaving');
+        if (resp?.includes('</think>')) resp = resp.split('</think>').pop();
+        resp = String(resp ?? '').trim();
+        if (!resp || isNoReply(resp)) return null;
+        console.log(`[memory] saved on the chat cache (${turns.length} turns read from it)`);
         return resp;
     }
 

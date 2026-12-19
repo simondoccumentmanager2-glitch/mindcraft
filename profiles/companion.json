@@ -9,6 +9,7 @@
             "thinking": {
                 "type": "between_tools"
             },
+            "keep_warm": { "every_s": 255, "max": 6 },
             "budget": {
                 "monthly_usd": 85,
                 "by_month": { "2026-11": 35 },

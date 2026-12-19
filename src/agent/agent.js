@@ -487,6 +487,13 @@ export class Agent {
             if (checkInterrupt()) break;
             if (self_prompt) await this.prompter.waitPlayerReplies?.(); // a reply to a friend goes first (Prompter.promptConvo)
             if (checkInterrupt()) break;
+            // His plan is in the conversation, not in the prompt's cached part (think.js PLAN_POINTER): put
+            // it back when it has left with the older turns saved to memory.
+            const plan_turn = this.thinker?.planTurnIfMissing?.(this.history.turns);
+            if (plan_turn) {
+                console.log('[plan] put the plan back in the conversation: it had left with the older turns');
+                await this.history.add('system', plan_turn);
+            }
             let history = this.history.getHistory();
             let res = await this.prompter.promptConvo(history);
             if (this.pace) this.pace.replies++;
@@ -758,9 +765,12 @@ export class Agent {
                 // The autopilot keeps the item and goes on: the step's CHECK says whether the plan still
                 // works without that discard. Live on 19 Dec at 11:11:41 a held !discard("egg",1) stopped
                 // the plan at step 1, and the plan stayed stopped while the chat model went on by itself.
-                console.log('[chain] kept, not discarded:', step.text, '(the autopilot goes on):', String(note).split('\n')[0].slice(0, 200));
+                // Why, in one whole sentence: the reasons, without the note's advice (live on 19 Dec at
+                // 12:46:11 a cut at 200 characters ended the reason at "To throw it").
+                const why = String(note).split('\n')[0].split('. Thrown away')[0].replace(/^Discard check:\s*/, '');
+                console.log('[chain] kept, not discarded:', step.text, '(the autopilot goes on):', why);
                 this.history.add('system', `AUTOPILOT kept what ${step.text} would have thrown away, and went on with the step:\n${note}`);
-                this.last_chain_left_out?.push({ text: step.text, why: `kept by the discard check: ${String(note).split('\n')[0].slice(0, 200)}` });
+                this.last_chain_left_out?.push({ text: step.text, why: `kept by the discard check (${why})` });
                 continue;
             }
             if (note && auto && this.last_hold_kind === 'order') {
@@ -867,7 +877,7 @@ export class Agent {
                 // The autopilot's discards were planned with the inventory in view: only a strong reason
                 // keeps the item (the goal, fuel, food), not "it goes into some food" (an egg).
                 const n = typeof parsed === 'object' ? discardNote({ reg: this.bot.registry, item: parsed.args?.[0], num: parsed.args?.[1],
-                    items: this.bot.inventory?.items?.() || [], goal, held: (this.bot.discard_held ||= {}), weak: !auto }) : null;
+                    items: this.bot.inventory?.items?.() || [], goal, held: (this.bot.discard_held ||= {}), weak: !auto, planned: auto }) : null;
                 if (n) { this.last_hold_kind = 'discard'; return n; }
             }
             if (auto) return null;

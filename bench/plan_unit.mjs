@@ -311,5 +311,24 @@ ok(!r.failed && r.done.has(1), 'once the check passes, the autopilot goes on');
     ok(r.failed?.kind === 'check' && /the autopilot left out !discard\("netherrack", 40\) \(kept by the discard check/.test(r.failed.why), `a failed CHECK names what the autopilot left out: ${r.failed?.why}`);
 }
 
+{
+    // Checks joined with or (live on 19 Dec at 12:43:58 the has() half alone failed the step).
+    const ORS = `PLAN:
+1. Look DO: !explore("gilded_blackstone", 60) CHECK: has("gilded_blackstone",1) or, in words: new gilded_blackstone or blackstone seen
+2. Either DO: !stats CHECK: has("diamond", 1) or has("oak_log", 1)
+3. Both DO: !stats CHECK: has("diamond", 1) and has("oak_log", 1)`;
+    const st = autoSteps(ORS);
+    ok(st[0].any && st[0].words && st[1].any && !st[2].any, 'checks joined with or are alternatives; with and, all must hold');
+    a = fakeAgent(['ok', 'ok', 'ok'], ORS);
+    r = new PlanRunner(a);
+    console.log = () => {}; await r.runNext(); console.log = l;
+    ok(r.review === 1 && !r.failed && a.history.added.some(t => /did not hold \(has 0 gilded_blackstone/.test(t)), 'none of the readable ones holds: the part in words goes to the chat model to judge');
+    console.log = () => {}; r.verdict('CHECK FAILED: none seen.'); console.log = l;
+    a = fakeAgent(['ok', 'ok', 'ok'], ORS.replace(/^1\..*$/m, '1. Skip DO: !stats CHECK: has("oak_log", 1)'));
+    r = new PlanRunner(a);
+    console.log = () => {}; await r.runNext(); await r.runNext(); console.log = l;
+    ok(r.done.has(2) && r.failed?.n === 3, `one alternative that holds is enough (step 2 done), and and still needs all (step 3 failed: ${r.failed?.why})`);
+}
+
 console.log(bad ? `${bad} BAD` : 'all ok');
 process.exit(bad ? 1 : 0);

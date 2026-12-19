@@ -190,5 +190,16 @@
       "!whereSeen on a word that is no block, creature or biome name says so and lists your saved places with that word in their names.",
       "A walk result says within the closeness asked only when you are; otherwise how far you are, and that the walk counts from the block you stand in."
     ]
+  },
+  {
+    "id": "fast-play-7",
+    "at": "2026-12-19T13:10:00Z",
+    "changes": [
+      "Your plan from !think is now in the conversation (its turn starts \"YOUR PLAN\" or has \"Your plan, which stays in your prompt\"), and the turn notes say which plan is yours now. When older talk leaves the conversation, the plan turn is put back.",
+      "Plans: a CHECK can join checks with or, when any one of them is enough, e.g. has(\"oak_log\", 4) or has(\"oak_planks\", 16).",
+      "Plans: a plan's own discard step is no longer kept because your goal names the item (fuel and food are still kept, with why).",
+      "A long result (a !viewArea grid, a !scan by level, a long code log) is cut down to its start and end once you have answered it twice. Send the command again to see all of it.",
+      "!viewArea on an area too big says which side is over and gives ranges that fit."
+    ]
   }
 ]

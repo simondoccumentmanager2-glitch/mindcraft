@@ -110,14 +110,17 @@ export function spareItems(reg, items, goal, except, n = 3) {
 // The note that holds a !discard, or null. held: { item: time } of the items held already (each once
 // per DISCARD_HOLD_MS: after the note, sending it again throws it away).
 // weak: false for the autopilot (see keepReasons); its note then says how to throw it away anyway.
-export function discardNote({ reg, item, num, items, goal, held, now = Date.now(), weak = true }) {
+// planned: a plan's own step, which he wrote with the goal in view, so the goal naming the item is no
+// reason to keep it (fuel and food still are). Live on 19 Dec at 12:28, 12:31 and 12:46:11 plans
+// stopped at their own "!discard("netherrack", 60)" because the goal said "copying with netherrack".
+export function discardNote({ reg, item, num, items, goal, held, now = Date.now(), weak = true, planned = false }) {
     item = String(item || '').trim();
     if (!item || !reg) return null;
     if (held && held[item] != null && now - held[item] < DISCARD_HOLD_MS) return null;
     const have = Number.isFinite(Number(num)) && Number(num) > 0
         ? Math.min(Number(num), (items || []).filter(i => i?.name === item).reduce((s, i) => s + (i.count || 0), 0) || Number(num))
         : (items || []).filter(i => i?.name === item).reduce((s, i) => s + (i.count || 0), 0);
-    const reasons = keepReasons(reg, item, have, goal, { weak });
+    const reasons = keepReasons(reg, item, have, planned ? '' : goal, { weak });
     if (!reasons.length) return null;
     if (held) held[item] = now;
     const instead = spareItems(reg, items, goal, item);

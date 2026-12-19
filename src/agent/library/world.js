@@ -657,7 +657,13 @@ export function viewArea(bot, x1, y1, z1, x2, y2, z2) {
     const [ya, yb] = [Math.min(y1, y2), Math.max(y1, y2)].map(Math.floor);
     const [za, zb] = [Math.min(z1, z2), Math.max(z1, z2)].map(Math.floor);
     const dx = xb - xa + 1, dy = yb - ya + 1, dz = zb - za + 1;
-    if (dx > 40 || dz > 40 || dy > 32) return `That area is ${dx} x ${dy} x ${dz} (x, y, z); view at most 40 across and 32 high at a time.`;
+    if (dx > 40 || dz > 40 || dy > 32) {
+        // Which side is over, and a range of it that fits: live on 19 Dec at 12:46:09 the area was
+        // 41 high, he took "too big" for the z side, cut z and sent 41 high again.
+        const over = [['x', dx, 40, xa, xb], ['y', dy, 32, ya, yb], ['z', dz, 40, za, zb]].filter(([, d, max]) => d > max);
+        return `Not viewed: ${over.map(([k, d, max, a, b]) => `${k} ${a}..${b} is ${d} blocks, over the ${max} a view can show (try ${k} ${a}..${a + max - 1}, then ${a + max}..${b})`).join('; ')}. `
+            + `The area is ${dx} x ${dy} x ${dz} (x, y, z); a view shows at most 40 along x and z and 32 along y.`;
+    }
     const legend = {};
     const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
     const cache = new Map();

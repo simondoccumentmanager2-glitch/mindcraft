@@ -153,8 +153,19 @@ ok(['WHY YOU ARE THINKING: How do I get 8 more bookshelves?', 'GOAL: Make 15 boo
 ok(tc.system.includes('Java Edition 1.21.11') && tc.system.includes('CHECK'), 'think: told the version and the plan format');
 ok(ta.records.some(x => x.kind === 'plan' && x.text === PLAN && x.why === 'asked'), 'think: the plan goes into the experience log for the look-back');
 ok(ta.T.promptText().includes('YOUR PLAN (you made it with !think at') && ta.T.promptText().includes(PLAN) && ta.T.promptText().includes('- book: 3 paper + 1 leather'), 'think: the plan and the goal\'s game data are in his prompt');
+{
+    // The chat prompt's cached middle says where the plan is; the plan itself is in the conversation (round 9b).
+    const ptr = ta.T.promptText(Date.now(), { pointer: true });
+    ok(ptr.includes('YOUR PLAN: a plan you made with !think is in the conversation') && !ptr.includes(PLAN) && ptr.includes('- book: 3 paper + 1 leather'), 'think: the chat prompt\'s cached part points to the plan and keeps the game data');
+    ok(ptr === ta.T.promptText(Date.now() + 60000, { pointer: true }), 'think: that part does not change with the plan');
+    const planTurn = ta.T.planTurnIfMissing([{ role: 'system', content: 'older talk' }]);
+    ok(planTurn && planTurn.startsWith('YOUR PLAN (you made it with !think at') && planTurn.includes(PLAN), 'think: a plan missing from the conversation is put back whole');
+    ok(ta.T.planTurnIfMissing([{ role: 'system', content: 'You stepped back and thought it through. Your plan, which stays in your prompt until the goal changes:\n' + PLAN }]) === null, 'think: not when its turn is there');
+    ok(/^Your plan now: the one you made with !think at \d\d:\d\d/.test(ta.T.planNote()), `think: the turn notes say which plan is his: ${ta.T.planNote()}`);
+}
 ta.sp.prompt = 'Go fishing';
 ok(!ta.T.promptText().includes('YOUR PLAN'), 'think: a plan for another goal is not shown');
+ok(ta.T.planTurnIfMissing([]) === null && /^You have no plan now: the one from \d\d:\d\d in the conversation was for an earlier goal\.$/.test(ta.T.planNote()), 'think: a plan for another goal is not put back, and the notes say it is not his now');
 out = await ta.T.stepBack('again');
 ok(out.startsWith('Not now: you stepped back 0 min ago and have run 0 commands since; work on that plan first (not run yet: step 1, !lookup). !think opens again once you have run 2 since the plan or tried each step, or in 5 min.'),
     'think: not again right away when he asks, and he is told what is left of the plan: ' + out);
@@ -497,6 +508,37 @@ ok(describe({ t: '2026-11-30T19:10:00Z', kind: 'plan', why: 'asked', model: 'cla
     const cutPlan = fitPlan(huge, 2800);
     ok(cutPlan.length <= 2800 && /The rest of the plan was cut/.test(cutPlan) && autoSteps(cutPlan).every(s => /^has\(/.test(s.raw_check || '') || s.checks.length), 'a plan too long by itself loses whole steps at the end, and says so');
     ok(fitPlan('PLAN:\n1. a DO: !stats CHECK: has("x", 1)', 2800) === 'PLAN:\n1. a DO: !stats CHECK: has("x", 1)', 'a short answer is kept as it is');
+}
+
+{
+    // The chat cache is kept warm while no chat request comes (claude.js keep_warm, round 9b).
+    const m = new Claude('claude-sonnet-5-5', null, { max_tokens: 4096, thinking: { type: 'between_tools' }, keep_warm: { every_s: 255, max: 2 } });
+    ok(!('keep_warm' in m.params) && m.keep_warm?.every_ms === 255000 && m.keep_warm.max === 2, 'keep_warm is read from the profile and not sent to the API');
+    m.keep_warm.every_ms = 40;
+    const sent = [];
+    m.anthropic = { messages: { create: async (req) => { sent.push(req); return { model: req.model, usage: { cache_read_input_tokens: 30000, input_tokens: 0 } }; } } };
+    const l2 = console.log; console.log = () => {};
+    const body = { model: 'claude-sonnet-5-5', max_tokens: 4096, thinking: { type: 'between_tools' }, system: [{ type: 'text', text: 'stable', cache_control: { type: 'ephemeral' } }],
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'hi', cache_control: { type: 'ephemeral' } }] }, { role: 'system', content: 'stats now' }] };
+    m._armKeepWarm(body, undefined, Date.now(), false);
+    await new Promise(r => setTimeout(r, 250));
+    console.log = l2;
+    ok(sent.length === 2 && sent.every(r => r.max_tokens === 0 && r.messages.length === 1 && r.messages[0].role === 'user' && r.thinking?.type === 'between_tools'),
+        `two pings at most, each the request up to its newest cache mark with max_tokens 0 (sent ${sent.length})`);
+    ok(m._warm === null && body.messages.length === 2 && body.max_tokens === 4096, 'then the cache is let go, and the request itself is unchanged');
+    // A ping the API refuses turns keeping warm off.
+    const m2 = new Claude('claude-sonnet-5-5', null, { keep_warm: true });
+    m2.keep_warm.every_ms = 20;
+    m2.anthropic = { messages: { create: async () => { const e = new Error('max_tokens: 0 is not allowed here'); e.status = 400; throw e; } } };
+    const w2 = console.warn; console.warn = () => {};
+    m2._armKeepWarm(body, undefined, Date.now(), false);
+    await new Promise(r => setTimeout(r, 120));
+    console.warn = w2;
+    ok(m2._warm_off && m2._warm === null, 'a refused ping turns keeping warm off until restart');
+    // No mark on the last turn: nothing to keep warm.
+    const m3 = new Claude('claude-sonnet-5-5', null, { keep_warm: true });
+    m3._armKeepWarm({ model: 'x', messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] }, undefined, Date.now(), false);
+    ok(m3._warm === null, 'a request with no cache mark on its last turn is not kept warm');
 }
 
 console.log(bad ? `\n${bad} problem(s)` : '\nAll think checks passed');
