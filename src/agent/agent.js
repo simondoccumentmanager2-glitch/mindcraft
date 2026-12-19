@@ -493,6 +493,17 @@ export class Agent {
 
             console.log(`${this.name} full response to ${source}: ""${res}""`);
 
+            // A plan step whose CHECK is in words: the goal turn's reply says CHECK OK or CHECK FAILED
+            // first, read and taken out here so it doesn't go to chat (PlanRunner.verdict).
+            if (source === 'system' && this.plan_runner?.verdict) {
+                const judged = this.plan_runner.verdict(res);
+                if (judged !== res && !String(judged).trim()) {
+                    this.history.add(this.name, String(res).trim());
+                    break; // only the verdict: the autopilot goes on (or stops) from here
+                }
+                res = judged;
+            }
+
             if (isNoReply(res)) {
                 const said = (this.recent_said || []).at(-1);
                 const ctx = {
@@ -526,7 +537,14 @@ export class Agent {
             // it picked up remarks about the check that went to chat).
             const held = this.held_reply;
             this.held_reply = null;
-            if (/^\W*SAME\b/.test(res)) {
+            // SAME at the end of a sentence counts too, when nothing else in the reply is a command: live
+            // on 19 Dec at 11:16:43 "...with air above. SAME" went to chat with the word in it.
+            const same_last = /(?:^|[\s.!?:;,)])SAME\W*$/.test(res) && !containsCommand(res);
+            if (same_last && !/^\W*SAME\b/.test(res) && !(held && Date.now() - held.time <= HELD_REPLY_MS)) {
+                res = res.replace(/\s*\bSAME\W*$/, '').trim(); // nothing held: only the stray word goes
+                console.log('[learning] dropped a stray SAME at the end of a reply');
+                if (!res) break;
+            } else if (/^\W*SAME\b/.test(res) || same_last) {
                 if (!held || Date.now() - held.time > HELD_REPLY_MS) {
                     console.log('[learning] SAME, but no message is waiting from a lesson check; nothing sent.');
                     break;
@@ -720,6 +738,7 @@ export class Agent {
     async runChainRest(rest, checkInterrupt, self_prompt, { auto = false } = {}) {
         let last;
         this.last_chain_stopped = false;
+        this.last_chain_held = null; // the step a note held (not a failure), for the autopilot's words
         for (let k = 0; k < rest.length; k++) {
             const step = rest[k];
             const later = rest.slice(k);
@@ -729,10 +748,19 @@ export class Agent {
                 break;
             }
             const note = this.chainHold(step.name, step.text, { auto });
+            if (note && auto && this.last_hold_kind === 'discard') {
+                // The autopilot keeps the item and goes on: the step's CHECK says whether the plan still
+                // works without that discard. Live on 19 Dec at 11:11:41 a held !discard("egg",1) stopped
+                // the plan at step 1, and the plan stayed stopped while the chat model went on by itself.
+                console.log('[chain] kept, not discarded:', step.text, '(the autopilot goes on)');
+                this.history.add('system', `AUTOPILOT kept what ${step.text} would have thrown away, and went on with the step:\n${note}`);
+                continue;
+            }
             if (note) {
                 console.log('[chain] stopped before', step.text, 'to show a note');
                 this.history.add('system', note + '\n' + chainSkipNote(later, `a note came up before ${step.name}`));
                 this.last_chain_stopped = true;
+                this.last_chain_held = step.text;
                 break;
             }
             if (isAction(step.name)) this.self_prompter.handleUserPromptedCmd(self_prompt, true);
@@ -799,24 +827,30 @@ export class Agent {
         return [...(sp && !sp.isStopped?.() ? [sp.prompt, ...(sp.origins || []).map(o => o.said)] : []), plan].join('\n');
     }
 
+    // last_hold_kind: which check gave the note (order, skill, discard, lesson), for runChainRest.
     chainHold(name, text, { auto = false } = {}) {
+        this.last_hold_kind = null;
         if (!isAction(name)) return null;
         try {
             const order = this.orders?.checkCommand(name, text);
-            if (order) return order;
+            if (order) { this.last_hold_kind = 'order'; return order; }
             if (name === '!runSkill' && !auto) {
                 const n = this.learning.skillCheck?.(text);
-                if (n) return n;
+                if (n) { this.last_hold_kind = 'skill'; return n; }
             }
             if (name === '!discard') {
                 const parsed = parseCommandMessage(text);
-                const sp = this.self_prompter;
                 const goal = this.discardGoalText();
+                // The autopilot's discards were planned with the inventory in view: only a strong reason
+                // keeps the item (the goal, fuel, food), not "it goes into some food" (an egg).
                 const n = typeof parsed === 'object' ? discardNote({ reg: this.bot.registry, item: parsed.args?.[0], num: parsed.args?.[1],
-                    items: this.bot.inventory?.items?.() || [], goal, held: (this.bot.discard_held ||= {}) }) : null;
-                if (n) return n;
+                    items: this.bot.inventory?.items?.() || [], goal, held: (this.bot.discard_held ||= {}), weak: !auto }) : null;
+                if (n) { this.last_hold_kind = 'discard'; return n; }
             }
-            return auto ? null : this.learning.checkCommandLessons(name, text) || null;
+            if (auto) return null;
+            const n = this.learning.checkCommandLessons(name, text) || null;
+            if (n) this.last_hold_kind = 'lesson';
+            return n;
         } catch (err) {
             console.log('[chain] check failed:', err?.message || err);
             return null;

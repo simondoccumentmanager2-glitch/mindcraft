@@ -275,7 +275,14 @@ export function isDoneClaim(message) {
     // ("n't" has no word break before it.)
     if (/\b(not|failed|couldn't|missing|except|but|still|almost|nearly|short|remaining|to go)\b|n't\b|\bneeds?\b[^.!?]{0,30}\bmore\b|\bout of (?!\d)/.test(m)) return false;
     // A word in a compound is no claim: "the built-in command fails" (live on 1 Dec at 15:33:06).
-    return /\b(done|finished|complete|completed|built|all set|in place|ready|it's up|tilled|planted|placed|closed|sealed|filled|cleared|removed|fixed)\b(?!-)/.test(m);
+    // Nor is what he will do: live on 19 Dec at 11:29:48 "I'll climb out with !getOut ... then redo the
+    // route to the portal" was held as saying a job was done. Each sentence counts on its own.
+    const DONE_WORD = /\b(done|finished|complete|completed|built|all set|in place|ready|it's up|tilled|planted|placed|closed|sealed|filled|cleared|removed|fixed)\b(?!-)/;
+    const LATER = /\b(i'll|i will|i'm going to|going to|will|gonna|let me|then|next|once|after|until|before|when|if|to get|to make|so that)\b/;
+    return m.split(/(?<=[.!?])\s+|\n+/).some(sentence => {
+        const d = sentence.search(DONE_WORD);
+        return d >= 0 && !LATER.test(sentence.slice(0, d));
+    });
 }
 
 // A held message's command does not run either: it is named, so he can send it again. Live on 1 Dec

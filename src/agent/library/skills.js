@@ -8,6 +8,7 @@ import { parseSpec, specText, blockProps, propMismatches, badProps } from "./blo
 import fs from "fs";
 import * as sightings from "./sightings.js";
 import * as creatures from "./creatures.js";
+import * as containers from "./containers.js";
 import pf from 'mineflayer-pathfinder';
 import { safeMovements, nearlyBroken, keepLavaShut, lavaBesideOpening } from './movement_rules.js';
 import Vec3 from 'vec3';
@@ -1689,11 +1690,12 @@ export async function putInChest(bot, itemName, num=-1) {
     const chestContainer = await bot.openContainer(chest);
     try {
         await chestContainer.deposit(item.type, null, to_put);
+        containers.noteOpened(bot, chest, chestContainer);
     } finally {
         // also close it when deposit throws (a full chest), or later clicks go into the chest
         if (bot.currentWindow === chestContainer) chestContainer.close();
     }
-    log(bot, `Successfully put ${to_put} ${itemName} in the chest.`);
+    log(bot, `Successfully put ${to_put} ${itemName} in the chest at ${chestAt(chest)}.`);
     return true;
 }
 
@@ -1718,7 +1720,8 @@ export async function takeFromChest(bot, itemName, num=-1) {
     // Find all matching items in the chest
     let matchingItems = chestContainer.containerItems().filter(item => item.name === itemName);
     if (matchingItems.length === 0) {
-        log(bot, `Could not find any ${itemName} in the chest.`);
+        containers.noteOpened(bot, chest, chestContainer);
+        log(bot, `Could not find any ${itemName} in the chest at ${chestAt(chest)} (it has: ${containers.contentsText(chestContainer.containerItems())}).`);
         await chestContainer.close();
         return false;
     }
@@ -1739,12 +1742,15 @@ export async function takeFromChest(bot, itemName, num=-1) {
             remaining -= toTakeFromSlot;
         }
     } finally {
+        try { containers.noteOpened(bot, chest, chestContainer); } catch { /* best effort */ }
         // also close it when withdraw throws (a full inventory), or later clicks go into the chest
         if (bot.currentWindow === chestContainer) chestContainer.close();
     }
-    log(bot, `Successfully took ${totalTaken} ${itemName} from the chest.`);
+    log(bot, `Successfully took ${totalTaken} ${itemName} from the chest at ${chestAt(chest)}.`);
     return totalTaken > 0;
 }
+
+const chestAt = (chest) => `(${chest.position.x}, ${chest.position.y}, ${chest.position.z})`;
 
 export async function viewChest(bot) {
     /**
@@ -1760,18 +1766,25 @@ export async function viewChest(bot) {
         return false;
     }
     await goToPosition(bot, chest.position.x, chest.position.y, chest.position.z, 2);
+    const before = containers.openedBeforeWords(bot, chest.position);
     const chestContainer = await bot.openContainer(chest);
     let items = chestContainer.containerItems();
+    containers.noteOpened(bot, chest, chestContainer);
+    // Which chest: the nearest one is opened, and in a place with several he could not tell which
+    // he had searched (live on 19 Dec at 11:10:38 he opened a searched bastion chest again).
     if (items.length === 0) {
-        log(bot, `The chest is empty.`);
+        log(bot, `The chest at ${chestAt(chest)} is empty.`);
     }
     else {
-        log(bot, `The chest contains:`);
+        log(bot, `The chest at ${chestAt(chest)} contains:`);
         for (let item of items) {
             log(bot, `${item.count} ${item.name}`);
         }
     }
+    if (before) log(bot, before);
     await chestContainer.close();
+    const others = containers.unopenedNearText(bot, 32);
+    log(bot, others ? `Chests near you that you have not opened: ${others}. !viewChest opens the nearest chest, so go next to one first.` : 'You have opened every chest within 32 blocks.');
     return true;
 }
 
@@ -2111,7 +2124,7 @@ export async function goToGoal(bot, goal) {
                 const closer = /came no closer \(about (\d+) blocks/.exec(err?.message || '');
                 if (closer) throw new Error(`no way closer than about ${closer[1]} blocks from the goal was found from here${why}`);
                 if (err?.name === 'Timeout') throw new Error(`no way closer to the goal was found from here${why}`);
-                if (err?.name === 'NoPath') throw new Error(movements === onFoot ? `no way on foot leads there from here${why}` : `no way there, even digging and placing blocks.${protectedHoldWords(bot).replace(/\.$/, '')}${lavaHoldWords(bot).replace(/\.$/, '')}`);
+                if (err?.name === 'NoPath') throw new Error(movements === onFoot ? `no way on foot leads there from here${why}` : ('no way there, even digging and placing blocks.' + protectedHoldWords(bot) + lavaHoldWords(bot)).replace(/\.+$/, ''));
                 throw err;
             } finally {
                 watch?.stop();
@@ -2349,6 +2362,9 @@ function insideGroundNote(bot, x, y, z) {
         for (let dy = 1; dy <= 64; dy++) {
             const here = bot.blockAt(p.offset(0, dy, 0));
             if (!here) break;
+            // The bedrock roof of the nether: nothing above it is ground (live on 19 Dec this said "the
+            // first open space above it is at y=128" for a spot in a bastion).
+            if (here.name === 'bedrock' && p.y + dy >= 120) return ` (${p.x}, ${p.y}, ${p.z}) is inside the ground (${b.name}), solid up to the bedrock roof at y=${p.y + dy}.`;
             const above = bot.blockAt(p.offset(0, dy + 1, 0));
             if (here.boundingBox === 'empty' && (!above || above.boundingBox === 'empty'))
                 return ` (${p.x}, ${p.y}, ${p.z}) is inside the ground (${b.name}); the first open space above it is at y=${p.y + dy}${here.name === 'water' ? ', in water' : ''}.`;
@@ -2356,6 +2372,8 @@ function insideGroundNote(bot, x, y, z) {
         return ` (${p.x}, ${p.y}, ${p.z}) is inside the ground (${b.name}).`;
     } catch (err) { return ''; }
 }
+
+export const __insideGroundNoteForTest = insideGroundNote;
 
 // The point coordinates name: the middle of the block for whole numbers, where one stands on it.
 // Measured from the block's corner, hops that ended right next to the spot said "Stopped 1.6 blocks
@@ -2525,7 +2543,12 @@ export async function explore(bot, lookFor = 'anything', distance = 200) {
     if (wants) {
         const range = Math.max(distance, 64);
         // Blocks and biomes stay where they were seen: one already seen within range is a fact.
-        const known = sightings.find(bot, target).filter(o => o.dist <= range);
+        // A chest he has opened is not what he looks for when he looks for chests: live on 19 Dec at
+        // 11:20:58 "Not exploring: you have already seen chest within 64 blocks" sent him back to the
+        // bastion chests he had searched.
+        const opened = containers.CONTAINER_NAMES.includes(target)
+            ? (o) => !!containers.openedRecord(bot, new Vec3(Math.floor(o.x), Math.floor(o.y), Math.floor(o.z))) : () => false;
+        const known = sightings.find(bot, target).filter(o => o.dist <= range && !opened(o));
         const still = known.find(o => !o.mob);
         if (still) {
             log(bot, `Not exploring: you have already seen ${target} within ${range} blocks. Nearest: ${sightings.describeOne(still)}. (!whereSeen("${target}") lists more.)`);
@@ -3395,13 +3418,19 @@ export async function goToSurface(bot) {
             || (b.boundingBox === 'empty' && b.name !== 'water' && b.name !== 'lava');
         const TREE = /(_leaves|_log|_wood)$/;
         const R = 12, N = 2;
-        // The top block of each column (looking down from the sky), cached.
+        // The top block of each column (looking down from the sky), cached. In the nether, where every
+        // column ends at the bedrock roof, its first floor from 3 below your feet up (world.floorUp):
+        // live on 19 Dec at 11:12 this sent him toward "open ground" at y=128, above the roof.
+        const nether = world.inNether(bot);
         const tops = new Map();
         const topOf = (x, z) => {
             const k = x + ',' + z;
             if (tops.has(k)) return tops.get(k);
             let found = null;
-            for (let y = 319; y >= Math.min(fy - 1, 300); y--) {
+            if (nether) {
+                const y = world.floorUp(bot, x, z, fy - 3, Math.min(fy + 12, 125));
+                if (y != null) found = { y: y - 1, b: bot.blockAt(new Vec3(x, y - 1, z)) };
+            } else for (let y = 319; y >= Math.min(fy - 1, 300); y--) {
                 const b = bot.blockAt(new Vec3(x, y, z));
                 if (!b) break; // not loaded
                 if (!AIRLIKE(b) && !TREE.test(b.name)) { found = { y, b }; break; }

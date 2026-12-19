@@ -20,6 +20,10 @@ c = commandChain(Array(12).fill('!inventory').join(' '));
 ok(c.length === MAX_CHAIN_PER_REPLY, `at most ${MAX_CHAIN_PER_REPLY} steps`);
 c = commandChain('just chatting');
 ok(c.length === 0, 'no command, no chain');
+c = commandChain("Quick correction: !digDown(0) isn't what I want here.");
+ok(c.length === 0, 'a command the reply says it won\'t use is not run (live 19 Dec 11:30:51)');
+c = commandChain('Instead of !digDown(3) I will walk: !goToCoordinates(1, 64, 2, 1)');
+ok(c.length === 1 && c[0].name === '!goToCoordinates', '"instead of !x(...)" names x; the walk after it runs');
 
 // 2. chainStopped
 ok(chainStopped('RESULT CHECK (read from the world): 1 action: 0 confirmed, 1 FAILED.'), 'a FAILED result check stops a chain');
@@ -43,7 +47,7 @@ function fake(results, holds = {}) {
 const steps = (...names) => names.map(n => ({ text: n + '()', name: n }));
 // executeCommand is imported by agent.js; stub through the commands map is heavy, so run the loop with
 // a local copy that calls a fake executor in place of executeCommand.
-async function runWith(agent, rest, results) {
+async function runWith(agent, rest, results, opts = undefined) {
     const orig = Agent.prototype.runChainRest.toString();
     let k = 0;
     const exec = async () => results[k++];
@@ -52,7 +56,7 @@ async function runWith(agent, rest, results) {
     const skip = (r, why) => r.length ? `CHAIN STOPPED: ${why}: ${r.map(x => x.text).join(' ')}` : '';
     const run = fn(exec, () => true, chainStopped, skip, softFailed);
     const l = console.log; console.log = () => {};
-    try { return await run.call(agent, rest, () => false, true); } finally { console.log = l; }
+    try { return await run.call(agent, rest, () => false, true, opts); } finally { console.log = l; }
 }
 let a = fake();
 let last = await runWith(a, steps('!collectBlocks', '!smeltItem', '!inventory'), ['RESULT CHECK: 1 action: 1 confirmed.', 'RESULT CHECK: 1 action: 1 confirmed.', 'INVENTORY']);
@@ -63,6 +67,24 @@ ok(a.history.added.length === 2 && /CHAIN STOPPED.*!smeltItem\(\) !inventory\(\)
 a = fake([], { '!discard': 'That is your fuel.' });
 await runWith(a, steps('!inventory', '!discard', '!inventory'), ['INVENTORY', 'x', 'y']);
 ok(a.history.added.length === 2 && /fuel/.test(a.history.added[1]) && /CHAIN STOPPED/.test(a.history.added[1]), 'a held step stops the chain with its note');
+// The autopilot keeps what a discard check holds and goes on (live 19 Dec 11:11:41 a held
+// !discard("egg",1) stopped the plan); the chat model's chain still stops there.
+{
+    const held = () => { const x = fake(); x.chainHold = function (name) { this.last_hold_kind = name === '!discard' ? 'discard' : null; return name === '!discard' ? 'Discard check: egg is food.' : null; }; return x; };
+    let x = held();
+    await runWith(x, steps('!moveAway', '!discard', '!inventory'), ['moved', 'INVENTORY'], { auto: true });
+    ok(!x.last_chain_stopped && x.history.added.length === 3 && /AUTOPILOT kept/.test(x.history.added[1]) && x.history.added[2] === 'INVENTORY',
+        'the autopilot keeps a held discard\'s item and runs the rest of the step');
+    x = held();
+    await runWith(x, steps('!moveAway', '!discard', '!inventory'), ['moved', 'INVENTORY']);
+    ok(x.last_chain_stopped && x.last_chain_held === '!discard()' && x.history.added.length === 2, 'a chat model\'s chain stops at the held discard, and says it was held');
+    const { discardNote } = await import('../src/agent/discard_check.js');
+    const reg = (await import('prismarine-registry')).default('1.21.6');
+    const egg = (weak) => discardNote({ reg, item: 'egg', num: 1, items: [{ name: 'egg', count: 1 }], goal: 'get netherite gear', held: {}, weak });
+    ok(/goes into food/.test(egg(true) || '') && egg(false) === null, 'an egg (it only goes into food) holds a chat model\'s discard, not the autopilot\'s');
+    const coal = discardNote({ reg, item: 'coal', num: 20, items: [{ name: 'coal', count: 20 }], goal: 'get netherite gear', held: {}, weak: false });
+    ok(/fuel/.test(coal || '') && /it was kept/.test(coal || '') && !/SAME/.test(coal || ''), 'fuel still holds the autopilot\'s discard, with a note that fits it');
+}
 // The autopilot's chains: the checks know it (no lesson or failed-skill hold there, chainHold).
 {
     const seen = [];

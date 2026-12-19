@@ -78,8 +78,22 @@ r = new PlanRunner(a);
 console.log = () => {}; await r.runNext(); console.log = l;
 ok(r.review === 1 && /judge from the results/.test(a.history.added.at(-1)), 'a words-only check hands the step to the chat model to judge');
 ok(!(await r.runNext()), 'the chat model gets its turn before the next step');
+ok(!(await r.runNext()) && r.judging === 1, 'until its reply says CHECK OK or CHECK FAILED, the autopilot waits');
+console.log = () => {}; let said = r.verdict('CHECK OK. The walls look finished, moving on.'); console.log = l;
+ok(said === 'The walls look finished, moving on.' && r.judging == null && r.done.has(1), 'CHECK OK is read and taken out of the reply');
 console.log = () => {}; await r.runNext(); console.log = l;
 ok(r.done.has(2), 'then the autopilot goes on');
+// A reply that says the step did not work, or says nothing on it, stops the autopilot there (live
+// 19 Dec 11:19:22: "No template in this one either", and the autopilot took from the chest anyway).
+for (const [reply, why] of [['CHECK FAILED: no template in this chest.', /judged its CHECK \(in words\) as failed/], ['No template in this one either.', /did not say CHECK OK/]]) {
+    a = fakeAgent(['ok', 'ok'], WORDS);
+    r = new PlanRunner(a);
+    console.log = () => {}; await r.runNext(); await r.runNext(); said = r.verdict(reply); console.log = l;
+    ok(r.failed?.n === 1 && r.failed.kind === 'words' && why.test(r.failed.why) && !r.done.has(1) && !/CHECK/.test(said), `"${reply}": the autopilot stops at step 1`);
+    ok(!(await r.runNext()) && /start a reply with CHECK OK/.test(r.statusText()), 'nothing more runs, and the prompt says how to go on');
+}
+console.log = () => {}; said = r.verdict('CHECK OK, it was fine after all.'); console.log = l;
+ok(!r.failed && r.done.has(1) && said === 'it was fine after all.', 'a later CHECK OK lets the stopped step pass');
 
 // Each step is said in chat, the way a player says what they do next.
 a = fakeAgent(['ok']); a.said = []; a.openChat = (t) => a.said.push(t);
@@ -205,6 +219,38 @@ ok(!r.failed && r.done.has(1), 'once the check passes, the autopilot goes on');
     r = new PlanRunner(a);
     console.log = () => {}; await r.runNext(); r.recheckFailed(); console.log = l;
     ok(r.failed?.n === 1 && r.failed.next_ok === true, 'step 2 held already when step 1 stopped: no sign of progress, it stays stopped');
+}
+
+// A step whose CHECK is in words is passed over when looking for progress (live 19 Dec 11:11:41:
+// step 2 was a scan judged in words, and he walked to step 3's spot himself; the plan stayed stopped).
+{
+    const WORDS = `PLAN:
+1. Free slots DO: !discard("dirt", 5) CHECK: free(40)
+2. Scan DO: !scan(0, 60, 0, 20, 70, 20) CHECK: in words, the scan shows a way
+3. Walk DO: !goToCoordinates(10, 64, 10, 1) CHECK: at(10, 64, 10, 2)
+4. Chop DO: !collectBlocks("oak_log", 4) CHECK: has("oak_log", 7)`;
+    a = fakeAgent(['ok', 'ok'], WORDS);
+    r = new PlanRunner(a);
+    console.log = () => {}; await r.runNext(); console.log = l;
+    ok(r.failed?.n === 1 && r.failed.next_ok === false, 'step 1 stopped; step 3 (the first readable one after it) did not hold then');
+    bot.entity.position = new Vec3(10.2, 64, 10.4);
+    console.log = () => {}; const go = r.ready(); console.log = l;
+    ok(go && !r.failed && [1, 2, 3].every(n => r.done.has(n)) && !r.done.has(4), 'he walked to step 3\'s spot himself: the plan moves past the words-only step 2, step 4 is next');
+    // A note that held a command is said as a hold, not as a failure.
+    a = fakeAgent(['fail'], WORDS);
+    a.runChainRest = async () => { a.last_chain_stopped = true; a.last_chain_held = '!discard("dirt", 5)'; };
+    r = new PlanRunner(a);
+    console.log = () => {}; await r.runNext(); console.log = l;
+    ok(/a note held !discard/.test(r.failed?.why || '') && a.history.added.some(t => /a note held/.test(t)), 'a step stopped by a note says the note held it, not that a command failed');
+    // A step cut off by self_preservation is not run again by itself (live 19 Dec 11:29:29: it was,
+    // 1.5 s later, and walked him onto a shelf beside lava); other cut-offs leave it to run again.
+    for (const [why, stops] of [['the self_preservation mode took over', true], ['the self_defense mode took over', false]]) {
+        a = fakeAgent(['ok'], WORDS);
+        a.self_prompter = { stop_why: why };
+        r = new PlanRunner(a);
+        console.log = () => {}; await r.runNext(() => true); console.log = l;
+        ok(stops ? r.failed?.kind === 'cut' && /self_preservation/.test(r.failed.why) : !r.failed, `${why}: ${stops ? 'the autopilot stops at that step' : 'the step runs again later'}`);
+    }
 }
 
 console.log(bad ? `${bad} BAD` : 'all ok');

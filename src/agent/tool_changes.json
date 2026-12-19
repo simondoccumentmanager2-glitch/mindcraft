@@ -142,5 +142,20 @@
       "Armor you pick up or craft now goes on only where you wear nothing; a piece you put on yourself stays on. To wear a better piece in place of the one you wear, !equip it.",
       "When you die, the autopilot stops: the plan was made for where you were and what you carried. Make a new plan with !think from where you respawned; until then the autopilot runs nothing."
     ]
+  },
+  {
+    "id": "fast-play-3",
+    "at": "2026-12-19T11:30:00Z",
+    "changes": [
+      "In the nether, the ground is read from the floor up: the radar no longer says \"underground\" there (the nether has no sky), and !getOut climbs to the floor around you, not toward the bedrock roof. A spot inside the ceiling is reported as solid up to the roof.",
+      "!scan of a box too big for one scan now shows the part around you that fits, at the level of your feet, and names the levels and area it left out, instead of only refusing.",
+      "!viewChest, !takeFromChest and !putInChest now say which chest (its coordinates). !viewChest also says when you opened that chest before and what it had, and lists the chests within 32 blocks you have not opened yet. Every chest you open is kept with its contents, and !think sees that list.",
+      "The autopilot keeps an item a discard check holds and goes on with the step (its CHECK decides); an item that only goes into some food (an egg) is no reason to keep it there. A step a note held is reported as held, not as failed.",
+      "When a plan step stopped and you then do a later step yourself, the autopilot goes on once that later step's CHECK holds, also when the steps between have a CHECK in words.",
+      "!lookAtArea answers a question that is not about a build with an ANSWER line first, not with a build fix.",
+      "After a plan step whose CHECK is in words, start your reply with CHECK OK or CHECK FAILED (not sent to chat). The autopilot goes on only after CHECK OK; after CHECK FAILED, or a reply that says neither, it stops at that step until you fix it, !think again, or say CHECK OK.",
+      "When the self_preservation mode cuts off a plan step (fire, lava, water, a fall), the autopilot stops at that step instead of running it again: look where you are first.",
+      "Code is no longer thrown away for style-only lint messages (a while(true) loop, an extra escape, an async function with no await when it calls no skill)."
+    ]
   }
 ]

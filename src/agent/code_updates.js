@@ -384,8 +384,11 @@ export class CodeUpdates {
         // The commands the message runs are no claim about a tool: live on 19 Dec at 10:46:45
         // !think("I keep dying/failing in the nether ...") was held as working around !think.
         const said = String(text || '').replace(/![A-Za-z_]\w*\((?:[^()"']|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')*\)/g, ' ');
+        // Nor is a tool the message itself runs worked around: live on 19 Dec at 11:17:36 a reply that
+        // was a !think(...) call, saying the last plan had failed, was held as working around !think.
+        const used = new Set([...String(text || '').matchAll(/!([A-Za-z_]\w*)\s*\(/g)].map(m => m[1].toLowerCase()));
         const tools = [...new Set(toolClaims(said, this._allNames()).flatMap(c => c.tools))]
-            .filter(t => !ran(t) && now - (this.held[t] || 0) >= HOLD_AGAIN_MS);
+            .filter(t => !used.has(String(t).toLowerCase()) && !ran(t) && now - (this.held[t] || 0) >= HOLD_AGAIN_MS);
         if (!tools.length) return null;
         for (const t of tools) this.held[t] = now;
         const names = tools.map(t => '!' + t).join(' and ');

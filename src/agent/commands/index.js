@@ -36,9 +36,20 @@ const argRegex = /-?\d+(?:\.\d+)?|true|false|"[^"]*"/g;
 // in passing comes first in many replies: live on 30 Nov at 20:19:03 "I'll check with !think for a
 // better plan" came before the real !think("..."), and the reply failed with "Command !think was
 // given 0 args".
+// A command the reply says it won't use is named, not called: "Quick correction: !digDown(0) isn't
+// what I want here" ran !digDown(0) (live on 19 Dec at 11:30:51), and "instead of !x(...)" names one.
+const NEGATED_AFTER = /^["'`)\]]*\s*(?:isn't|is not|wasn't|was not|won't|will not|doesn't|does not|didn't|did not|can't|cannot|was wrong|is wrong|was a mistake)\b/i;
+const NEGATED_BEFORE = /\b(?:instead of|rather than|not|no|without|avoid|don't use|didn't use|won't use|never use|stop using)\s*["'`(]*$/i;
+export function namedNotCalled(text, m) {
+    return NEGATED_AFTER.test(text.slice(m.index + m[0].length, m.index + m[0].length + 24))
+        || NEGATED_BEFORE.test(text.slice(Math.max(0, m.index - 24), m.index));
+}
+
 function findCommand(message) {
     let first = null;
-    for (const m of String(message ?? '').matchAll(commandRegexAll)) {
+    const text = String(message ?? '');
+    for (const m of text.matchAll(commandRegexAll)) {
+        if (namedNotCalled(text, m)) continue;
         first ??= m;
         const command = commandMap['!' + m[1]];
         if (command && (commandParams(command).length > 0) === (m[2] !== undefined)) return m;
@@ -99,6 +110,7 @@ export function commandChain(message, max = MAX_CHAIN_PER_REPLY) {
         const command = commandMap['!' + m[1]];
         if (!command) continue;
         if ((commandParams(command).length > 0) !== (m[2] !== undefined)) continue;
+        if (namedNotCalled(text, m)) continue;
         if (CHAIN_ENDERS.has(command.name)) break;
         out.push({ text: m[0], end: m.index + m[0].length, name: command.name });
     }

@@ -10,6 +10,19 @@ import { EventEmitter } from 'events';
 import worker_threads from 'worker_threads';
 global.Worker = worker_threads.Worker;
 
+// The viewer's models are of 1.16 mobs: a newer mob (a piglin, say) logs a TypeError with its stack,
+// and its stand-in box, with no size, a THREE warning of 40 lines. Live on 19 Dec one look in a
+// bastion logged 19 of each, hundreds of lines that buried the bot's own. Those two are dropped.
+function viewerNoise(args) {
+    const a = args[0];
+    if (typeof a === 'string') return a.startsWith('THREE.BufferGeometry.computeBoundingSphere()');
+    return a instanceof Error && /prismarine-viewer[\\/]viewer[\\/]lib[\\/]entit/.test(String(a.stack || ''));
+}
+for (const level of ['log', 'warn', 'error']) {
+    const orig = console[level].bind(console);
+    console[level] = (...args) => { if (!viewerNoise(args)) orig(...args); };
+}
+
 // Renders what the bot would see, with the game's textures, on a canvas with no screen (headless
 // WebGL; on a server it needs a virtual display, see the Dockerfile's xvfb-run). The renderer is
 // loaded only when vision is on, and a failure to start it leaves this.ok false with the reason in

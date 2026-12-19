@@ -61,8 +61,19 @@ export function pathDigTool(bot, block) {
 }
 
 // breakCrops: for choosing what to harvest only. Paths still never break crops or farmland.
+// Blocks a walk that may build places (to climb or bridge out of a closed-in spot), junk first. The
+// pathfinder's own list is only dirt and cobblestone: live on 19 Dec by the portal in the nether a
+// walk said "no way there, even digging and placing blocks" six times in 50 s with 133 netherrack in
+// his pack, while his own pillar of it got him out. No falling blocks (sand, gravel).
+const SCAFFOLD = ['cracked_polished_blackstone_bricks', 'polished_blackstone_bricks', 'cobblestone', 'dirt', 'netherrack',
+    'cobbled_deepslate', 'blackstone', 'andesite', 'diorite', 'granite', 'tuff', 'stone', 'deepslate', 'basalt', 'soul_soil', 'end_stone', 'calcite'];
+
 export function safeMovements(bot, { breakCrops = false } = {}) {
     const m = new pf.Movements(bot);
+    try {
+        const ids = SCAFFOLD.map(n => bot.registry?.itemsByName?.[n]?.id).filter(id => id != null);
+        if (ids.length) m.scafoldingBlocks = ids;
+    } catch { /* the pathfinder's own list stays */ }
     m.canOpenDoors = true; // walk in through doors instead of digging through walls
     m.liquidCost = SWIM;
     m.exclusionAreasBreak.push((b) => (b && ((!breakCrops && FARM.has(b.name)) || protectedAreaAt(b.position))) ? FORBIDDEN : 0);

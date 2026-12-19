@@ -69,7 +69,8 @@ function namesIn(text) {
 }
 
 // Why the item is worth keeping, as short phrases ([] when it is not): food, what it makes, fuel, the goal.
-export function keepReasons(reg, item, have, goal) {
+// weak: also "it goes into some food" (with other things), the weakest reason (the autopilot leaves it out).
+export function keepReasons(reg, item, have, goal, { weak = true } = {}) {
     const out = [];
     const named = namesIn(goal);
     if (String(goal || '').trim()) {
@@ -90,7 +91,7 @@ export function keepReasons(reg, item, have, goal) {
         const made = foodsMadeFrom(reg, item);
         const alone = made.filter(m => m.alone).sort((a, b) => a.need - b.need)[0];
         if (alone) out.push(`${item} makes food: ${alone.need} make ${alone.make} ${alone.food}${have >= alone.need ? ` (your ${have} make ${Math.floor(have / alone.need) * alone.make})` : ''}`);
-        else if (made.length && !out.length) out.push(`${item} goes into food (${made.slice(0, 3).map(m => m.food).join(', ')})`);
+        else if (weak && made.length && !out.length) out.push(`${item} goes into food (${made.slice(0, 3).map(m => m.food).join(', ')})`);
     }
     return out;
 }
@@ -108,17 +109,21 @@ export function spareItems(reg, items, goal, except, n = 3) {
 
 // The note that holds a !discard, or null. held: { item: time } of the items held already (each once
 // per DISCARD_HOLD_MS: after the note, sending it again throws it away).
-export function discardNote({ reg, item, num, items, goal, held, now = Date.now() }) {
+// weak: false for the autopilot (see keepReasons); its note then says how to throw it away anyway.
+export function discardNote({ reg, item, num, items, goal, held, now = Date.now(), weak = true }) {
     item = String(item || '').trim();
     if (!item || !reg) return null;
     if (held && held[item] != null && now - held[item] < DISCARD_HOLD_MS) return null;
     const have = Number.isFinite(Number(num)) && Number(num) > 0
         ? Math.min(Number(num), (items || []).filter(i => i?.name === item).reduce((s, i) => s + (i.count || 0), 0) || Number(num))
         : (items || []).filter(i => i?.name === item).reduce((s, i) => s + (i.count || 0), 0);
-    const reasons = keepReasons(reg, item, have, goal);
+    const reasons = keepReasons(reg, item, have, goal, { weak });
     if (!reasons.length) return null;
     if (held) held[item] = now;
     const instead = spareItems(reg, items, goal, item);
+    if (!weak) return `Discard check: ${reasons.join('; ')}. Thrown away, it is gone for good, so it was kept.`
+        + (instead.length ? ` If you need room, nothing here needs these: ${instead.join(', ')}.` : '')
+        + ' To throw it away anyway, send that !discard yourself: it is not held again.';
     return `Discard check (your command has not run yet, and your friend has not seen your message): ${reasons.join('; ')}. Thrown away, it is gone for good.`
         + (instead.length ? ` If you need room, nothing here needs these: ${instead.join(', ')}.` : '')
         + ' If you still mean to throw it away, reply with just SAME and it goes out as it was. If not, do something else. Don\'t mention this check: the player doesn\'t see it.';

@@ -263,7 +263,11 @@ export class Coder {
         const eslint = new ESLint();
         const results = await eslint.lintText(code);
         const codeLines = code.split('\n');
-        const exceptions = results.map(r => r.messages).flat();
+        // "has no 'await' expression" matters only when a skill is called without await (it would run
+        // on after the code ends, and the result would say done): code that only reads the world runs
+        // fine. Live on 19 Dec at 11:25:55 such code was thrown away and written again.
+        const unawaited = /(?<!\bawait\s*)\b(?:skills|learned)\.\w+\s*\(/.test(code);
+        const exceptions = results.map(r => r.messages).flat().filter(m => !(m.ruleId === 'require-await' && !unawaited));
 
         if (exceptions.length > 0) {
             exceptions.forEach((exc, index) => {

@@ -28,6 +28,11 @@ ok(!lavaBeside(null, new Vec3(0, 64, 0), new Map()), 'no lava near: nothing');
     try { m = safeMovements(bot); } catch (err) { console.log('safeMovements could not be built with a fake bot:', err?.message); }
     ok(!!m, 'the movements of a walk are built');
     if (m) {
+        const names = m.scafoldingBlocks.map(id => registry.items[id]?.name);
+        ok(names.includes('netherrack') && names.includes('cobblestone') && names.includes('dirt') && !names.includes('sand') && !names.includes('gravel'),
+            'a walk that may build can place netherrack (and dirt, cobblestone), never sand or gravel');
+    }
+    if (m) {
         const cost = (p) => m.exclusionAreasStep.reduce((s, f) => s + (f({ position: p, name: 'air' }) || 0), 0);
         ok(cost(new Vec3(-57, 32, -102)) > cost(new Vec3(-60, 32, -102)), 'a step beside lava costs more than one two blocks away');
         bot.entity.isInLava = true;

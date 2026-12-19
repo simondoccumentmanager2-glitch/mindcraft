@@ -537,13 +537,29 @@ export function renderBox(bot, x1, y1, z1, x2, y2, z2, maxBlocks = 600) {
     const [za, zb] = [Math.min(z1, z2), Math.max(z1, z2)].map(Math.floor);
     const volume = (xb - xa + 1) * (yb - ya + 1) * (zb - za + 1);
     if (volume > maxBlocks) {
-        const layer = (xb - xa + 1) * (zb - za + 1);
-        if (layer > maxBlocks)
-            return `That box is ${volume} blocks; scan at most ${maxBlocks} at a time. One y level of it is already ${layer} blocks (${xb - xa + 1} x ${zb - za + 1}), so split it along x or z as well.`;
-        const layers = Math.max(1, Math.floor(maxBlocks / layer));
-        return `That box is ${volume} blocks; scan at most ${maxBlocks} at a time.` + (layers <= yb - ya
-            ? ` This area fits ${layers} y level${layers === 1 ? '' : 's'} per scan: start with y${ya}..y${Math.min(yb, ya + layers - 1)}.`
-            : ' Split the area into smaller boxes.');
+        // Too big for one scan: the part of it around him that fits, at the level of his feet, and what
+        // was left out. Live on 19 Dec at 11:11:43 a plan's scan of 8190 blocks came back as only a
+        // refusal, and the next reply did the one level that fitted.
+        const me = bot.entity?.position?.floored?.() || new Vec3(xa, ya, za);
+        const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+        let wx = xb - xa + 1, wz = zb - za + 1;
+        if (wx * wz > maxBlocks) {
+            const side = Math.floor(Math.sqrt(maxBlocks));
+            if (Math.min(wx, wz) >= side) wx = wz = side;
+            else if (wx < wz) wz = Math.floor(maxBlocks / wx);
+            else wx = Math.floor(maxBlocks / wz);
+        }
+        const levels = Math.max(1, Math.min(yb - ya + 1, Math.floor(maxBlocks / (wx * wz))));
+        // His feet level first, then the floor under it, then upward.
+        const y0 = clamp(me.y - (levels >= 2 ? 1 : 0), ya, yb - levels + 1);
+        const x0 = clamp(me.x - Math.floor(wx / 2), xa, xb - wx + 1), z0 = clamp(me.z - Math.floor(wz / 2), za, zb - wz + 1);
+        const part = [x0, y0, z0, x0 + wx - 1, y0 + levels - 1, z0 + wz - 1];
+        const ys = levels === 1 ? `y${y0}` : `y${y0}..${y0 + levels - 1}`;
+        const flat = wx === xb - xa + 1 && wz === zb - za + 1;
+        const left = [ya < y0 ? `y${ya}..${y0 - 1}` : '', yb > y0 + levels - 1 ? `y${y0 + levels}..${yb}` : ''].filter(Boolean).join(' and ');
+        const head = `That box is ${volume} blocks, more than the ${maxBlocks} one scan shows, so this is ${flat ? ys : `x${x0}..${x0 + wx - 1} z${z0}..${z0 + wz - 1} at ${ys}, the part nearest you,`} only`
+            + `${me.y >= ya && me.y <= yb ? ' (your feet are at y' + me.y + ')' : ''}.${left ? ` Not shown: ${left}${flat ? '' : ' and the rest of the area'}; scan those by name.` : flat ? '' : ' The rest of the area is not shown; scan it by name.'}`;
+        return head + '\n' + renderBox(bot, ...part, maxBlocks);
     }
     const legend = {};
     const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
@@ -977,12 +993,35 @@ export function describeGoalSpots(bot, text, { memory = '', max = 5, now = Date.
 }
 
 const TREE_PART = /(_leaves|_log|_wood)$/;
+// The nether has a roof over everything (bedrock at y=127), so the ground there is found from the
+// floor up, not from the sky down.
+export function inNether(bot) {
+    return /nether/.test(String(bot?.game?.dimension || ''));
+}
+
+// The first floor of a column at or above `from` (a solid block with two open blocks over it), up
+// to `to`: the standing height, or null. For the nether, where the first block from above is the roof.
+export function floorUp(bot, x, z, from, to) {
+    const open = (b) => b && b.boundingBox === 'empty' && b.name !== 'lava';
+    for (let y = from; y <= to; y++) {
+        const under = bot.blockAt(new Vec3(x, y - 1, z));
+        if (!under) return null;
+        if (under.boundingBox !== 'block' || under.name === 'bedrock' && y - 1 >= 120) continue;
+        if (open(bot.blockAt(new Vec3(x, y, z))) && open(bot.blockAt(new Vec3(x, y + 1, z)))) return y;
+    }
+    return null;
+}
+
 export function getGroundInfo(bot, ring = 3) {
     // land: the standing height of the open ground around you (the median of 8 columns `ring` blocks
     // away, trees skipped). roof: the first solid block above your head, null under open sky.
+    // In the nether, land is the first floor of each column from 3 below your feet up: from the sky
+    // down every column ends at the roof. Live on 19 Dec at 11:12 the radar said "deep underground"
+    // there, and !getOut dug straight up 31 blocks through a bastion toward "open ground" at y=128.
     const p = bot.entity.position.floored();
     const hi = Math.min(p.y + 48, 319);
-    const top = (x, z) => {
+    const nether = inNether(bot);
+    const top = nether ? (x, z) => floorUp(bot, x, z, p.y - 3, Math.min(p.y + 12, 125)) : (x, z) => {
         for (let y = hi; y >= p.y - 3; y--) {
             const b = bot.blockAt(new Vec3(x, y, z));
             if (!b) return null;
@@ -1007,7 +1046,7 @@ export function getGroundInfo(bot, ring = 3) {
         if (!b) break;
         if (b.boundingBox === 'block' && !TREE_PART.test(b.name)) { roof = y; break; }
     }
-    return { land, roof, depth: land == null ? 0 : land - p.y, low };
+    return { land, roof, depth: land == null ? 0 : land - p.y, low, nether };
 }
 
 // The water around him as he would see it: how deep (bottom and surface), whether air is open straight
@@ -1068,10 +1107,16 @@ export function describeRadar(bot, places = []) {
             (spot ? `Nearest dry ground (${spot.x},${spot.y},${spot.z}), ${spot.x === f.x && spot.z === f.z ? 'straight above you' : `${Math.round(Math.hypot(spot.x - f.x, spot.z - f.z))} ${directionName(spot.x - f.x, spot.z - f.z)}`}` +
                 (spot.y > w.surface + 1 ? `, its top ${spot.y - w.surface - 1} block(s) above the water (a step is needed to climb out)` : '') + '.'
                 : 'No dry ground within 32 blocks.') + ' !getOut gets you out.';
-    } else if (g.depth >= 3 && g.roof != null) {
+    } else if (g.depth >= 3 && g.roof != null && !g.nether) {
         where = `Underground, about ${g.depth} blocks below the ground (y=${g.land}). !getOut climbs out.`;
     } else if (g.depth >= 2 && g.low === 0) {
         where = `In a pit or shaft ${g.depth} deep (ground at y=${g.land}). !getOut climbs out.`;
+    } else if (g.nether && g.depth >= 3) {
+        where = `In a dip, ${g.depth} blocks below the ground around you (y=${g.land}).`;
+    } else if (g.nether) {
+        // No sky in the nether: what is over him is a ceiling or the roof, not ground to dig up to.
+        where = g.roof != null && g.roof - f.y <= 8 ? `On the ground, under a ceiling (solid block at y=${g.roof}). The nether has no sky.`
+            : `On open ground${g.roof != null ? ` (the nearest block above is at y=${g.roof})` : ''}. The nether has no sky.`;
     } else if (g.roof != null && g.roof - f.y <= 8) {
         where = `On the surface, under cover (solid block at y=${g.roof}).`;
     } else {

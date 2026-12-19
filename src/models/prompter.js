@@ -12,6 +12,7 @@ import { selectAPI, createModel } from './_model_map.js';
 import { CACHE_SPLIT } from './cache_split.js';
 import { isNoReply } from '../agent/chat_safety.js';
 import { MEMORY_CHARS, memoryRoomText, newerLinesText } from '../agent/history.js';
+import { openedNearText } from '../agent/library/containers.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -321,6 +322,9 @@ export class Prompter {
         // the whole middle to the cache again (8k-21k tokens, live on 19 Dec).
         const progress = sp && !sp.isStopped() ? this.agent.plan_runner?.statusText?.() : '';
         if (progress) notes.push(progress.trim());
+        // The chests he opened near here, from his own record (containers.js): memory trims dropped them.
+        const chests = this.agent.bot ? openedNearText(this.agent.bot, 64, 5, now) : '';
+        if (chests) notes.push(chests);
         // What friends praised while a goal runs is done: not to be redone (SelfPrompter.noteDone).
         const done = sp && !sp.isStopped() ? sp.doneText?.(now) : '';
         if (done) notes.push(done);

@@ -285,6 +285,12 @@ export class Thinker {
         } catch (err) {
             parts.push(`(the state could not be read: ${err.message})`);
         }
+        // The chests he opened, from his own record (a memory trim cut the searched ones on 19 Dec).
+        try {
+            const { openedListText } = await import('./library/containers.js');
+            const t = this.agent?.bot ? openedListText(this.agent.bot, 12) : '';
+            if (t) parts.push(`CHESTS YOU OPENED (newest first, with what was in them):\n${t}`);
+        } catch { /* best effort */ }
         return parts.join('\n');
     }
 
