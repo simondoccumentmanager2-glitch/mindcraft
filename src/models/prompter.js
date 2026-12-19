@@ -316,6 +316,11 @@ export class Prompter {
         if (sp && !sp.isStopped() && free !== null && free <= ROOM_LOW)
             notes.push(`Your inventory has ${free === 0 ? 'no free slots' : `only ${free} free slot${free === 1 ? '' : 's'}`}: anything your goal picks up now is lost or left on the ground. `
                 + 'If your next steps pick things up, make room first: store what you don\'t need in a chest, or !discard junk away from where you work.');
+        // What the plan autopilot has done (plan_runner.js). In the turn notes, not with the plan in
+        // the cached middle: there each step it ran changed the cached part, and the next reply wrote
+        // the whole middle to the cache again (8k-21k tokens, live on 19 Dec).
+        const progress = sp && !sp.isStopped() ? this.agent.plan_runner?.statusText?.() : '';
+        if (progress) notes.push(progress.trim());
         // What friends praised while a goal runs is done: not to be redone (SelfPrompter.noteDone).
         const done = sp && !sp.isStopped() ? sp.doneText?.(now) : '';
         if (done) notes.push(done);
@@ -555,22 +560,35 @@ export class Prompter {
 
     async promptConvo(messages) {
         const nothing = reason => { // kept per history array: two replies can be on their way at once
+            if (reason === 'superseded') this.last_superseded_at = Date.now(); // a goal turn taken over is not a turn with no command (SelfPrompter)
             if (messages && typeof messages === 'object') (this.empty_reasons ||= new WeakMap()).set(messages, reason);
             return '';
         };
+        // A reply to a player is only taken over by a newer player message, never by his own goal
+        // turn: live on 19 Dec at 10:08:58-10:09:17 Backcraft_'s "say hi" reply was thrown away twice
+        // by goal turns (each paid), and the hi went out 20 s late inside a goal turn. His own turns
+        // (goal, events) wait for a reply to a player that is on its way (waitPlayerReplies) and
+        // are still taken over by any newer message.
+        const to_player = messages?.[messages.length - 1]?.role === 'user';
         this.most_recent_msg_time = Date.now();
+        if (to_player) this.most_recent_player_msg_time = this.most_recent_msg_time;
         let current_msg_time = this.most_recent_msg_time;
+        const superseded = () => to_player
+            ? current_msg_time !== this.most_recent_player_msg_time
+            : current_msg_time !== this.most_recent_msg_time;
+        if (to_player) this.player_replies = (this.player_replies || 0) + 1;
+        try {
         // A player often sends a few lines in a row ("stop" / "mining" / "down" at 15:07:03-05 on
         // 30 Nov, seven "THROW" in 3 s at 15:08:14). Each line started a paid reply that the next
         // line threw away, 9 in 4 s. Answering a player, wait a moment for their next line first.
-        if (messages?.[messages.length - 1]?.role === 'user' && SETTLE_MS > 0) {
+        if (to_player && SETTLE_MS > 0) {
             await new Promise(r => setTimeout(r, SETTLE_MS));
-            if (current_msg_time !== this.most_recent_msg_time) return nothing('superseded');
+            if (superseded()) return nothing('superseded');
         }
 
         for (let i = 0; i < 3; i++) { // try 3 times to avoid hallucinations
             await this.checkCooldown();
-            if (current_msg_time !== this.most_recent_msg_time) {
+            if (superseded()) {
                 return nothing('superseded');
             }
 
@@ -598,7 +616,7 @@ export class Prompter {
                 continue;
             }
 
-            if (current_msg_time !== this.most_recent_msg_time) {
+            if (superseded()) {
                 console.warn(`${this.agent.name} received new message while generating, discarding old response.`);
                 // Shown to him in the next reply's turn notes (see turnNotes).
                 const text = String(generation || '').trim();
@@ -618,6 +636,17 @@ export class Prompter {
         }
 
         return nothing('failed');
+        } finally {
+            if (to_player) this.player_replies--;
+        }
+    }
+
+    // His own turns (goal, events) wait while a reply to a player is on its way, at most max_ms, so
+    // they neither throw it away nor answer the player a second time (see promptConvo).
+    async waitPlayerReplies(max_ms = 30000) {
+        const until = Date.now() + max_ms;
+        while ((this.player_replies || 0) > 0 && Date.now() < until)
+            await new Promise(r => setTimeout(r, 200));
     }
 
     async promptCoding(messages) {

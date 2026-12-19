@@ -471,6 +471,8 @@ export class Agent {
         let asked_again = null; // the empty reply that got one more try (see empty_reply.js)
         for (let i=0; i<max_responses; i++) {
             if (checkInterrupt()) break;
+            if (self_prompt) await this.prompter.waitPlayerReplies?.(); // a reply to a friend goes first (Prompter.promptConvo)
+            if (checkInterrupt()) break;
             let history = this.history.getHistory();
             let res = await this.prompter.promptConvo(history);
             if (this.pace) this.pace.replies++;
@@ -515,7 +517,7 @@ export class Agent {
                     console.log('[learning] SAME, but no message is waiting from a lesson check; nothing sent.');
                     break;
                 }
-                if (held.orders) this.orders?.noteFits(held.orders); // those orders were about something else
+                for (const h of [].concat(held.orders || [])) this.orders?.noteFits(h); // those orders were about something else
                 res = held.text;
                 console.log('[learning] sent the held message as it was:', res);
             }
@@ -603,51 +605,15 @@ export class Agent {
                     }
                 }
 
-                // A friend's standing order about this command is shown before it runs (each order once
-                // per command every 20 minutes), the same way as a lesson (standing_orders.js).
-                const order_note = isAction(command_name) ? this.orders?.checkCommand(command_name, res) : null;
-                if (order_note) {
-                    this.held_reply = { text: res, time: Date.now(), orders: this.orders.last_hold };
-                    this.history.add('system', order_note);
-                    if (extra_reply-- > 0) max_responses++;
-                    continue;
-                }
-
-                // A saved skill that failed the last time it ran is held once, with when and why (learning.js).
-                const skill_note = command_name === '!runSkill' ? this.learning.skillCheck?.(res) : null;
-                if (skill_note) {
-                    this.held_reply = { text: res, time: Date.now() };
-                    this.history.add('system', skill_note);
-                    if (extra_reply-- > 0) max_responses++;
-                    continue;
-                }
-
-                // A discard of food, fuel or something his goal or plan needs is held once, with what it
-                // is for and what he could throw away instead (discard_check.js).
-                if (command_name === '!discard') {
-                    const parsed = parseCommandMessage(res);
-                    const sp = this.self_prompter;
-                    const goal = [...(sp && !sp.isStopped?.() ? [sp.prompt, ...(sp.origins || []).map(o => o.said)] : []), this.thinker?.plan?.text || ''].join('\n');
-                    let discard_note = null;
-                    try {
-                        discard_note = typeof parsed === 'object' ? discardNote({ reg: this.bot.registry, item: parsed.args?.[0], num: parsed.args?.[1],
-                            items: this.bot.inventory?.items?.() || [], goal, held: (this.bot.discard_held ||= {}) }) : null;
-                    } catch (err) { console.log('[discard] check failed:', err?.message || err); }
-                    if (discard_note) {
-                        console.log('[discard] held a discard to say what it is for:', res);
-                        this.held_reply = { text: res, time: Date.now() };
-                        this.history.add('system', discard_note);
-                        if (extra_reply-- > 0) max_responses++;
-                        continue;
-                    }
-                }
-
-                // A lesson about this command is shown before it runs (each lesson once per 20 minutes).
-                const lesson_note = isAction(command_name) ? this.learning.checkCommandLessons(command_name, res) : null;
-                if (lesson_note) {
-                    console.log('[learning] held a command to show a lesson:', res);
-                    this.held_reply = { text: res, time: Date.now() };
-                    this.history.add('system', lesson_note);
+                // The checks a command gets before it runs (a friend's standing orders, a saved skill that
+                // failed last time, a discard of something needed, lessons) come together in one note,
+                // for every step of the chain: before, each check held the reply on its own, so two
+                // holds on one command cost two extra replies (live 19 Dec at 10:08:56), and a chain
+                // stopped again at each later step that had a note.
+                const holds = this.holdNotes(chain.length ? chain : [{ text: res, name: command_name }]);
+                if (holds.notes.length) {
+                    this.held_reply = { text: res, time: Date.now(), orders: holds.orders.length ? holds.orders : null };
+                    this.history.add('system', holds.notes.join('\n\n'));
                     if (extra_reply-- > 0) max_responses++;
                     continue;
                 }
@@ -759,6 +725,42 @@ export class Agent {
             }
         }
         return last;
+    }
+
+    // The notes the steps of a reply's chain get before anything runs (see handleMessage): every
+    // check of every step at once, so the reply is held once. { notes, orders: the order holds, for
+    // noteFits when he answers SAME }.
+    holdNotes(chain) {
+        const notes = [], orders = [];
+        for (const step of chain) {
+            const name = step.name, text = step.text;
+            try {
+                if (isAction(name)) {
+                    const o = this.orders?.checkCommand(name, text);
+                    if (o) { notes.push(o); if (this.orders.last_hold) orders.push(this.orders.last_hold); }
+                }
+                if (name === '!runSkill') {
+                    const n = this.learning.skillCheck?.(text);
+                    if (n) notes.push(n);
+                }
+                if (name === '!discard') {
+                    const parsed = parseCommandMessage(text);
+                    const sp = this.self_prompter;
+                    const goal = [...(sp && !sp.isStopped?.() ? [sp.prompt, ...(sp.origins || []).map(o => o.said)] : []), this.thinker?.plan?.text || ''].join('\n');
+                    const n = typeof parsed === 'object' ? discardNote({ reg: this.bot.registry, item: parsed.args?.[0], num: parsed.args?.[1],
+                        items: this.bot.inventory?.items?.() || [], goal, held: (this.bot.discard_held ||= {}) }) : null;
+                    if (n) { console.log('[discard] held a discard to say what it is for:', text); notes.push(n); }
+                }
+                if (isAction(name)) {
+                    const n = this.learning.checkCommandLessons(name, text);
+                    if (n) { console.log('[learning] held a command to show a lesson:', text); notes.push(n); }
+                }
+            } catch (err) {
+                console.log('[hold] a check failed:', err?.message || err);
+            }
+        }
+        if (notes.length > 1) notes.push('All of these are about the commands above, which have not run yet. Answer once: SAME to send your message as it is, or a changed message.');
+        return { notes, orders };
     }
 
     // The checks a reply's action gets before it runs (see handleMessage), for a later chain step: the

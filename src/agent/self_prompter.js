@@ -233,8 +233,15 @@ export class SelfPrompter {
             }
             const msg = `You are self-prompting with the goal: '${this.prompt}'. Your next response MUST contain a command with this syntax: !commandName. Respond:`;
             
+            const turn_start = Date.now();
             let used_command = await this.agent.handleMessage('system', msg, -1);
-            if (!used_command) {
+            // A turn taken over by a friend's newer message ran nothing, but he isn't stuck: the
+            // friend's reply goes on, and the goal's next turn comes after it.
+            const taken_over = !used_command && (this.agent.prompter?.last_superseded_at || 0) >= turn_start;
+            if (taken_over) {
+                await new Promise(r => setTimeout(r, this.cooldown));
+            }
+            else if (!used_command) {
                 no_command_count++;
                 if (no_command_count >= MAX_NO_COMMAND) {
                     // Said in plain words, so a friend knows he is stuck rather than idle, and kept

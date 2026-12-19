@@ -51,13 +51,81 @@ a = fakeAgent(['ok']);
 a.last_player_message = { time: Date.now() };
 r = new PlanRunner(a);
 ok(!(await r.runNext()), 'a friend spoke after the plan: the chat model reads them first');
+console.log = () => {}; const resumed = await r.runNext(); console.log = l;
+ok(resumed && r.done.has(1), 'after that one turn the autopilot goes on with the plan');
+
+// A CHECK in words: the step runs, then the chat model gets one turn to judge it, then it goes on.
+const WORDS = `PLAN:
+1. Look at the build DO: !viewArea(0, 60, 0, 10, 70, 10) CHECK: the walls look finished
+2. Take stock DO: !inventory CHECK: at(10, 64, 10, 2)`;
+a = fakeAgent(['ok', 'ok'], WORDS);
+r = new PlanRunner(a);
+console.log = () => {}; await r.runNext(); console.log = l;
+ok(r.review === 1 && /judge from the results/.test(a.history.added.at(-1)), 'a words-only check hands the step to the chat model to judge');
+ok(!(await r.runNext()), 'the chat model gets its turn before the next step');
+console.log = () => {}; await r.runNext(); console.log = l;
+ok(r.done.has(2), 'then the autopilot goes on');
+
+// Each step is said in chat, the way a player says what they do next.
+a = fakeAgent(['ok']); a.said = []; a.openChat = (t) => a.said.push(t);
+r = new PlanRunner(a);
+console.log = () => {}; await r.runNext(); console.log = l;
+ok(a.said[0] === 'Walk to the trees', 'the step is said in chat');
 a = fakeAgent(['ok', 'ok', 'ok']);
 r = new PlanRunner(a);
 console.log = () => {};
 await r.runNext(); await r.runNext(); await r.runNext();
 console.log = l;
 ok(r.failed?.n === 4 && /oak_planks/.test(r.failed.why), 'step 4: a check that fails names what the world shows');
-ok(/PLAN PROGRESS: steps done and checked: 1, 2/.test(r.statusText()), 'the prompt shows what the autopilot did');
+ok(/PLAN PROGRESS: steps the autopilot has done: 1, 2/.test(r.statusText()), 'the prompt shows what the autopilot did');
+
+// The checks added after the first live plans (19 Dec), and bare names.
+import('../src/agent/plan_runner.js');
+const bot2 = { entity: { position: new Vec3(0, 64, 0) }, game: { dimension: 'minecraft:the_nether' }, time: { timeOfDay: 1000 },
+    heldItem: { name: 'diamond_pickaxe' }, inventory: { emptySlotCount: () => 7, items: () => [{ name: 'diamond', count: 3 }], slots: { 8: { name: 'golden_boots' } } } };
+const st2 = autoSteps(`PLAN:
+1. Room DO: !inventory CHECK: free(6) and has(diamond, 3) (lesson 8, lesson 2)
+2. Nether DO: !stats CHECK: dimension("nether") and wearing("golden_boots") and day()
+3. Mixed DO: !stats CHECK: has("diamond", 1) and the bastion position is known`);
+ok(st2[0].checks.length === 2 && st2[0].checks[1].args[0] === 'diamond' && st2[0].words === '', 'bare names and lesson citations: all of the CHECK is read from the world');
+ok(st2[1].checks.every(c => readCheck(bot2, c).ok), 'free, dimension (nether = the_nether), wearing and day are read from the world');
+ok(!readCheck(bot2, { fn: 'night', args: [] }).ok && !readCheck(bot2, { fn: 'free', args: ['8'] }).ok, 'night and too few free slots fail');
+ok(st2[2].words === 'the bastion position is known', 'a CHECK partly in words keeps the words for the chat model');
+
+// A stopped chain whose check already held before the step does not count as done later (live on
+// 19 Dec at 10:08:31 a step's has("netherrack", 60) held before its discards ran).
+const GUARD = `PLAN:
+1. Make room DO: !discard("gravel", 10) !discard("netherrack", 200) CHECK: has("*_log", 4)
+2. Next DO: !inventory CHECK: at(10, 64, 10, 2)`;
+a = fakeAgent(['fail'], GUARD);
+r = new PlanRunner(a);
+console.log = () => {}; await r.runNext(); console.log = l;
+r.recheckFailed();
+ok(r.failed?.n === 1, 'a stopped step whose check held before it is not counted done by a recheck');
+// A step whose check fails can pass on a recheck once the chat model fixes it.
+const FIX = `PLAN:
+1. Get logs DO: !collectBlocks("oak_log", 1) CHECK: has("oak_log", 4)
+2. Next DO: !inventory CHECK: at(10, 64, 10, 2)`;
+a = fakeAgent(['ok'], FIX);
+r = new PlanRunner(a);
+console.log = () => {}; await r.runNext(); console.log = l;
+ok(r.failed?.kind === 'check', 'the check failed (3 oak logs)');
+bot.inventory.items = () => [{ name: 'oak_log', count: 4 }];
+console.log = () => {}; r.recheckFailed(); console.log = l;
+ok(!r.failed && r.done.has(1), 'once the check passes, the autopilot goes on');
+
+// The progress outlives a restart: the plan goes on where it was, not from step 1.
+{
+    const { mkdtempSync } = await import('fs'); const { tmpdir } = await import('os'); const path = (await import('path')).default;
+    const dir = mkdtempSync(path.join(tmpdir(), 'plan-'));
+    bot.inventory.items = () => [{ name: 'oak_log', count: 3 }, { name: 'birch_log', count: 2 }];
+    a = fakeAgent(['ok', 'ok']);
+    r = new PlanRunner(a, dir);
+    console.log = () => {}; await r.runNext(); console.log = l;
+    console.log = () => {}; const r2 = new PlanRunner(a, dir); console.log = l;
+    r2._sync(a.thinker.currentPlan());
+    ok(r2.done.has(1) && r2.next()?.n === 2, 'after a restart the autopilot goes on with step 2');
+}
 
 console.log(bad ? `${bad} BAD` : 'all ok');
 process.exit(bad ? 1 : 0);

@@ -834,7 +834,7 @@ try {
         check(discardNote({ reg: null, item: 'wheat', num: 3, items, goal, held: {}, now: t }) === null && discardNote({ reg, item: '', num: 3, items, goal, held: {}, now: t }) === null,
             'with no game data or no item, nothing is held');
         const src = readFileSync(path.join(repo, 'src/agent/agent.js'), 'utf8');
-        check(src.includes("command_name === '!discard'") && src.includes('discardNote({ reg: this.bot.registry, item: parsed.args?.[0], num: parsed.args?.[1]')
+        check(src.includes("name === '!discard'") && src.includes('discardNote({ reg: this.bot.registry, item: parsed.args?.[0], num: parsed.args?.[1]')
             && src.includes('held: (this.bot.discard_held ||= {})'), 'the agent holds a !discard with the check before it runs, in the list skills.discard reads');
         // Code calls skills.discard, which no command check sees: live at 15:46:34 his code threw away 6
         // apples and 14 wheat seeds as junk. Food and fuel are kept the first time, with why.

@@ -125,7 +125,11 @@
       "Commands written one after another in one message now run in order as a chain, up to 8, actions and look-ups alike, and you hear back once at the end. The chain stops at the first step that fails or is held, and says which steps did not run. !goal, !endGoal, !stop, !think and !research end a chain.",
       "When the unstuck mode could not move you, it doesn't step in again within 4 blocks of that spot for 5 minutes, so your own walks and blocks there aren't cut off; their results say whether they got through.",
       "After you ask a friend something, your goal waits up to 3 minutes for their answer instead of taking turns, and goes on as soon as they speak. With no answer, you decide yourself.",
-      "A new goal is planned first with !think (within its daily limit). Plan steps are written with DO: the commands, and CHECK: has(\"item\", n), at(x, y, z, r), block(x, y, z, \"name\") or near(\"name\", r). While the goal runs, an autopilot runs each step's DO chain and reads its CHECK from the world, with no reply from you in between; it hands back to you when a chain or check fails, when a friend speaks, or when the plan runs out. Your prompt shows PLAN PROGRESS."
+      "A new goal is planned first with !think. Plan steps have DO: the commands, and CHECK: has(\"item\", n), at(x, y, z, r), block(x, y, z, \"name\") or near(\"name\", r).",
+      "While a goal runs, an autopilot runs each plan step's DO chain and reads its CHECK from the world, with no reply from you in between. It hands back to you when a chain or check fails, or when the plan runs out. Your prompt shows PLAN PROGRESS.",
+      "When a friend speaks, or a step's CHECK is only in words, the autopilot gives you one turn first, then goes on with the plan unless you change the goal, make a new plan or !stop. Each step it runs is said in chat.",
+      "All the checks a reply's commands get (standing orders, lessons, a skill that failed, a discard) come in one note for the whole chain, so you answer SAME once. Your goal turns wait while a reply to a friend is on its way.",
+      "A plan CHECK can also read free(n) (empty inventory slots), dimension(\"the_nether\"), wearing(\"item\"), day() and night(). Plan progress survives a restart."
     ]
   }
 ]
