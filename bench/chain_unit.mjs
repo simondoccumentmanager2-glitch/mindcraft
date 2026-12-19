@@ -146,5 +146,14 @@ const l = console.log; console.log = () => {};
 const t0 = Date.now(); const waited = await sp.waitForAnswer(); console.log = l;
 ok(waited && Date.now() - t0 < 4000, 'the goal loop waits and goes on as soon as the friend answers');
 
+{
+    // A result whose world check confirmed every action is no failure, whatever its notes say (live
+    // 12:46:45: "There is no open space ... Discarded 80 netherrack. ... 1 action: 1 confirmed").
+    const { softFailed: sf } = await import('../src/agent/agent.js');
+    const okText = 'Action output:\nThere is no open space 2 blocks away on any side of you to throw them into, so they will land at your feet.\nDiscarded 80 netherrack.\n\nRESULT CHECK (read from the world, not from the messages above): 1 action: 1 confirmed.\nNo goal check ran, so only these actions are confirmed, not the whole job.';
+    ok(!sf(okText), 'an all-confirmed result with a "There is no" note did not fail');
+    ok(sf('Action output:\nThere is no oak_log nearby.') && sf('Could not find x.\nRESULT CHECK (read from the world, not from the messages above): 2 actions: 1 confirmed, 1 FAILED.'),
+        'a plain "There is no" result, or one with a failed action, still did');
+}
 console.log(bad ? `${bad} BAD` : 'all ok');
 process.exit(bad ? 1 : 0);

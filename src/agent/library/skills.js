@@ -2110,8 +2110,12 @@ export async function goToGoal(bot, goal) {
                 if (digNext) log(bot, `On foot the walk got no closer (in a place this big the search runs out of time before it can tell there is no way). Digging or placing blocks only to get out, then walking again.`);
                 else log(bot, `No way on foot from here: ${found.visitedNodes > 1 ? `all ${found.visitedNodes} spots you can walk to were searched, and none leads there` : 'there is nowhere to walk from this spot'}. Digging or placing blocks only to get out, then walking again.`);
                 // After standing still on foot, only a whole way on foot ends the digging: a part of
-                // one led nowhere already.
-                watch = watchForWayOnFoot(bot, goal, onFoot, { whole: digNext, avoid });
+                // one led nowhere already. Otherwise a part of a way counts only from a walkable place
+                // bigger than the closed one just searched. When one opens the walk goes on foot again,
+                // and a dead end there is searched again from where it stands (below), not called a
+                // dead end for digging.
+                watch = watchForWayOnFoot(bot, goal, onFoot, { whole: digNext, avoid, closed: found?.status === 'noPath' ? found.visitedNodes : 0,
+                    onOpen: () => { movements = onFoot; } });
                 digNext = false;
             }
             else if (attempt === 0) {
@@ -2241,13 +2245,19 @@ export function watchWalkProgress(bot, goal, onStuck, opts = {}) {
     const onPath = (r) => { if (r?.path?.length) path = r.path; };
     bot.on?.('path_update', onPath);
     const t0 = Date.now();
-    let anchor = bot.entity.position.clone(), anchorAt = t0;
+    let anchor = bot.entity.position.clone(), anchorAt = t0, anchorH = away(anchor);
     let best = away(bot.entity.position), bestAt = t0;
     const timer = setInterval(() => {
         try {
             const now = Date.now(), p = bot.entity.position;
-            if (bot.targetDigBlock || p.distanceTo(anchor) >= 2) { anchor = p.clone(); anchorAt = now; }
             const h = away(p);
+            // Moving on means 2 blocks across, or 2 blocks nearer the goal (a climb or a dig down):
+            // bobbing up and down in place is standing still. Live on 19 Dec from 13:05:19 a walk in a
+            // swamp stayed at x -795, z -1590 for over 4 minutes while his height went between 63 and 66,
+            // and each change of height started the 30 s over.
+            if (bot.targetDigBlock || Math.hypot(p.x - anchor.x, p.z - anchor.z) >= 2 || (h != null && anchorH != null && h <= anchorH - 2)) {
+                anchor = p.clone(); anchorAt = now; anchorH = h;
+            }
             if (h != null && (best == null || h <= best - 1)) { best = h; bestAt = now; }
             // No parentheses: the ledger's copy of the reason takes them out (live on 19 Dec at 12:08:20
             // its RESULT CHECK said "within 2 blocks of, about 107 blocks from the goal").
@@ -2351,7 +2361,21 @@ function digOutMovements(bot) {
     return m;
 }
 
-function watchForWayOnFoot(bot, goal, onFoot, { whole = false, avoid = null } = {}) {
+// Whether an on-foot search from where he is now shows a way opened while digging out: a whole way, or
+// (whole false) a search that ran out of time in a walkable place bigger than the closed one searched
+// before (closed: how many spots that had). Live on 19 Dec at 12:58:27, 12:58:42 and 12:59:03 three
+// nether walks found "all 2632 spots you can walk to" closed, then a search from the same closed place
+// ran out of time while he moved, "a way on foot opened", and the walk on foot ended in the same dead
+// end, reported as "no way there, even digging and placing blocks".
+export function wayOnFootOpened(r, { whole = false, closed = 0 } = {}) {
+    if (!r) return false;
+    if (r.status === 'success') return true;
+    if (whole || r.status === 'noPath') return false;
+    // The blocks dug on the way add a few spots to the closed place: it has to be clearly bigger.
+    return !closed || (r.visitedNodes || 0) > closed + Math.max(200, closed / 4);
+}
+
+function watchForWayOnFoot(bot, goal, onFoot, { whole = false, avoid = null, closed = 0, onOpen = null } = {}) {
     // While digging out, look every 1.5 s for a way on foot from where he is now, and walk again
     // (no more digging or building) as soon as one opens. A way through a step a walk stood still on
     // is not one: live on 19 Dec at 12:08-12:18 at a swamp pond, the way he had stood still on "opened"
@@ -2362,10 +2386,11 @@ function watchForWayOnFoot(bot, goal, onFoot, { whole = false, avoid = null } = 
         busy = true;
         try {
             const r = await searchPath(bot, onFoot, goal, 1500);
-            if (!stopped && r && (whole ? r.status === 'success' : r.status !== 'noPath') && !avoid?.passes(r.path) && !bot.interrupt_code) {
+            if (!stopped && wayOnFootOpened(r, { whole, closed }) && !avoid?.passes(r.path) && !bot.interrupt_code) {
                 stopped = true;
                 clearInterval(timer);
                 log(bot, `A way on foot opened at ${bot.entity.position.floored()}; walking on from there without digging or building.`);
+                onOpen?.();
                 bot.pathfinder.setMovements(onFoot);
             }
         } catch (err) { /* the next check tries again */ }
@@ -3114,11 +3139,31 @@ export async function stay(bot, seconds=30) {
     bot.modes.pause('torch_placing');
     bot.modes.pause('item_collecting');
     let start = Date.now();
+    const dim0 = bot.game?.dimension;
     while (!bot.interrupt_code && (seconds === -1 || Date.now() - start < seconds*1000)) {
         await new Promise(resolve => setTimeout(resolve, 500));
     }
-    log(bot, `Stayed for ${(Date.now() - start)/1000} seconds.`);
+    log(bot, `Stayed for ${(Date.now() - start)/1000} seconds.${portalStayNote(bot, dim0)}`);
     return true;
+}
+
+// After a stay by a nether portal that took him nowhere, why: live on 19 Dec at 12:58:00 he stayed 10 s
+// in the portal he had come through without stepping out of it (a portal takes a player through only
+// after they have been out of it), and at 12:53 he stayed in the frame one block from the portal blocks.
+export function portalStayNote(bot, dim0) {
+    try {
+        if (!bot?.entity?.position || bot.game?.dimension !== dim0) return '';
+        const id = bot.registry?.blocksByName?.nether_portal?.id;
+        if (id == null) return '';
+        const p = bot.entity.position;
+        if ([0, 1].some(dy => bot.blockAt(p.offset(0, dy, 0))?.name === 'nether_portal'))
+            return ' You were in the portal and it did not take you through: a portal takes you through only after you have been out of it, so if you came through this one and have not stepped out since, step out of it and back in.';
+        const near = typeof bot.findBlock === 'function' ? bot.findBlock({ matching: id, maxDistance: 3 }) : null;
+        if (!near) return '';
+        const c = near.position;
+        const d = Math.hypot(c.x + 0.5 - p.x, c.z + 0.5 - p.z).toFixed(1);
+        return ` You are not in the portal: its nearest block is at (${c.x}, ${c.y}, ${c.z}), ${d} blocks from you; stand in that block to go through.`;
+    } catch { return ''; }
 }
 
 export async function useDoor(bot, door_pos=null) {

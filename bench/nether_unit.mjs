@@ -159,5 +159,77 @@ const fakeBot = (pos, dimension, blockAt) => ({
     ok(bot._containers.find(c => c.x === 9)?.double === true, 'a chest whose block says left is double');
 }
 
+{
+    // !viewArea lists the exact spots of the rare kinds, and marks a chest he opened (live 19 Dec: he
+    // walked 95 blocks to a "chest" read one cell off in a grid).
+    const room = (p) => {
+        if (p.x === 3 && p.y === 70 && p.z === 2) return solid('chest', p);
+        if (p.x === 6 && p.y === 69 && p.z === 4) return solid('lava', p);
+        return netherAt(p);
+    };
+    const bot = fakeBot(new Vec3(0.5, 70, 0.5), 'minecraft:the_nether', room);
+    bot.username = '_unit_view';
+    bot._containers = [{ dim: 'minecraft:the_nether', x: 3, y: 70, z: 2, name: 'chest', at: Date.parse('2026-12-19T12:10:00Z'), items: 'empty', double: false }];
+    const v = world.viewArea(bot, -2, 66, -2, 8, 75, 8);
+    const line = v.split('\n').find(l => l.startsWith('Exact spots')) || '';
+    ok(/chest at \(3, 70, 2\) \(you opened it at 12:10 UTC: empty\)/.test(line) && /lava at \(6, 69, 4\)/.test(line) && !/netherrack at/.test(line),
+        'the view names the exact spots of the rare kinds and marks the chest he opened: ' + line.slice(0, 160));
+    const big = world.viewArea(bot, -62, 30, -330, -30, 70, -296);
+    ok(/^Not viewed: y 30\.\.70 is 41 blocks, over the 32 a view can show \(try y 30\.\.61, then 62\.\.70\)/.test(big), 'too big: it names the side that is over and ranges that fit');
+}
+{
+    // A stay by a portal that took him nowhere says why.
+    const { portalStayNote } = await import('../src/agent/library/skills.js');
+    const portal = (p) => (p.x === 5 && p.z === 0 && p.y >= 70 && p.y <= 72) ? { ...solid('nether_portal', p), boundingBox: 'empty' } : netherAt(p);
+    const bot = fakeBot(new Vec3(5.5, 70, 0.5), 'minecraft:the_nether', portal);
+    bot.registry = { blocksByName: { nether_portal: { id: 1 } } };
+    bot.findBlock = () => ({ position: new Vec3(5, 70, 0) });
+    ok(/step out of it and back in/.test(portalStayNote(bot, 'minecraft:the_nether')), 'in the portal and still here: step out and back in');
+    bot.entity.position = new Vec3(6.5, 70, 0.5);
+    ok(/You are not in the portal: its nearest block is at \(5, 70, 0\), 1\.0 blocks from you/.test(portalStayNote(bot, 'minecraft:the_nether')), 'beside the portal: where its nearest block is');
+    ok(portalStayNote(bot, 'minecraft:overworld') === '', 'it took him through (another dimension now): nothing to say');
+}
+
+{
+    // Digging out of a closed place: a search that only ran out of time in the same closed place is
+    // no way opened (live 12:58:27-12:59:03, three nether walks ended "no way there, even digging").
+    const { wayOnFootOpened } = await import('../src/agent/library/skills.js');
+    ok(!wayOnFootOpened({ status: 'timeout', visitedNodes: 2400 }, { closed: 2632 }) && !wayOnFootOpened({ status: 'timeout', visitedNodes: 2700 }, { closed: 2632 }),
+        'a timed-out search in the closed place (or a few dug spots more) is no way opened');
+    ok(wayOnFootOpened({ status: 'timeout', visitedNodes: 9000 }, { closed: 2632 }) && wayOnFootOpened({ status: 'success' }, { closed: 2632 }),
+        'a clearly bigger walkable place, or a whole way, is');
+    ok(!wayOnFootOpened({ status: 'noPath', visitedNodes: 9000 }, { closed: 2632 }) && !wayOnFootOpened({ status: 'timeout', visitedNodes: 9000 }, { whole: true, closed: 2632 }),
+        'a dead end is not, nor a part of a way when a whole one is needed');
+}
+
+{
+    // Bobbing up and down in place is standing still; a climb toward the goal is not (live 13:05-13:09:
+    // a swamp walk stayed at one x,z for 4 minutes while his height went 63-66).
+    const { watchWalkProgress, walkLimits } = await import('../src/agent/library/skills.js');
+    const keep = { ...walkLimits };
+    Object.assign(walkLimits, { stillMs: 400, everyMs: 40, noCloserMs: 100000 });
+    const goal = { x: -750, y: 66, z: -1550, heuristic: (p) => Math.hypot(p.x + 0.5 - -750, p.y - 66, p.z + 0.5 - -1550) };
+    const run = async (move) => {
+        const bot = fakeBot(new Vec3(-795.5, 63, -1590.5), 'minecraft:overworld', () => air(new Vec3(0, 0, 0)));
+        let stuck = null, t = 0;
+        const w = watchWalkProgress(bot, goal, (why) => { stuck = why; });
+        const mover = setInterval(() => { t++; bot.entity.position = move(t); }, 40);
+        await new Promise(r => setTimeout(r, 900));
+        clearInterval(mover); w.stop();
+        return stuck;
+    };
+    const bob = await run((t) => new Vec3(-795.5, 63 + (t % 4), -1590.5));
+    const goal2 = { x: 0, y: 120, z: 0, heuristic: (p) => Math.abs(p.y - 120) + Math.hypot(p.x, p.z) };
+    const climbBot = fakeBot(new Vec3(0.5, 64, 0.5), 'minecraft:overworld', () => air(new Vec3(0, 0, 0)));
+    let climbStuck = null, y = 64;
+    const w2 = watchWalkProgress(climbBot, goal2, (why) => { climbStuck = why; });
+    const climber = setInterval(() => { y += 0.5; climbBot.entity.position = new Vec3(0.5, y, 0.5); }, 40);
+    await new Promise(r => setTimeout(r, 900));
+    clearInterval(climber); w2.stop();
+    Object.assign(walkLimits, keep);
+    ok(/you stayed within 2 blocks of -796, \d+, -1591/.test(bob || ''), 'bobbing up and down in one spot is standing still: ' + String(bob).slice(0, 80));
+    ok(climbStuck === null, 'a pillar up toward a goal overhead is moving on');
+}
+
 console.log(bad ? `${bad} BAD` : 'all ok');
 process.exit(bad ? 1 : 0);

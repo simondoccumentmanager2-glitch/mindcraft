@@ -501,11 +501,18 @@ export class PlanRunner {
         // 10:47:38 step 1 (free 8 slots) stayed stopped while he got the obsidian of step 2 and walked
         // the trip of step 3 by himself, one chat reply per leg, and the autopilot ran nothing.
         // Only a check that did not hold when the step stopped shows that something was done since.
+        // Steps between the stopped one and that one (checks in words, not readable) did not run: the
+        // autopilot goes on from the first of them, and that later step counts as done only when none
+        // is left before it (when it comes up, the autopilot skips it if its check still holds). Live on
+        // 19 Dec at 12:52:35 step 5's at(-185,75,-299,3) held as he walked past, steps 3-4, two looks at
+        // a structure, were marked done without running, and step 6 opened the wrong chest.
         const after = this._nextReadable(steps, this.failed.n);
         if (after && !this.failed.next_ok && holds(after)) {
-            console.log(`[plan] step ${after.n} already holds its CHECK (${after.raw_check}), so the plan has moved past stopped step ${this.failed.n}; the autopilot goes on`);
-            this.agent.history?.add?.('system', `AUTOPILOT: step ${after.n}'s CHECK holds now (${after.raw_check}), so your plan has moved past step ${this.failed.n}; the autopilot goes on with the next steps.`);
-            for (const s of steps) if (s.n <= after.n) this.done.add(s.n);
+            const between = steps.filter(s => s.n > this.failed.n && s.n < after.n && !this.done.has(s.n));
+            const next = between.length ? `step ${between[0].n}, which has not run yet` : 'the next steps';
+            console.log(`[plan] step ${after.n} already holds its CHECK (${after.raw_check}), so the plan has moved past stopped step ${this.failed.n}; the autopilot goes on with ${next}`);
+            this.agent.history?.add?.('system', `AUTOPILOT: step ${after.n}'s CHECK holds now (${after.raw_check}), so your plan has moved past step ${this.failed.n}; the autopilot goes on with ${next}.`);
+            for (const s of steps) if (s.n <= this.failed.n || (!between.length && s.n <= after.n)) this.done.add(s.n);
             this.failed = null;
             this._save();
         }

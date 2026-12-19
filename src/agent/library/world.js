@@ -4,6 +4,7 @@ import * as mc from '../../utils/mcdata.js';
 import { Vec3 } from 'vec3';
 import { parseSpec, propMismatches } from './block_spec.js';
 import { placedNameMatches } from './ledger.js';
+import { CONTAINER_NAMES, openedRecord } from './containers.js';
 
 
 export function getNearestFreeSpace(bot, size=1, distance=8) {
@@ -692,12 +693,15 @@ export function viewArea(bot, x1, y1, z1, x2, y2, z2) {
         legend[k] = key;
         return k;
     };
+    // Where each kind was seen (the blocks the views show), for the exact spots of the rare kinds below.
+    const spots = {};
+    const seen = (k, x, y, z) => { if (k !== '?' && k !== '.') (spots[k] ||= new Set()).add(`${x},${y},${z}`); return k; };
     // The first block along a line of sight, from `from` toward `to` (inclusive), or '.' if none.
     const firstAlong = (cells) => {
         for (const [x, y, z] of cells) {
             const b = at(x, y, z);
             if (!b) return '?';
-            if (!isOpen(b)) return code(b);
+            if (!isOpen(b)) return seen(code(b), x, y, z);
         }
         return '.';
     };
@@ -711,7 +715,7 @@ export function viewArea(bot, x1, y1, z1, x2, y2, z2) {
         let row = '', hrow = '';
         for (const x of range(xa, xb)) {
             let found = null;
-            for (const y of range(yb, ya)) { const b = at(x, y, z); if (!b) { found = { c: '?', y: null }; break; } if (!isOpen(b)) { found = { c: code(b), y }; break; } }
+            for (const y of range(yb, ya)) { const b = at(x, y, z); if (!b) { found = { c: '?', y: null }; break; } if (!isOpen(b)) { found = { c: seen(code(b), x, y, z), y }; break; } }
             row += found ? found.c : '.';
             hrow += found && found.y != null ? (found.y - ya).toString(36) : '.';
         }
@@ -731,7 +735,38 @@ export function viewArea(bot, x1, y1, z1, x2, y2, z2) {
     side('From the east (looking west)', range(zb, za), `columns z${zb}..${za}, south on the left`, (z, y) => range(xb, xa).map(x => [x, y, z]));
     side('From the west (looking east)', range(za, zb), `columns z${za}..${zb}, north on the left`, (z, y) => range(xa, xb).map(x => [x, y, z]));
     out.push('\nLegend: .=open ?=not loaded ' + Object.keys(legend).map(k => `${k}=${legend[k]}`).join(' '));
+    const rare = rareSpotsText(bot, legend, spots);
+    if (rare) out.push(rare);
     return out.join('\n');
+}
+
+// The exact spots of the kinds the views show in RARE_SPOTS places or fewer, with the chests he has
+// opened marked: a letter in a 33-wide grid is easy to read one cell off. Live on 19 Dec he walked 95
+// blocks to a "chest" read from a view at (-203,73,-352) where a scan showed netherrack, and read
+// another at (-181,69,-296..-290) that was not there.
+const RARE_SPOTS = 6;
+export function rareSpotsText(bot, legend, spots) {
+    const keys = Object.keys(legend);
+    if (keys.length < 2) return '';
+    const parts = [];
+    for (const k of keys) {
+        const at = [...(spots[k] || [])];
+        if (!at.length || at.length > RARE_SPOTS) continue;
+        const base = String(legend[k]).split(' (')[0];
+        const words = at.map(t => {
+            const [x, y, z] = t.split(',').map(Number);
+            let opened = '';
+            if (CONTAINER_NAMES.includes(base)) {
+                try {
+                    const r = openedRecord(bot, new Vec3(x, y, z));
+                    if (r) opened = ` (you opened it at ${new Date(r.at).toISOString().slice(11, 16)} UTC: ${r.items})`;
+                } catch { /* no record */ }
+            }
+            return `(${x}, ${y}, ${z})${opened}`;
+        });
+        parts.push(`${k}=${legend[k]} at ${words.join(' ')}`);
+    }
+    return parts.length ? `Exact spots of what the views show in ${RARE_SPOTS} places or fewer (the grids are easy to read one cell off): ${parts.join('; ')}` : '';
 }
 
 // A plain-words reading of a box, so the model doesn't have to decode the grid: per y level, where

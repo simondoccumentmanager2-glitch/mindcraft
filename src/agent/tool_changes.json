@@ -201,5 +201,18 @@
       "A long result (a !viewArea grid, a !scan by level, a long code log) is cut down to its start and end once you have answered it twice. Send the command again to see all of it.",
       "!viewArea on an area too big says which side is over and gives ranges that fit."
     ]
+  },
+  {
+    "id": "fast-play-8",
+    "at": "2026-12-19T13:20:00Z",
+    "changes": [
+      "Walks: when nothing walkable leads to the goal and the walk digs out, it keeps digging until a whole way on foot opens (or a clearly bigger walkable place), so a goal past a wall or inside the rock is dug to instead of ending with \"no way there, even digging\".",
+      "Walks: bobbing up and down in one spot (in water, on vines) counts as standing still; moving on means 2 blocks across, or 2 blocks nearer the goal.",
+      "A result whose RESULT CHECK confirmed every action no longer stops a chain or a plan step as failed because of a note in it.",
+      "Plans: when a later step's check holds while steps before it never ran (you walked past its spot), the autopilot goes on with the first step that has not run instead of marking them done.",
+      "!startConversation to a player (not a bot) now says the message in chat.",
+      "!viewArea lists the exact spots of the kinds it shows in 6 places or fewer, and marks the chests you opened with when and what was in them.",
+      "!stay by a nether portal that took you nowhere says why: you have been in it since you came through (step out and back in), or you are not in its blocks (it says where the nearest is)."
+    ]
   }
 ]

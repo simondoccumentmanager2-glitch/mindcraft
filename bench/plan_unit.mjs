@@ -241,7 +241,28 @@ ok(!r.failed && r.done.has(1), 'once the check passes, the autopilot goes on');
     ok(r.failed?.n === 1 && r.failed.next_ok === false, 'step 1 stopped; step 3 (the first readable one after it) did not hold then');
     bot.entity.position = new Vec3(10.2, 64, 10.4);
     console.log = () => {}; const go = r.ready(); console.log = l;
-    ok(go && !r.failed && [1, 2, 3].every(n => r.done.has(n)) && !r.done.has(4), 'he walked to step 3\'s spot himself: the plan moves past the words-only step 2, step 4 is next');
+    ok(go && !r.failed && r.done.has(1) && ![2, 3, 4].some(n => r.done.has(n)) && r.next()?.n === 2,
+        'he walked to step 3\'s spot himself: the plan moves past stopped step 1 and goes on with step 2, which has not run');
+    console.log = () => {}; await r.runNext(); console.log = l;
+    ok(a.ran.at(-1)?.startsWith('!scan') && (r.review === 2 || r.judging === 2) && !r.done.has(3), 'step 2 runs its look (judged in words), not skipped: ' + JSON.stringify([a.ran, r.review, r.judging]));
+}
+// Live 12:52:35: step 5's at() held as he walked past; steps 3-4 (looks, checks in words) had not run.
+{
+    const PAST5 = `PLAN:
+1. Go DO: !goToCoordinates(0, 64, 0, 1) CHECK: at(0, 64, 0, 2)
+2. Ask DO: !stats CHECK: has("diamond", 1)
+3. Scan it DO: !scan(0, 60, 0, 20, 70, 20) CHECK: in words, the structure is named
+4. View the way in DO: !viewArea(0, 60, 0, 20, 70, 20) CHECK: in words, lava named
+5. Walk in DO: !goToCoordinates(10, 64, 10, 1) CHECK: at(10, 64, 10, 3)
+6. Open the chest DO: !viewChest() CHECK: has("netherite_upgrade_smithing_template", 1)`;
+    a = fakeAgent(['ok', 'ok'], PAST5);
+    r = new PlanRunner(a);
+    console.log = () => {}; await r.runNext(); await r.runNext(); console.log = l;
+    ok(r.failed?.n === 2 && r.done.has(1), 'step 2 stopped (no diamond)');
+    bot.entity.position = new Vec3(10.4, 64, 10.6);
+    console.log = () => {}; r.recheckFailed(); console.log = l;
+    ok(!r.failed && r.done.has(2) && ![3, 4, 5].some(n => r.done.has(n)) && r.next()?.n === 3 && /goes on with step 3, which has not run yet/.test(a.history.added.at(-1)),
+        'walking past step 5\'s spot moves the plan past stopped step 2, and it goes on with the looks of steps 3-4, not past them');
     // A note that held a command is said as a hold, not as a failure.
     a = fakeAgent(['fail'], WORDS);
     a.runChainRest = async () => { a.last_chain_stopped = true; a.last_chain_held = '!discard("dirt", 5)'; };

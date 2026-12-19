@@ -228,8 +228,12 @@ export class Prompter {
     async heldSlowParts(messages, examples, now = Date.now()) {
         const live = await this.slowParts(messages, examples);
         const h = this.slow_held;
+        // The cache is read by keep-warm pings too (claude.js), so it has run out only that long after
+        // the last request or ping: live on 19 Dec at 13:11:23, after a 6-minute walk with a ping at
+        // 13:09:40, the held part was sent fresh and the whole conversation was written again ($0.054).
+        const touched = Math.max(h?.last_used || 0, Number(this.chat_model?.cache_touched_at) || 0);
         const fresh = !h || live.memory !== h.parts.memory || live.orders !== h.parts.orders || live.plan !== h.parts.plan
-            || now - h.last_used > CACHE_GONE_MS || (h.pending_since && now - h.pending_since >= SLOW_HOLD_MS);
+            || now - touched > CACHE_GONE_MS || (h.pending_since && now - h.pending_since >= SLOW_HOLD_MS);
         if (fresh) {
             if (h?.pending_since)
                 console.log(`[prompt] the cached part of his prompt took in the changes it held for ${Math.round((now - h.pending_since) / 1000)} s`

@@ -334,6 +334,7 @@ export class Claude {
         try {
             const resp = await this.anthropic.messages.create(w.ping, w.options);
             this._recordSpend([resp.usage], w.used_advisor, resp.model || w.ping.model);
+            this.cache_touched_at = started; // the cache lives 5 min from here (Prompter.heldSlowParts)
             const u = resp.usage || {};
             console.log(`[cache] kept the chat cache warm (${w.count} of ${this.keep_warm.max}, ${Math.round((started - w.since) / 1000)} s since the last chat request): read ${u.cache_read_input_tokens || 0}, write ${u.cache_creation_input_tokens || 0}, uncached ${u.input_tokens || 0}`);
             if (this._warm === w) w.arm(started + this.keep_warm.every_ms); // else a chat request came meanwhile
@@ -534,7 +535,7 @@ export class Claude {
                 const body = buildBody(use_advisor);
                 const started = Date.now();
                 const { content, stop_reason } = await this._create(body, options, use_advisor);
-                if (turns.length > 0) this._armKeepWarm(body, options, started, use_advisor);
+                if (turns.length > 0) { this.cache_touched_at = started; this._armKeepWarm(body, options, started, use_advisor); }
 
                 console.log('Received.')
                 if (tried_in_turn && !this.system_messages_ok && !this._in_turn_noted) {

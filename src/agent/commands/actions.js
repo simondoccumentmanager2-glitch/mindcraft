@@ -743,8 +743,16 @@ export const actionsList = [
             'message': { type: 'string', description: 'The message to send.' },
         },
         perform: async function (agent, player_name, message) {
-            if (!convoManager.isOtherAgent(player_name))
-                return player_name + ' is not a bot, cannot start conversation.';
+            // To a player (not a bot) the words go out in chat, which is how players are talked to:
+            // live on 19 Dec his plans wrote !startConversation("Backcraft_", ...) four times, and each
+            // time it said "is not a bot" and nothing reached him.
+            if (!convoManager.isOtherAgent(player_name)) {
+                const online = !!agent.bot?.players?.[player_name];
+                const text = String(message ?? '').trim();
+                if (!online || !text) return player_name + ' is not a bot, cannot start conversation' + (online ? '.' : ', and no player of that name is online.');
+                await agent.routeResponse(player_name, text);
+                return `Said in chat (${player_name} is a player, not a bot: players read the chat, so a line in your reply reaches them too): "${text.length > 200 ? text.slice(0, 200) + '…' : text}"`;
+            }
             if (convoManager.inConversation() && !convoManager.inConversation(player_name)) 
                 convoManager.forceEndCurrentConversation();
             else if (convoManager.inConversation(player_name))

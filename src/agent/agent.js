@@ -62,8 +62,15 @@ export function chainStopped(text) {
 // later steps planned on it working don't run. Live on 19 Dec at 10:24 a plan step's putInChest of
 // items no longer held said "You do not have any ..." and the chain went on as if it worked. Only for
 // actions: a look-up that finds nothing is a fine result.
+// A result whose world check confirmed every action did not fail, whatever its notes say: live on 19
+// Dec at 12:46:45 "There is no open space 2 blocks away on any side of you to throw them into, so they
+// will land at your feet. Discarded 80 netherrack. ... RESULT CHECK ...: 1 action: 1 confirmed." stopped
+// the plan as "a command failed".
 export function softFailed(text) {
-    return /\b(You do not have any|You don't have any|Could not find|Couldn't find|There is no|No \w+ (?:nearby|found|to collect))\b/i.test(String(text ?? ''));
+    const t = String(text ?? '');
+    const check = /RESULT CHECK \(read from the world[^\n]*?: (\d+) actions?: (\d+) confirmed(?:, (\d+) already done)?\.(?!\S)/.exec(t);
+    if (check && Number(check[2]) + Number(check[3] || 0) === Number(check[1]) && !/GOAL CHECK FAIL|The job is NOT fully done/.test(t)) return false;
+    return /\b(You do not have any|You don't have any|Could not find|Couldn't find|There is no|No \w+ (?:nearby|found|to collect))\b/i.test(t);
 }
 
 function chainSkipNote(rest, why) {
