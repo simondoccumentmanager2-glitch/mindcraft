@@ -323,6 +323,23 @@ function matcher(bot, what) {
     };
 }
 
+// Whether a search for `what` can ever match: an alias ("village", "cave"), or the name, or part of
+// the name, of a block, a creature or a biome of the game. biomeDims: the dimensions of the biomes it
+// names, when it names only biomes (a nether biome is never seen in the overworld). Live on 19 Dec at
+// 11:35:58 !explore("nether_fortress", 200) in the overworld walked him 71 blocks down into a cave,
+// looking for a name that no block, creature or biome has.
+export function canMatch(bot, what) {
+    const m = matcher(bot, what);
+    if (!m.q) return { ok: false };
+    if (ALIASES[m.q]) return { ok: true };
+    const reg = bot.registry || {};
+    const thing = [...Object.keys(reg.blocksByName || {}), ...Object.keys(reg.entitiesByName || {})].some(n => m.kind(n) || m.mob(n));
+    if (thing) return { ok: true };
+    const biomes = Object.values(reg.biomes || {}).filter(b => b?.name && m.biome?.(b.name));
+    if (!biomes.length) return { ok: false };
+    return { ok: true, biomeDims: [...new Set(biomes.map(b => b.dimension).filter(Boolean))] };
+}
+
 // Whether a creature's name is what a search for `what` means (with the same aliases as find).
 export function creatureMatches(bot, what, name) {
     return !!name && matcher(bot, what).mob(name);

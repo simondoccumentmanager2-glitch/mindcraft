@@ -88,5 +88,18 @@ const fakeBot = (pos, dimension, blockAt) => ({
     ok(bot._containers.length === 1 && /empty/.test(containers.openedListText(bot)), 'opening it again replaces its record');
 }
 
+{
+    // What !explore can look for: only names a block, creature or biome has (live 19 Dec 11:35:58,
+    // !explore("nether_fortress") in the overworld walked him 71 blocks down into a cave).
+    const sightings = await import('../src/agent/library/sightings.js');
+    const registry = (await import('prismarine-registry')).default('1.21.6');
+    const bot = { registry };
+    const can = (w) => sightings.canMatch(bot, w);
+    ok(!can('nether_fortress').ok && !can('bastion').ok, 'a structure name no block, creature or biome has can never be seen');
+    ok(can('nether_bricks').ok && can('gilded_blackstone').ok && can('cow').ok && can('village').ok && can('diamond').ok, 'blocks, creatures, aliases and parts of names can');
+    const b = can('crimson_forest');
+    ok(b.ok && b.biomeDims?.length === 1 && /nether/.test(b.biomeDims[0]), `a nether biome is known as one: ${JSON.stringify(b)}`);
+}
+
 console.log(bad ? `${bad} BAD` : 'all ok');
 process.exit(bad ? 1 : 0);

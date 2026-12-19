@@ -2539,6 +2539,19 @@ export async function explore(bot, lookFor = 'anything', distance = 200) {
         log(bot, 'The memory of places is not running, so there is nothing to explore with.');
         return false;
     }
+    if (wants) {
+        // A name nothing in the game has can never come into view: said at once, not after a walk.
+        const can = sightings.canMatch(bot, target);
+        if (!can.ok) {
+            log(bot, `Not exploring: "${target}" is not the name of a block, creature or biome, so exploring can't tell when it is in view. Look for something it is made of or found with, by its block, creature or biome name (or "village" or "cave").`);
+            return false;
+        }
+        const dim = String(bot.game?.dimension || '').replace(/^minecraft:/, '').replace(/^the_/, '');
+        if (can.biomeDims?.length && dim && !can.biomeDims.some(d => String(d).replace(/^the_/, '') === dim)) {
+            log(bot, `Not exploring: "${target}" is a biome of the ${can.biomeDims.join(' or ')}, and you are in the ${dim}.`);
+            return false;
+        }
+    }
     await sightings.catchUp(bot, 5000);
     if (wants) {
         const range = Math.max(distance, 64);
@@ -2596,7 +2609,15 @@ export async function explore(bot, lookFor = 'anything', distance = 200) {
         }
         if (!best) break;
         const tx = Math.round(me.x + Math.cos(best.a) * LEG), tz = Math.round(me.z + Math.sin(best.a) * LEG);
-        await walkToGoal(bot, new pf.goals.GoalNearXZ(tx, tz, 3), 60000);
+        // Out in the overworld, to the ground of that spot when it is in view, so a leg doesn't take
+        // a cave down instead (live on 19 Dec at 11:37 one leg took him from y79 to y8 and stalled).
+        // What is underground loads into his sightings from up there too.
+        let legGoal = new pf.goals.GoalNearXZ(tx, tz, 3);
+        if (!world.inNether(bot)) {
+            const ground = world.getSurfaceY(bot, tx, tz);
+            if (ground && ground.name !== 'deep' && ground.name !== 'water' && ground.name !== 'lava') legGoal = new pf.goals.GoalNear(tx, ground.y + 1, tz, 3);
+        }
+        await walkToGoal(bot, legGoal, 60000);
         const moved = Math.hypot(bot.entity.position.x - me.x, bot.entity.position.z - me.z);
         // A creature following him that fell behind and didn't catch up ends the exploring.
         leftBehind = tow.map(f => ({ name: f.e.name, at: bot.entities?.[f.e.id]?.position }))
